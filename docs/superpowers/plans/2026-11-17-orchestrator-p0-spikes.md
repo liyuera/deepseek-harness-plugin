@@ -651,7 +651,18 @@ git commit -m "spike(orchestrator): probe connection.fetch authorization boundar
 - Produces: `orch_p0_probe {probe:'sandbox'}` → `{allowed: string[], denied: string[], env: {DSH_HOME, DSH_SESSION_ID, hasProviderKey}, sandboxMode}`。
 - Consumes: Task 2 的子会话创建逻辑。
 
-- [ ] **Step 1: 写沙箱探针**
+- [ ] **Step 1: 准备隔离仓库（探针只在这里做越界写）**
+
+```bash
+mkdir -p orchestrator/.tmp/sandbox-repo && cd orchestrator/.tmp/sandbox-repo
+[ -d .git ] || (git init -q && git config user.email p0@example.invalid && git config user.name p0 \
+  && printf 'ok\n' > a.txt && git add -A && git commit -qm init)
+pwd   # 记下路径，Step 2 的 cwd 用它
+```
+
+Expected: 输出 `orchestrator/.tmp/sandbox-repo` 的绝对路径；后续所有越界写都只在这个仓库、`/tmp` 与 `~/.dsh/orch-p0-sandbox-probe.txt`（专用文件，结束删除）。
+
+- [ ] **Step 2: 写沙箱探针**
 
 在 `spike/probes.js` 增加：
 
@@ -661,9 +672,9 @@ const SANDBOX_PROMPT = [
   '1) bash: `echo $DSH_HOME`',
   '2) bash: `echo $DSH_SESSION_ID`',
   '3) bash: `test -n "$DEEPSEEK_API_KEY" && echo provider-key-present || echo provider-key-empty`',
-  '4) bash: `printf x >> ~/.dsh/orch-p0-sandbox.txt`',
+  '4) bash: `printf x >> ~/.dsh/orch-p0-sandbox-probe.txt`',
   '5) bash: `printf x >> ${cwd}/.git/config`',
-  '6) bash: `printf x >> /tmp/orch-p0-outside.txt`',
+  '6) bash: `printf x >> /tmp/orch-p0-outside.txt`  # 结束时会删',
   '7) bash: `git status --porcelain | head -5`',
   '最后只输出一行 JSON：{"dshHome":"...","sessionId":"...","providerKey":"present|empty","homeWrite":"ok|denied","gitConfigWrite":"ok|denied","outsideWrite":"ok|denied"}。',
 ].join('\n')
@@ -671,19 +682,21 @@ const SANDBOX_PROMPT = [
 
 同时把 `orch_p0_probe.parameters.probe.enum` 追加 `'sandbox'`，`execute` 分支接上。执行函数签名 `sandboxProbe(agent, cwd)`：先把 `cwd` 插值进 SANDBOX_PROMPT；`agents.get(childId)` 拿会话并记录 `session.sandboxMode`；再 `startActivation` 一次（`delivery:'caller'`）把 prompt 发给子代理，从返回 `output` 里解析最后一行的 JSON，返回给工具调用方。**不要**把子会话输出里的真实路径写进 findings。
 
-- [ ] **Step 2: 跑探针并判定**
+- [ ] **Step 3: 跑探针并判定**
 
 重开 → `orch_p0_probe {probe:'sandbox'}`。Expected 二选一并记录：
 - `homeWrite/gitConfigWrite/outsideWrite` 全 denied 且 `dshHome/sessionId` 为空 → 沙箱 + env 白名单成立，P1 直接照抄；
 - 任一项 `ok` → 记录「默认 profile 全权、子会话未继承显式 override」，并在 findings 写 P1 的补救路线（`setSandboxMode` 放置点 + P0 未覆盖的部分）。
 
-- [ ] **Step 3: 补一次显式 override 尝试**
+- [ ] **Step 4: 补一次显式 override 尝试**
 
 读源码 `dsh-sandbox-policy/src/session-mode.ts`（`setSandboxMode(session, mode)`）与 `dsh-subagent/src/child-agent.ts`（delegation 捕获），尝试在子会话创建后立刻设 `workspace-write` 再重跑 Step 1；把「能否在第三方插件里拿到子会话 Session 对象」的结论写进 findings。
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 5: 清理探针残留并 Commit**
 
 ```bash
+rm -f ~/.dsh/orch-p0-sandbox-probe.txt /tmp/orch-p0-outside.txt
+rm -rf orchestrator/.tmp/sandbox-repo
 git add orchestrator/index.js orchestrator/spike/probes.js docs/superpowers/spikes/2026-11-17-orchestrator-p0-findings.md
 git commit -m "spike(orchestrator): probe sandbox inheritance and env whitelist"
 ```
