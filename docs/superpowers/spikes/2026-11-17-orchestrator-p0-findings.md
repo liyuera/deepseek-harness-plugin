@@ -214,15 +214,85 @@ recursive render of factory 'conversation.content'
   子会话消息可以从 `reference.binding.eventSource` 读（`ObservableSnapshot<SessionEventWindow>`）；
   发送/中止可以直连 `reference.binding.session.prompt(...)` / `.cancel()`（SessionFace 官方行为口，
   addressed 子会话内部路由到 `subagents.prompt` / `subagents.interruptByUser`，不需要 dev 路由）。
-- 因此 P0 改为**自绘 transcript 兜底**（见下一节）。
+- 因此 P0 先改为**自绘 transcript 兜底**（见下一节），该兜底随后被 E 方案取代（见下）。
+
+### E 方案：右栏宿主 Chat（用户选择）
+
+> 取证日期：2026-11-18；实现：Task 3E，commit `feat(orchestrator): open node session chat in right sidebar`。
+
+**用户决策**：D2 的内嵌路线作废后，用户选择 **E 方案**——画布占主内容区，节点会话的宿主 Chat 放**右侧栏 tab**。
+理由：右侧栏在 layout 的独立渲染树里、**不在** `conversation.content` factory 的祖先链内，可以合法内嵌宿主 Chat；
+做法与官方 `dsh-client-ui-subagent` 的 sidebar-chat 同款，直接复用宿主 composer / streaming / markdown / 工具卡片，
+不需要自绘聊天 UI（自绘 transcript 那条 P1 路线因此作废）。
+
+**实现路径**（只改 `orchestrator/client.js`；`index.js`、`spike/routes.js` 未改）：
+
+1. **右栏 tab 类型**：`ctx.sidebarRightTabs.register({ id:'@liyuera/dsh-orchestrator', kind:'orchchat', title:()=>'节点对话' })`
+   （页面型：无 `patterns`/`canOpen`，用 `openTab(kind)` 打开）。
+2. **tab 体**：`ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+   name:'sidebar.right.pane.tab', key:<上面的 id>, children:{ 'orchestrator.chat.conversation':{ kind:'single', scope:'session' } } }, ChatTabBody))`。
+   - `key` 必须等于 tab 类型的 `id`：`SidebarRight.tsx` 用 `renderSlot(seat, {}, { entryKey: definition?.id })` 分派 tab 体。
+   - 只有声明了非 root 作用域的 children，渲染器才注入 `SessionProvider` + `renderSlot`
+     （`dsh-client-ui-renderer/src/client/scoped-slots.tsx:633-641`）。
+3. **tab 体逻辑**：从模块级 store 读当前节点会话（`{parentSessionId, childSessionId}`，只在内存、不写 URL/日志）→
+   `sessions.retain({parentSessionId, childSessionId, mode:'continuable'}, {source:'orchestratorChat'})` →
+   `<SessionProvider session={reference}>{renderSlot('orchestrator.chat.conversation', {})}</SessionProvider>`；
+   unmount / 选择变化时 release（关掉再重开 tab = 重新 retain、重读持久化历史）。
+4. **conversation slot**：`ctx.slots.inject('orchestrator.chat.conversation', () => ctx.slots.register(
+   { name:'orchestrator.chat.conversation' }, ConversationPanel))`；`ConversationPanel` 照抄官方 sidebar-chat：
+   `renderFactorySlot('conversation.content', { variant:'embedded', phase, hero }, { slots:{ views: FixedChatView } })`，
+   `FixedChatView` = `props.renderSlot('conversation.session', { view:'chat' })`；phase/hero 由 `useSession`/`useConversation`/`useSessions` 计算。
+5. **画布**：`conversation.view` 只保留画布占位 + 「创建节点会话」（dev 路由 create）+「打开节点对话」+ 左上诊断；
+   删除浮动面板、自绘 transcript / composer / 停止按钮。create 成功后 `setSelection(...)` 并
+   `ctx.sidebarRight.openTab('orchchat')`；「打开节点对话」按钮用同一调用重开/切回 tab（页面型 tab 按 kind 去重）。
+6. **不再在 `conversation.view` 内调用 `renderFactorySlot('conversation.content')`**（递归保护的触发条件）；
+   只在右栏 conversation slot 里调用。
+7. composer chain + `VIEW_CSS` 兜底保留（画布仍占主内容区，主会话宿主 composer 继续隐藏）。
+
+**静态验证**（本 agent，2026-11-18）：
+
+- `node --check`：`orchestrator/client.js`、`orchestrator/index.js`、`orchestrator/spike/routes.js` 全通过。
+- 离线静态装载（mock React + mock ctx，临时脚本在 `/tmp`、不落库）PASS：tab 类型
+  `{id:'@liyuera/dsh-orchestrator', kind:'orchchat', title:'节点对话'}` 且无 `patterns`；tab 体
+  `key` = 类型 id、children 声明 `orchestrator.chat.conversation`（scope session）；三个 slot 注册
+  （tab 体 / conversation / conversation.view）都是函数组件；`window.__orchP0` 诊断口齐全，
+  `openChat()` 确调到 `openTab('orchchat')`。
+- 降级组合（mock 掉 `sidebarRight`/`sidebarRightTabs`）PASS：`apply` 不抛，`conversation.view` 仍注册，
+  右栏三件注册整体跳过，`openChat()` 只写静态错误——组合里没有右栏时画布不受影响。
+- `plugin_manager` 重载 `include:orchestrator`（false→true）：`applied`、warnings 空；host 探针 `orch_p0_probe` 重新出现。
+- `POST /orchestrator-p0/create`（curl，`x-orch-session` = 本会话）→ **200 `{ok:true,data:{sessionId}}`**（本机秒级返回）。
+
+**真机未验证项（需用户复测；本 agent 不能操作 DSH GUI）**：
+
+1. 页面刷新后打开「编排台」：画布 + 左上诊断出现，**没有** `recursive render of factory 'conversation.content'` 整屏错误；
+   诊断块新增 `selected node session: 无`、`右栏 tab 已开: 否`。
+2. 点「创建节点会话」→ create 返回后右侧栏**自动出现并聚焦**标题「节点对话」的 tab；诊断变成
+   `selected node session: 有`、`右栏 tab 已开: 是`。
+3. tab 体渲染**宿主 Chat**（`[data-orch-p0="chat-tab"]` 内有 conversation content：子会话持久化历史消息 + 宿主 composer），
+   不是占位/错误；失败时是 `[data-orch-p0="chat-placeholder"]` 或 `[data-orch-p0="chat-error"]`（错误静态化，不白屏）。
+4. 在右栏宿主 composer 发一句 → 子会话有回复（走宿主既有 subagent 通道；Network 里**没有** `/orchestrator-p0/chat`）；
+   停止按钮可用（无 `/orchestrator-p0/abort` 请求）。
+5. 关掉「节点对话」tab → 点画布「打开节点对话」→ tab 重新出现，历史与输入仍在（重新 retain、重读历史）。
+6. 切走「对话」再切回「编排台」：画布/诊断保留；右栏 tab 若仍开着，重新挂载时重新 retain，无
+   `Session reference is not active in this Controller` 报错。
+7. console 无 client 报错：`SlotOwnershipError` / `recursive render` / `Session reference is not active` /
+   `sidebarRight: no tab type is registered` 均不应出现。
+8. 回归 P0-2：编排台激活时主会话宿主 composer 仍不可见；切回「对话」恢复；其它 Session 的 composer 不被抢。
+9. 右栏窄宽 / 分栏 / 浮动面板下宿主 Chat 是否铺满 tab 体（`chat-tab` 根是 `width/height:100%` 的 flex）。
+10. 页面刷新后（模块级选择丢失）：若右栏 tab 因页面恢复仍在，应显示「还没有节点会话」占位而不是报错；
+    重新点「创建节点会话」可再建一个。
+
+> 仍未验证的一点：`sidebarRight`/`sidebarRightTabs` 已写进 client 插件 `inject`，若目标宿主版本没有这两个服务，
+> 插件 apply 会被跳过（编排台 tab 消失）——本机 rc.2 有，属版本前提而非 P0 缺陷。
 
 ## P0-1 面板内嵌（D2）：阻断 + 自绘 transcript 兜底
 
-> 取证日期：2026-11-17/18；阻断修复轮 2026-11-18。
-> **⚠️ 下面的「内嵌三件套」是已阻断方案的历史记录**（`conversation.content` 在 view 内递归，
-> 见上一节 `## D2 阻断`）。当前实现是**自绘 transcript**，浏览器目视验收仍待用户复测（本 agent 不能操作 DSH GUI）。
+> 取证日期：2026-11-17/18；阻断修复轮 2026-11-18；**E 方案取代 2026-11-18**。
+> **⚠️ 本节是历史记录**：自绘 transcript 兜底已被 E 方案（右栏宿主 Chat，见 `## D2 阻断` →
+> `### E 方案：右栏宿主 Chat（用户选择）`）取代；「内嵌三件套」则是更早的已阻断方案。
+> 浏览器目视验收仍待用户复测（本 agent 不能操作 DSH GUI）。
 
-### 结论（当前实现）
+### 结论（自绘 transcript 兜底——已被 E 方案取代，历史）
 
 - **原「内嵌宿主 Chat」方案废弃**：`conversation.content` 不能在 `conversation.view` 内渲染
   （渲染器 factory 递归保护，用户实测整屏报错）。`SessionProvider` / `renderFactorySlot` 方案随之删除。
@@ -248,7 +318,10 @@ recursive render of factory 'conversation.content'
    优点：复用宿主完整 Chat；成本：子会话不在编排台画布内，交互变成「画布 + 右栏」双栏，需要重新设计编排台布局。
 3. 其它（例如把编排台拆成「画布」与「对话」两个 view tab，对话 tab 用宿主 Chat 全幅承载当前节点会话）——同样需要决策层确认。
 
-> 以上仅记录选项与代价，本实现不选型；P0 交付的是「面板能对话」的最小兜底。
+> 以上仅记录选项与代价，实现层不选型；P0 交付的是「面板能对话」的最小兜底。
+>
+> **2026-11-18 更新：用户已选第 2 项（右栏 tab 承载子会话 = E 方案）。** 自绘聊天 UI 路线（第 1 项）
+> 因此不再是 P0/P1 路线；实现与未验证项见 `## D2 阻断` → `### E 方案：右栏宿主 Chat（用户选择）`。
 
 ### 内嵌三件套（已阻断方案的历史记录）
 
@@ -525,7 +598,9 @@ create 失败时界面没有任何显眼反馈（踩中评审 N1：client create
   - 可行兜底：`sessions.retain({parentSessionId, childSessionId, mode:'continuable'}, {source})` 拿 `SessionReference`，
     从 `reference.binding.eventSource`（`ObservableSnapshot<SessionEventWindow>`）用 `useSyncExternalStore` 自绘 transcript；
     事件形状 `{type,seq,time,data}`，`user/message.data.content`、`assistant/message.data.message.content`、`tool/call.data.name`。
-  - P1 路线（自绘聊天 UI vs 右栏 tab 承载子会话 vs 拆 view tab）需决策层选型，不在实现层决定。
+  - **已选型（2026-11-18）**：用户选 E 方案——右栏 tab（`kind:'orchchat'`）+ `SessionProvider` + retain，
+    tab 内 `renderFactorySlot('conversation.content', {variant:'embedded',…})` 复用宿主 Chat；画布只留创建/打开与诊断。
+    实现见 `### E 方案：右栏宿主 Chat（用户选择）`；自绘聊天 UI 路线不再采用。
 - **发送/中止（client 官方通道，P0 已用）**：`reference.binding.session.prompt([{type:'text',text}], 'queue')` /
   `reference.binding.session.cancel()`（`SessionFace` 行为口，`dsh-api-session-controller/src/client/contract/session.ts`）；
   addressed 子会话内部路由 `subagents.prompt` / `subagents.interruptByUser`，Gateway 在目标 Session 上授权，不需要 dev 路由。
