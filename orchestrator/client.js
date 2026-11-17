@@ -79,11 +79,6 @@ window.__ModuleLoader__.load({
       error: '出错',
     }
 
-    const setPhase = (phase, extra) => {
-      panelDebug.phase = phase
-      if (extra !== undefined) Object.assign(panelDebug, extra)
-    }
-
     // ───────────────────────── 通用请求 ─────────────────────────
 
     const errorText = (body) => {
@@ -92,16 +87,32 @@ window.__ModuleLoader__.load({
       return `${code}: ${message}`
     }
 
+    /** dev 路由默认超时：create/abort 都是纯宿主操作，10s 足够（避免 in-flight 永久锁死）。 */
+    const REQUEST_TIMEOUT_MS = 10_000
+    /**
+     * chat 的超时要覆盖探针自身的等待窗口（探针等「新 turn 结束」最多 90s，
+     * `orchestrator/spike/probes.js` 的 90_000ms）。这里留 5s 余量；不能用 10s，
+     * 否则长回复会被客户端提前 abort（消息其实已送达，但面板会误报失败）。
+     */
+    const CHAT_TIMEOUT_MS = 95_000
+
     /**
      * 打 host dev 路由并返回解析后的 JSON body（形状 `{ok, code?, message?, data?}`）。
-     * 网络失败、非 JSON、非对象一律转成同形的静态失败对象，调用方只判断 `ok`。
+     * 网络失败、超时、非 JSON、非对象一律转成同形的静态失败对象，调用方只判断 `ok`。
+     * 每次请求都有 AbortController + 超时，响应回来后清掉 timer。
      */
-    async function requestJson(url, init) {
+    async function requestJson(url, init, timeoutMs = REQUEST_TIMEOUT_MS) {
+      const controller = typeof AbortController === 'function' ? new AbortController() : undefined
+      const timer = controller === undefined ? undefined : setTimeout(() => controller.abort(), timeoutMs)
       let response
       try {
-        response = await fetch(url, init)
+        response = await fetch(url, { ...init, ...(controller === undefined ? {} : { signal: controller.signal }) })
       } catch {
-        return { ok: false, code: 'network', message: '无法连接宿主 dev 路由' }
+        return controller !== undefined && controller.signal.aborted
+          ? { ok: false, code: 'timeout', message: `宿主 dev 路由超时（${Math.round(timeoutMs / 1000)}s）` }
+          : { ok: false, code: 'network', message: '无法连接宿主 dev 路由' }
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
       }
       const type = typeof response.headers?.get === 'function' ? response.headers.get('content-type') ?? '' : ''
       if (!type.includes('application/json')) {
@@ -166,6 +177,9 @@ window.__ModuleLoader__.load({
       const {
         nodeSessionId, draft, onDraft, onSend, onStop, sending, phase, error, renderFactorySlot,
       } = props
+      // in-flight 时禁用：发送按钮在「发送中/中止中」都不可再点（防连点）；
+      // 停止按钮只在「中止中」禁用——发送中必须可点，否则长 turn 无法中止。
+      const busy = sending === true || phase === 'aborting'
       return h('div', {
         'data-orch-p0': 'panel',
         style: {
@@ -238,8 +252,8 @@ window.__ModuleLoader__.load({
         'data-orch-p0': 'composer-send',
         type: 'button',
         onClick: () => { void onSend() },
-        disabled: sending === true,
-        style: { padding: '6px 12px', borderRadius: 8, cursor: sending === true ? 'default' : 'pointer' },
+        disabled: busy,
+        style: { padding: '6px 12px', borderRadius: 8, cursor: busy ? 'default' : 'pointer' },
       }, sending === true ? '发送中…' : '发送'),
       h('button', {
         'data-orch-p0': 'composer-stop',
@@ -358,7 +372,6 @@ window.__ModuleLoader__.load({
         }
         setReference(held)
         panelDebug.referenceHeld = true
-        panelDebug.nodeSessionId = nodeSessionId
         return () => {
           panelDebug.referenceHeld = false
           try {
@@ -382,6 +395,7 @@ window.__ModuleLoader__.load({
         panelDebug.phase = 'idle'
         panelDebug.error = null
         panelDebug.referenceHeld = false
+        panelDebug.nodeSessionId = null
       }, [])
 
       const create = async () => {
@@ -410,7 +424,7 @@ window.__ModuleLoader__.load({
 
       const send = async () => {
         const text = draft.trim()
-        if (text === '' || typeof nodeSessionId !== 'string' || sending === true) return
+        if (text === '' || typeof nodeSessionId !== 'string' || sending === true || phase === 'aborting') return
         setDraft('')
         setSending(true)
         applyError(null)
@@ -422,7 +436,7 @@ window.__ModuleLoader__.load({
             ...(typeof sessionId === 'string' && sessionId !== '' ? { 'x-orch-session': sessionId } : {}),
           },
           body: JSON.stringify({ sessionId: nodeSessionId, text }),
-        })
+        }, CHAT_TIMEOUT_MS)
         setSending(false)
         if (body.ok !== true) {
           // 失败把草稿放回去（除非用户已经又输入了内容）。

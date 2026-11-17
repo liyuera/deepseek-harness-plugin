@@ -197,8 +197,9 @@ Done in 286ms using pnpm v11.28.5
   2. 视图注册时 `children` 里必须有一个**非 root 作用域**的 child slot，渲染器才会注入 `SessionProvider`；
   3. 从视图 props 拿 `renderFactorySlot`，用 `renderFactorySlot('conversation.content', {variant:'embedded',phase:'active',hero:false}, { slots: { views } })`，
      `views` 里 `props.renderSlot('conversation.session', { view: 'chat' })`（官方侧栏子会话同款）。
-- **中止结果：可用**。实测「发一条长文本 → 1.2s 后 abort」→ `/abort` 200 `{ok:true}`；并发的 chat 探针看到 `turns 2→3`、
+- **中止结果：可用（带内建授权）**。实测「发一条长文本 → 1.2s 后 abort」→ `/abort` 200 `{ok:true}`；并发的 chat 探针看到 `turns 2→3`、
   `endedTurnsAfter=3`、`lastAssistantText:''`，宿主 subagent 结算通知显示该子会话「was stopped before it finished」——turn 真的被中止。
+  授权走 `subagents.interrupt(target, {kind:'ancestor', agent:caller})`（非后代/自中止被拒，保留 inbox），详见「修复轮」。
   限制：只有子会话 turn 正在跑（live agent 存在）时才能 abort；turn 正常结束后子会话被自然结算释放，`/abort` 返回
   `409 agent-offline`（预期，不是缺陷）。
 - **未做（按约束）**：Task 4 的 `connection.fetch`/鉴权；P1 正式画布；浏览器目视验收。
@@ -276,7 +277,8 @@ Done in 286ms using pnpm v11.28.5
    - `POST /orchestrator-p0/create`（无 `x-orch-session`）→ `409 agent-offline`；
    - `POST /orchestrator-p0/chat`（无 content-type）→ `415 unsupported-media-type`；非法 JSON → `400 invalid-json`；
      body > 64 KiB → `413 body-too-large`；`sessionId` 非法 → `400 invalid-arguments`；
-   - 响应都带 `cache-control: no-store` 与 `x-orch-p0: dev`，错误 message 全部是固定短语（不回显异常细节）。
+   - 响应都带 `cache-control: no-store` 与 `x-orch-p0: dev`；守卫层错误是固定短语，**探针层失败也已静态化**
+     （见「修复轮」：`502 probe-failed` 固定体，细节只进宿主 logger）。
 4. `POST /orchestrator-p0/create`（`x-orch-session: <本会话 id>`）→ **HTTP 200, `ok:true`**：`data.sessionId` 有值；
    `firstTurn={settled:true,stopReason:'completed',output:'OK'}`、`agentLiveAfterFirstTurn:false`（与 Task 2 一致）；
    `activationKeys=[childId,name,result,dispose,messageId]`。
@@ -298,18 +300,67 @@ Done in 286ms using pnpm v11.28.5
 
 1. **`/chat` 路由也需要 caller**：探针签名是 `sessionChat(caller, args)`（`subagents.sendMessage(sender, …)` 的 sender），
    所以 `/chat` 也从 `x-orch-session` 头解析 caller live agent；brief 的 `probes.sessionChat(await readBody(req))` 会拿到错参数。
-2. **abort 用 `agent.cancel({ kind: 'user' }, { keepInbox: false })`**：rc.2 的 Agent 没有 `interrupt`/`abort`
-   （`dsh-agent/src/runtime-types.ts:213`、`dsh-session/src/types.ts:193-198`）；brief 的 `agent.interrupt?.('user-abort') ?? agent.abort?.()` 不成立。
+2. **abort 用 `subagents.interrupt(target, { kind: 'ancestor', agent: caller })`**：rc.2 的 Agent 没有 `interrupt`/`abort`
+   （`dsh-agent/src/runtime-types.ts`），`agent.cancel` 是裸取消、**不带所有权校验**（初版用过，评审指出可中止任意 live 会话，已改）；
+   正确入口是 manager 的 ancestor 授权（`dsh-subagent/src/manager.ts:191-236`），它会拒绝非后代/自中止并保留 inbox。
+   brief 的 `agent.interrupt?.('user-abort') ?? agent.abort?.()` 不成立。
 3. **retain 传 SubagentAddress** 而不是裸 `sessionId`（理由见「内嵌三件套」第 1 条）。
-4. **面板 440px**（brief 404），并加了 header/phase、错误条、发送中禁用与「发送失败把草稿放回」等可操作细节。
+4. **面板 440px**（brief 404），并加了 header/phase、错误条、「发送中/中止中禁用发送、中止中禁用停止」与
+   「发送失败把草稿放回」等可操作细节。
 5. **隐藏内嵌自带 composer**（scoped CSS）：brief 没提，但不隐藏会出现第二个输入框，且与「自绘 composer」的验证目标冲突。
 6. **`panelMemory` 模块级记忆 nodeSessionId**：视图按 tab 挂载/卸载（P0-2 已核实），brief 的「切走再切回面板仍在」必须靠
    重挂载重新 retain（而不是把 reference 常驻、unmount 不释放）。
 7. **路由安全边界**（brief 要求「自带方法/JSON/大小限制与错误静态化」，这里落细）：只回环（127/8、::1、::ffff:127.x）、
-   Origin 同源、POST、JSON content-type、64 KiB 双检（声明长度 + 流式累计）、`{ok:false,code,message}` 全部固定短语；
-   业务失败用 502/409/400，不把异常 message 回显给浏览器，也不写会话 id 到日志。
+   Origin 同源、POST、JSON content-type、64 KiB 双检（声明长度 + 流式累计）；`x-orch-session` 必须是精确 live agent；
+   `/abort` 走 manager 的 ancestor 授权（非后代/自中止被拒），`/chat` 先校验直接父子 + `sendMessage` 同树授权；
+   探针失败统一静态 `502 probe-failed`（细节只写宿主 logger 的 code 级），成功响应只白名单少量字段（详见「修复轮」）。
 8. **`ctx.webServer` 属性访问的坑**：未 inject 时属性代理抛错，必须 `ctx.get('webServer')`；且不能把 `webServer` 加进插件
    `inject`（会让插件在非 web 组合下拒绝加载）。
+
+### 修复轮（评审后）：/abort 授权 + 错误静态化
+
+**问题**：初版 `/abort` 用 `agent.cancel` 对 `agents.get(target)` 直接全局取消——任何本机进程或带 bash 的子代理都能中止任意 live 会话
+（含宿主自身）；且探针失败被 502 原样透传（`messageOf(error)`、session facts 会回浏览器），「错误全静态化」结论过强。
+
+**修复**：
+
+1. **`/abort` 改用 rc.2 内建授权**：`subagents.interrupt(targetSessionId, { kind: 'ancestor', agent: caller })`
+   （`dsh-subagent/src/manager.ts:191-236`、`src/index.ts:392`），本文件不再直接调用 `agent.cancel`：
+   - caller 必须是 `agents.get(caller.id) === caller` 的精确 live agent，否则 `403 not-authorized`；
+   - `caller.id === target` → `403 cannot-cancel-self`（先于目标是否存在检查，错误码稳定）；
+   - 目标没有 live agent（turn 已结束、被自然结算释放）→ `409 agent-offline`；
+   - manager 的 ancestor 校验拒绝非后代（`UNAUTHORIZED`）→ `403 not-descendant`；自中止 manager 也会拒（我们预检先给稳定码）；
+   - ancestor 授权下 manager 用 `keepInbox: true` 取消（保留未认领 inbox）；目标不是 resident activation 时是 accepted no-op，
+     所以**顶层宿主会话不在 subagent tree 的 resident 里，无法借这个 API 被中止**。
+2. **`/chat` caller 归属（M6）**：探针前先读目标持久化 header 校验 `header.parentSession === caller.id`
+   （`sessionQuery.observeSession`，`assertDirectChild`）——这比 `sendMessage` 的「同一 subagent tree」更严格
+   （rc.2 允许同树成员互发，不保证祖先关系）。读不到 → `409 session-unavailable`；父子不符 → `403 not-descendant`；
+   探针返回 `UNAUTHORIZED` 也映射 `not-descendant`。
+3. **错误静态化（修正初版措辞）**：守卫层 4xx 原本就是固定短语；现在**探针失败也静态化**为
+   `502 {"ok":false,"code":"probe-failed","message":"探针执行失败，详见宿主日志"}`，依赖服务缺失 → `503 probe-unavailable`；
+   细节只写宿主 logger 且只到 **code 级**（`orchestrator/spike/routes.js:logProbeFailure`，不写 message / sessionId / 文本）。
+   成功响应也只白名单字段：`create → {ok,data:{sessionId}}`、`chat → {ok,data:{sessionId,messageId,newTurn}}`，
+   不透传探针 data（session facts / lastAssistantText 等）。
+4. **client M1**：`requestJson` 加 `AbortController` + 超时（create/abort 10s；**chat 95s**，必须覆盖探针自身 90s 的
+   「等新 turn 结束」窗口，否则长回复会被客户端提前 abort 而误报失败）；发送按钮在「发送中/中止中」禁用，
+   停止按钮只在「中止中」禁用（发送中必须可点，否则长 turn 无法中止）。
+5. **client M3**：删掉死代码（模块级 `setPhase`、retain 效果里重复的 `panelDebug.nodeSessionId` 赋值）；unmount 时把
+   `panelDebug.nodeSessionId` 一并复位。
+6. **M7 DNS rebinding**：浏览器要写这些路由必须先过 CORS preflight——`x-orch-session` 是自定义头、
+   `content-type: application/json` 是非简单类型，preflight（OPTIONS）会被本路由按「只接受 POST」拒绝且不带任何 CORS 响应头，
+   浏览器不会发出真正的 POST；即使页面被 rebinding 到 127.0.0.1 也拿不到写入口。纵深还有 `remoteAddress` 必须回环、
+   Origin 若存在必须与 Host 同源（`crossOrigin`）。**边界说明**：这是浏览器侧防护；本机任意进程仍可直连，
+   属于 P0 已知限制，P1 由 `connection.fetch` + 鉴权取代。
+
+**修复轮实测**（fiber 重载后 curl，不记录会话 id）：
+
+- 授权矩阵：无 caller `/abort` → `409 agent-offline`；错 caller（合法格式但非 live）→ `409 agent-offline`；
+  自中止（caller=target）→ `403 cannot-cancel-self`；目标 unknown → `409 agent-offline`；
+  并发两条长 turn（A、B）下 caller=A 中止 B → `403 not-descendant`（跨会话被拒）；caller=A 中止 A → `403 cannot-cancel-self`；
+  caller=编排台会话中止 A/B → `200 {ok:true}`，且宿主通知两个子会话「was stopped before it finished」（正常后代中止真实生效）；
+- `/chat` 归属：caller=编排台会话、target=自身 → `403 not-descendant`；target=不可读 uuid → `409 session-unavailable`；
+- 响应形状：`/create` 成功只有 `{ok,data:{sessionId}}`；`/chat` 成功只有 `{ok,data:{sessionId,messageId,newTurn}}`（无探针 facts）；
+- client 离线 harness 复跑仍 **38 项全 PASS**。
 
 ### 后续动作（P1）
 
