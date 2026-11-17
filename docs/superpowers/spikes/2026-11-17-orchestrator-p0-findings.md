@@ -11,7 +11,7 @@
 
 | 探针 | 结论（实测） | P1 采用路线 | 失败退路 | 证据（findings 小节） |
 | --- | --- | --- | --- | --- |
-| **P0-1 节点会话（含 D2 对话）** | D1 主线可行：创建返回 `activation.childId`；二次 followup 走 `subagents.sendMessage` 冷恢复（`turns 1→2`、`wasLive=false`），子会话 turn 结束即自然释放 live agent。**D2「内嵌宿主 Chat」不可行**：`conversation.view` 内渲染 `conversation.content` 抛 `recursive render of factory 'conversation.content'`（整屏错误）；改为 **E**：画布主视图 + 右栏宿主 Chat（`sidebar.right.pane.tab` + `SessionProvider` + `retain`），用户真机已验可用。 | 节点会话按 `childId` 持久化；对话在右栏 tab 内复用宿主 Chat（消息/流式/工具/composer/停止）；画布只留创建/打开与选中联动；create 的临时 dev 路由 P1 换官方通道。 | D1 退「每 attempt 新会话 + 对话只读回看」（D1 改 b）；E 退「只读回看 + 跳转对话视图」（或拆视图 tab，需决策层确认）。 | [节点会话](#p0-1-节点会话)、[D2 阻断](#d2-阻断conversationcontent-不能在-view-内递归渲染)、[E 方案](#e-方案右栏宿主-chat用户选择) |
+| **P0-1 节点会话（含 D2 对话）** | D1 主线可行：创建返回 `activation.childId`；二次 followup 走 `subagents.sendMessage` 冷恢复（`turns 1→2`、`wasLive=false`），子会话 turn 结束即自然释放 live agent。**跨进程冷恢复已验**（2026-11-18 重启 DSH 后直接 `session-chat`：`wasLive=false`、`coldRestore=true`、`turns 1→2`、回复 `AFTER-RESTART`、会话 `persisted` 且列表可见）。**D2「内嵌宿主 Chat」不可行**：`conversation.view` 内渲染 `conversation.content` 抛 `recursive render of factory 'conversation.content'`（整屏错误）；改为 **E**：画布主视图 + 右栏宿主 Chat（`sidebar.right.pane.tab` + `SessionProvider` + `retain`），用户真机已验可用。 | 节点会话按 `childId` 持久化；对话在右栏 tab 内复用宿主 Chat（消息/流式/工具/composer/停止）；画布只留创建/打开与选中联动；create 的临时 dev 路由 P1 换官方通道。 | D1 退「每 attempt 新会话 + 对话只读回看」（D1 改 b）；E 退「只读回看 + 跳转对话视图」（或拆视图 tab，需决策层确认）。 | [节点会话](#p0-1-节点会话)、[D2 阻断](#d2-阻断conversationcontent-不能在-view-内递归渲染)、[E 方案](#e-方案右栏宿主-chat用户选择) |
 | **P0-2 composer chain** | chain 合法形状是 `select` + `priority`（**chain 缺 `select` 才失败；`key` 本身是合法注册字段，只是 chain 选举不用它**）；chain 必须在视图 mount/unmount 时注册/注销，`select` 必须按 `owner.sessionId` 路由（否则抢同页其它 Session 的 composer）；全幅靠视图根 `data-conversation-composer-overlay`；宿主重载后用户目视「全幅 / composer 隐藏 / 切回恢复」三项通过。 | 保留 chain + `activeSessions` Session 路由 + overlay 约定；删除 CSS 兜底与 `window.__orchP0` 调试入口（或收敛成正式能力）；label 改走 locale 字典。 | 保留宿主 composer 但禁用 + 画布下移（§11.1 原退路）。 | [P0-2 视图全幅与 chain](#p0-2-视图全幅--composer-chain) |
 | **P0-3 通道鉴权** | 官方 `connection.fetch` 挡裸 curl（401）与跨站/Host（403），鉴权先于路由派发；自建 `webServer` exact 路由无任何鉴权（裸 curl 200）；`connection.fetch` 的 exact route 拿不到 peer/session，所有浏览器连接同属 owner；cookie 边界 = 持有 launch token 的本机进程/同源脚本。 | 写面一律放 `connection.fetch`（路径在 `/api` 下）+ payload 级 session 归属校验（P0 `assertDirectChild` 逻辑可搬）；删除 `/orchestrator-p0/*` 与 `webServer` 路由；创建等需要 host 能力的动作走正式 IPC/connection。 | 自建 `webServer` + 全量自校验（安全项自实现，必须在 UI 明示风险）；不推荐。 | [P0-3 通道鉴权](#p0-3-通道鉴权) |
 | **P0-4 沙箱与环境** | 默认 desktop profile 下子会话是 `danger-full-access`（`~/.dsh`、workspace `.git/config` 越界写成功；继承父显式 override / 部署 `defaultPreset`）；显式 `session.append('sandbox/mode', {mode:'workspace-write'})` 立即生效（需「首轮 READY + 冷恢复 followup」两段式避开竞态）；env 洗的是名字模式（`/KEY\|PASSWORD\|SECRET\|TOKEN/i`），`DSH_*` 是受管注入、本应非空。 | 创建后（首轮 READY 前后）显式 pin `workspace-write`，并与 profile `defaultPreset` 对齐（不硬编码）；越界回归避开 `/tmp`；升级权限只能 orchestrator 侧显式审批。 | 上游给 `SubagentStartRequest` 增加 sandboxMode / delegation override（P0 范围外）；否则降级并 UI 明示风险。 | [P0-4 沙箱与环境](#p0-4-沙箱与环境) |
@@ -19,7 +19,7 @@
 | **P0-6 证据基线** | 纯 Node 清单 hash 实现（无 git 子进程、无 filter RCE），`baselineId = sha256(排序 [path\0hash])`，15/15 回归；symlink 目标内容 hash 可见、`.git` 三件套（config/hooks/info-exclude）可检出；已知盲区：chmod/xattr/mtime、symlink→目录 200 项截断、worktree `.git` 文件形态、并发归属；P0 不做归属（`outOfScope = violations = foreignChanges`）。 | 函数搬进 `src/host/evidence/`；改为只读 `git ls-files --cached --others --exclude-standard` 枚举 + `realpath` 工作区边界检查 + 归属三分；scope glob 语义与上限按 P1 重定。 | scope 交集 + 人工抽查 + UI 明示证据可信度。 | [P0-6 证据基线](#p0-6-证据基线) |
 | **P0-7 画布契约与性能** | 200 节点达标：`renderMs` 18.4（<300）、`panFps` 81.3（≥55）、`relUpdateMs` 0.3 **JS-only**（含一次强制布局读补测 4.4，<50）；卡片实测高 leaf 136–144 / container 147–162（不能当固定高）；`data-*` 三轴齐全、关系类 200 互斥；4 处与冻结原型的偏差待 P1 补（`.metric.err` / collabel `backdrop-filter` / small tier padding 9/11 / 节点 `tabindex`）；`edge.*` 计数含 echo 副本，不是互斥总和。 | 沿用基准页的 DOM/CSS 契约与稳定选择器，颜色换宿主确证 token；平移优先 `will-change:transform` 或视口裁剪；低缩放 tier 切换防抖；补 4 处原型偏差与 AX 红线。 | 视口裁剪 + 节点上限 100。 | [P0-7 画布契约与性能](#p0-7-画布契约与性能) |
 
-> **待办（Task 9 记录，未完成）**：**跨进程冷恢复**未验证——DSH 重启后用 `orchestrator/.tmp/p0-session-id.txt` 里的会话 id **直接**跑 `orch_p0_probe {probe:'session-chat', sessionId}`（不要先跑裸 `session-resume`），期望 `ok:true` 且 `turns+1`；该文件因此保留，清理时不得删除。另：24 个探针子会话在 rc.2 无删除 API、会留在会话列表，只在 §P0-5 记数量，不写其它持久化。
+> **待办（Task 9 记录）**：**跨进程冷恢复已验证**（2026-11-18 02:26 完全重启 DeepSeek Harness 后，用保留的节点会话 id 直接跑 `session-chat`：`turns 1→2`、`coldRestore=true`、回复 `AFTER-RESTART`）；`orchestrator/.tmp/p0-session-id.txt` 已删除。另：24 个探针子会话在 rc.2 无删除 API、会留在会话列表，只在 §P0-5 记数量，不写其它持久化。
 
 ## P0-1 bundle 骨架与安装
 
@@ -152,7 +152,7 @@ Done in 286ms using pnpm v11.28.5
 - **节点会话不常驻**：`delivery:'caller'` 的 continuable 子会话在「turn 结束且 inbox 为空」时被**自然结算**并释放 live agent/manager residency（实测 `agentLiveAfterFirstTurn=false`）。
   因此第二次 followup 每次都走 manager 的 `restoreTarget()` 冷恢复路径——这正是 D1 需要的行为，但代价是每次 followup 多一次持久化加载。
 - **二次 followup 结果**：`ok:true`；同一会话 `turns 1→2`（`endedTurns` 同步 2）、最后 assistant 文本 `STILL-ALIVE`、`wasLive=false`（确证走冷恢复）；followup 被接受并返回 `messageId`。宿主侧的 subagent 结算通知也把子会话收尾消息回报到了本会话（旁证新轮次真的跑了）。
-- **冷恢复状态：机制已验证（进程内）/ 跨进程待控制方验证**。裸 `agents.resume({resumeSessionId})` 对**已释放**的 continuable 子会话能成功返回 `AgentHandle {agent, dispose}`（agent id 匹配），但这**不是推荐路径**：session-controller 对 subagent-owned session 直接抛 `ApiSessionSubagentOwnership`，官方冷路径是 `subagents.sendMessage → manager.restoreTarget()`。实测裸 resume + 立即 dispose 之后会话**仍可继续冷恢复**（第三轮 followup 成功，`turns 2→3`），未发现 `session/end-seed` 残留破坏续用。
+- **冷恢复状态：机制已验证（进程内）+ 跨进程已验证（2026-11-18 重启后）**。重启后 `orch_p0_probe {probe:'session-chat'}` 实测 `wasLive=false / coldRestore=true / turns 1→2 / lastAssistantText='AFTER-RESTART' / sessionSource='persisted'`，证明 D1 的「重启后继续同一节点会话」成立。裸 `agents.resume({resumeSessionId})` 对**已释放**的 continuable 子会话能成功返回 `AgentHandle {agent, dispose}`（agent id 匹配），但这**不是推荐路径**：session-controller 对 subagent-owned session 直接抛 `ApiSessionSubagentOwnership`，官方冷路径是 `subagents.sendMessage → manager.restoreTarget()`。实测裸 resume + 立即 dispose 之后会话**仍可继续冷恢复**（第三轮 followup 成功，`turns 2→3`），未发现 `session/end-seed` 残留破坏续用。
 - **会话列表可见性**：创建后即可在 `sessionQuery.listSessions()` 中命中（列表 752 条里 `listed:true`），即节点会话作为普通持久化会话对会话列表可见、可回看。
 - **未验证（不得当作已验证）**：**宿主进程重启后**的冷 resume；容量满时 restore 的行为；极端并发/中断下的 restore；桌面 UI 侧栏的目视呈现（只验证了 durable 列表命中）。
 
@@ -183,14 +183,14 @@ Done in 286ms using pnpm v11.28.5
 
 ### 后续动作
 
-- **跨进程冷 resume（控制方重启后）**：重启 DeepSeek Harness → 重新打开包含该子会话创建祖先链 root 的会话（子会话 id 见 `orchestrator/.tmp/p0-session-id.txt`）→ 不要先调 `session-resume` 的裸 resume，直接 `orch_p0_probe {probe:'session-chat', sessionId:<id>}`，期望 `ok:true` 且 `turns+1`。
+- **跨进程冷 resume（控制方重启后）✅ 2026-11-18 已验证**：完全退出并重开 DeepSeek Harness → 回到本会话 → **不先调裸 resume**，直接 `orch_p0_probe {probe:'session-chat', sessionId:<重启前保留的 id>}` → `ok:true`、`turns 1→2`、`lastAssistantText='AFTER-RESTART'`（D1 不再需要退路 b）。
   已知前置条件：持久化日志可读；子树 root 在重启后已 live；`maxActiveSubagents` 容量未满。
   若失败，预期错误码为 `subagent/not-resumable` / `subagent/delivery-unavailable` / `UNAUTHORIZED`（创建祖先 catalog 缺失或 root 不 live）→ 那时才考虑 D1 退路 b「每次 attempt 新会话 + 对话只读回看」。
 - Task 3 直接用 `session-create` 返回的 `data.sessionId`。
 
 ### 未验证项
 
-1. **宿主重启后的跨进程冷 resume**（本任务不允许重启，未验证）。
+1. ~~宿主重启后的跨进程冷 resume~~ → ✅ 已验证（2026-11-18 重启后 `session-chat`：`turns 1→2`、`AFTER-RESTART`）。
 2. `maxActiveSubagents` 容量满时 restore 的行为（`delivery-unavailable`）。
 3. 并发 followup / 轮次进行中 resume 的锁行为。
 4. 桌面 UI 侧栏/子会话面板里该节点会话的实际呈现（只取证了 durable 列表命中）。

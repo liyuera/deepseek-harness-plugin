@@ -1295,7 +1295,7 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 
 | 顺序 | 探针 | 验什么 | 失败退路 |
 | --- | --- | --- | --- |
-| P0-1 | **节点会话全链路** | 创建一次（`startActivation`，返回 `activation.childId`）→ 节点对话（E：右栏宿主 Chat）→ 发消息 → 中止 → 二次 followup（`subagents.sendMessage`，实测为冷恢复）→ 会话列表可见 | 退化为"每 attempt 新建会话 + 对话只读回看"，D1 改 b |
+| P0-1 | **节点会话全链路** | 创建一次（`startActivation`，返回 `activation.childId`）→ 节点对话（E：右栏宿主 Chat）→ 发消息 → 中止 → 二次 followup（`subagents.sendMessage`，实测为冷恢复）→ 会话列表可见；**跨进程冷恢复已验**（2026-11-18 重启 DSH 后 `session-chat`：`turns 1→2`、回复 `AFTER-RESTART`） | 退化为"每 attempt 新建会话 + 对话只读回看"，D1 改 b |
 | P0-2 | **composer chain** | 视图 mount 时注册 chain、按 `owner.sessionId` 拦截；编排台激活时 composer 被接管，切回对话恢复 | 保留宿主 composer 但禁用+画布下移 |
 | P0-3 | **connection.fetch 鉴权边界** | 本机 `curl` 无 bearer/无客户端认证必须被拒；`/api/orchestrator/*` 可达；body 限额生效 | 自建 webServer + 全量自校验（安全项自实现） |
 | P0-4 | **沙箱、env 与守卫** | 节点会话显式 pin `workspace-write` 后写 `~/.dsh` 被拒、workspace 内写成功；非 `DSH_*` 的 credential 形变量为 0（`DSH_*` 为受管注入、应非空）；`run_in_background` 被 guard 拒绝 | env 机制不可行则降级「仅 checks 净化」+ UI 明示；沙箱不可行则独立 OS 用户/容器（或降级并明示风险） |
