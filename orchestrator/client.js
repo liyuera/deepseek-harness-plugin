@@ -1,40 +1,38 @@
 /**
- * 编排台 client 半边 —— P0 spike（Task 1 视图 + composer chain；Task 3 内嵌子会话面板；
- * 用户实测修复轮：面板常驻 + composer CSS 兜底 + 可见诊断 + 超时修正）。
+ * 编排台 client 半边 —— P0 spike（Task 1 视图 + composer chain；Task 3 节点会话面板；
+ * 阻断修复轮：D2 内嵌宿主 Chat 不可行 → 自绘 transcript 兜底 + 直连 SessionFace 发送/中止）。
  *
- * 本模块只做五件事（探针/路由的生命周期证据见 findings）：
+ * 本模块只做五件事（证据与阻断结论见 findings）：
  *   1. 注册全幅 `conversation.view`（id `orchestrator`，顶栏「编排台」tab）；
  *   2. 通过 `conversation.composer` chain 在编排台视图挂载期间接管宿主 composer；
  *      并用视图内 `<style>` 做**兜底隐藏**（chain 失效也不让用户误在主会话里输入）；
  *   3. **常驻面板**：视图一挂载就显示右侧面板外壳；没有节点会话时面板里显示占位 +
- *      「创建节点会话」，拿到 host 建好的子会话后用 `sessions.retain()` + `SessionProvider`
- *      + `renderFactorySlot('conversation.content')` 内嵌该子会话的宿主聊天；
- *   4. 自绘 composer 经 host 的临时 dev 路由（`/orchestrator-p0/{create,chat,abort}`）
- *      把发消息/中止交给 Task 2 探针；
+ *      「创建节点会话」，拿到 host 建好的子会话 id 后 `sessions.retain()` 持有它，并用
+ *      `reference.binding.eventSource` **自绘 transcript**（不再渲染 `conversation.content`，
+ *      那会在 view 内触发渲染器的 factory 递归保护）；
+ *   4. 自绘 composer 直接调 `reference.binding.session.prompt(...)` / `.cancel()`（官方
+ *      client 行为口，addressed 子会话会路由到 subagents.prompt/interruptByUser，无需 dev 路由）；
+ *      create 仍走临时 dev 路由（只有 host 能建 continuable 子会话）。
  *   5. 暴露 `window.__orchP0`（含 `panelState()`）与左上角 `data-orch-p0="debug"` 诊断块，
  *      并用 error boundary 把渲染异常显示到画布上（不白屏）。诊断是 P0 临时物，P1 删除。
  *
- * 与 brief 的差异（按 0.2.2-rc.2 实际契约实现，依据见 findings 文档）：
- *   - `sessions.retain(target, options)` 的 target 既可以是 SessionId，也可以是
- *     `SubagentAddress {parentSessionId, childSessionId, mode}`；这里显式传 address，
- *     因为 host 刚建的子会话未必已进入 client 的会话列表/子代理目录，
- *     只传 SessionId 会被 `resolveTarget` 以 `unknown session` 拒绝。
- *   - retain 的 options 是 `{ source }`（source 是字符串标签，运行时不校验），
- *     返回值 `SessionReference {sessionId, binding, ready, release()}` 就是
- *     `SessionProvider` 的 `session` prop 需要的对象。
- *   - `renderFactorySlot` / `SessionProvider` 是 slot 注入的 props：`SessionProvider`
- *     只有当注册的 `children` 里存在非 root 作用域的 child slot 时才会注入
- *     （本视图声明的 `orchestrator.panel` 是 session 作用域，因此三件套成立。
- *     若把 children 删掉，SessionProvider 会变成 undefined）。
- *   - 内嵌 `conversation.content`（`variant:'embedded'`）会连带渲染**子会话自己的
- *     composer**；P0 用 scoped CSS 把 `[data-composer-seat]` 隐藏，让输入只走自绘 composer。
- *   - chain 注册字段是 `select` + `priority`，不是 `key`；chain 条目没有 `key`/`id`。
- *   - chain 选举只看 Session、不看当前 View，所以本模块在编排台视图 mount/unmount
- *     上注册/注销 chain 条目；`select` 还必须按 Session 过滤，避免抢同一页面里
- *     其它 Session 的 composer。
- *   - 全幅不能只靠高度 100%：视图根节点带 `data-conversation-composer-overlay`，
- *     conversation 的 CSS 才会把 viewArea 撑成 flex:1 1 0、把 composerSeat 改成
- *     absolute overlay（见 ConversationRoot.module.css）。
+ * 关键事实（rc.2 源码，详见 findings）：
+ *   - **不能在 `conversation.view` 内再渲染 `conversation.content`**：渲染器有 factory 递归保护
+ *     （`dsh-client-ui-renderer/src/client/scoped-slots.tsx:1029-1035`：`FactoryAncestryContext`
+ *     里已经有 `conversation.content` 时抛 `recursive render of factory 'conversation.content'`）。
+ *     主对话本身就在 `conversation.content` factory 树内（`ConversationMainPanel.tsx:40`），
+ *     注册视图的 `conversation.view` 是它的 `conversation.session` 子槽；官方右栏子会话能用
+ *     `conversation.content` 是因为它在 sidebar 里、不在该 factory 树内。
+ *   - `sessions.retain(target, options)` 的 target 传 `SubagentAddress {parentSessionId,
+ *     childSessionId, mode:'continuable'}`：host 刚建的子会话未必已进 client 列表/子代理目录，
+ *     裸 SessionId 会被 `resolveTarget` 以 `unknown session` 拒绝。
+ *   - `SessionReference.binding = { sessionId, session: SessionFace, eventSource, ctx }`：
+ *     `eventSource` 是 `ObservableSnapshot<SessionEventWindow>`（`getSnapshot()/subscribe()`），
+ *     `session` 是 `SessionFace`（`prompt(content, 'queue'|'steer', signal?, requestId?)` /
+ *     `cancel()` 等行为口，见 `dsh-api-session-controller/src/client/contract/session.ts`）。
+ *   - 事件形状（`dsh-session/src/types.ts:506-529`）：`{type, seq, time, data}`；
+ *     `user/message.data.content`、`assistant/message.data.message.content` 是 ContentBlock[]，
+ *     `tool/call.data.name` 是工具名。
  *
  * 约束：只 require module table 的 `react`；颜色只用 `--dsw-alias-*` token
  * （P0 允许 fallback 字面值占位）。
@@ -47,11 +45,9 @@ window.__ModuleLoader__.load({
     const ID = '@liyuera/dsh-orchestrator'
     const VIEW_ID = 'orchestrator'
 
-    /** P0 临时 dev 路由（host 半边 `spike/routes.js` 注册；P1 换 connection.fetch）。 */
+    /** P0 临时 dev 路由（client 只用 create；chat/abort 保留给 P0-3 通道探针）。 */
     const DEV = {
       create: '/orchestrator-p0/create',
-      chat: '/orchestrator-p0/chat',
-      abort: '/orchestrator-p0/abort',
     }
 
     // ───────────────────────── panel state / debug ─────────────────────────
@@ -84,7 +80,10 @@ window.__ModuleLoader__.load({
       error: '出错',
     }
 
-    // ───────────────────────── 通用请求 ─────────────────────────
+    /** transcript 只渲染最近 N 条事件（P0；P1 需要虚拟列表/分页）。 */
+    const TRANSCRIPT_LIMIT = 200
+
+    // ───────────────────────── 通用请求 / 超时 ─────────────────────────
 
     const errorText = (body) => {
       const code = typeof body?.code === 'string' && body.code !== '' ? body.code : 'error'
@@ -93,24 +92,20 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 超时必须覆盖 host 探针自己的预算，不能只看本地网络：
-     * - create：探针等子会话**首轮**最多 90s（`probes.js` 的 first-turn 90_000），随后还要读
-     *   2~3 次 sessionQuery（每次最长 20s），所以 120s 只是下限；这里给 150s。
-     * - chat：探针等「新 turn 结束」最多 90s + 同样的 session 读取，给 150s。
-     * - abort：纯 cancel 信号（manager.interrupt 是 fire-and-return），30s 足够。
-     * 之前 create 用 10s 会必然超时（用户实测踩中 N1），不要回退。
+     * create 的 host 探针等子会话**首轮**最多 90s（`probes.js` 的 first-turn 90_000），
+     * 随后还要读 2~3 次 sessionQuery（每次最长 20s），所以 120s 只是下限；这里给 150s。
+     * 之前 10s 会必然超时（用户实测踩中 N1），不要回退。
+     * 发送/中止现在直连 SessionFace，不再走 dev 路由的超时。
      */
-    const DEFAULT_TIMEOUT_MS = 30_000
     const CREATE_TIMEOUT_MS = 150_000
-    const CHAT_TIMEOUT_MS = 150_000
-    const ABORT_TIMEOUT_MS = 30_000
+    /** 直连 prompt 的兜底超时：Host 可能在 admission 阶段 hold 住，长回复也要等。 */
+    const PROMPT_TIMEOUT_MS = 150_000
 
     /**
      * 打 host dev 路由并返回解析后的 JSON body（形状 `{ok, code?, message?, data?}`）。
      * 网络失败、超时、非 JSON、非对象一律转成同形的静态失败对象，调用方只判断 `ok`。
-     * 每次请求都有 AbortController + 超时，响应回来后清掉 timer。
      */
-    async function requestJson(url, init, timeoutMs = DEFAULT_TIMEOUT_MS) {
+    async function requestJson(url, init, timeoutMs = CREATE_TIMEOUT_MS) {
       const controller = typeof AbortController === 'function' ? new AbortController() : undefined
       const timer = controller === undefined ? undefined : setTimeout(() => controller.abort(), timeoutMs)
       let response
@@ -139,38 +134,126 @@ window.__ModuleLoader__.load({
       return body
     }
 
-    // ───────────────────────── 内嵌聊天 ─────────────────────────
+    // ───────────────────────── 自绘 transcript（替代 conversation.content）────────
 
-    /**
-     * `conversation.content` factory 的 `views` 局部组件：固定渲染该子会话的
-     * chat 视图（官方侧栏子会话同款写法）。`renderSlot` 由 factory 注入。
-     */
-    function EmbeddedChatView(props) {
-      const viewProps = props === null || typeof props !== 'object' ? {} : props
-      if (typeof viewProps.renderSlot !== 'function') return null
-      return h(React.Fragment, null, viewProps.renderSlot('conversation.session', { view: 'chat' }))
+    /** ContentBlock[] → 纯文本（只拼 text 块）。 */
+    function textOfBlocks(blocks) {
+      if (!Array.isArray(blocks)) return ''
+      const parts = []
+      for (const block of blocks) {
+        if (block !== null && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string') {
+          parts.push(block.text)
+        }
+      }
+      return parts.join('')
+    }
+
+    /** 解析出 reference 的绑定部件；reference 已释放时 binding getter 会抛，这里降级为 undefined。 */
+    function bindingParts(reference) {
+      try {
+        const binding = reference?.binding
+        return {
+          binding,
+          session: binding?.session,
+          eventSource: binding?.eventSource,
+        }
+      } catch {
+        return { binding: undefined, session: undefined, eventSource: undefined }
+      }
     }
 
     /**
-     * 内嵌子会话宿主聊天：`conversation.content` 是宿主复用的「对话内容」工厂，
-     * 官方侧栏子会话就是用它在右栏嵌一个子会话 chat（dsh-client-ui-subagent
-     * sidebar-chat）。`variant:'embedded'` 决定宽度轴与 hero 行为。
+     * 自绘子会话 transcript：事件来自 `reference.binding.eventSource`（ObservableSnapshot），
+     * 通过 `React.useSyncExternalStore` 订阅；只渲染最近 200 条 durable 事件。
+     * 不渲染 `conversation.content`（会触发 factory 递归保护）。
      */
-    function EmbeddedChat({ renderFactorySlot }) {
-      if (typeof renderFactorySlot !== 'function') {
-        return h('div', {
-          style: {
-            padding: 12,
-            color: 'var(--dsw-alias-label-secondary, #5f6368)',
-            font: '12px/1.6 system-ui, sans-serif',
-          },
-        }, 'renderFactorySlot 未注入：conversation.content 无法内嵌')
+    function Transcript({ reference }) {
+      const { eventSource } = bindingParts(reference)
+      const subscribe = React.useCallback((listener) => (
+        eventSource !== undefined && typeof eventSource.subscribe === 'function'
+          ? eventSource.subscribe(listener)
+          : () => {}
+      ), [eventSource])
+      const getSnapshot = React.useCallback(() => (
+        eventSource !== undefined && typeof eventSource.getSnapshot === 'function'
+          ? eventSource.getSnapshot()
+          : undefined
+      ), [eventSource])
+      const snapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+      const scroller = React.useRef(null)
+
+      const entries = Array.isArray(snapshot?.entries) ? snapshot.entries : []
+      const recent = entries.length > TRANSCRIPT_LIMIT ? entries.slice(-TRANSCRIPT_LIMIT) : entries
+      const rows = []
+      for (const entry of recent) {
+        if (entry === null || typeof entry !== 'object' || entry.type !== 'event') continue
+        const event = entry.event
+        if (event === null || typeof event !== 'object' || typeof event.type !== 'string') continue
+        if (event.type === 'user/message') {
+          const text = textOfBlocks(event.data?.content)
+          if (text !== '') rows.push({ key: event.seq, role: 'user', text })
+        } else if (event.type === 'assistant/message') {
+          const text = textOfBlocks(event.data?.message?.content)
+          if (text !== '') rows.push({ key: event.seq, role: 'assistant', text })
+        } else if (event.type === 'tool/call') {
+          const name = typeof event.data?.name === 'string' && event.data.name !== '' ? event.data.name : 'tool'
+          rows.push({ key: event.seq, role: 'tool', text: name })
+        }
       }
-      return renderFactorySlot(
-        'conversation.content',
-        { variant: 'embedded', phase: 'active', hero: false },
-        { slots: { views: EmbeddedChatView } },
-      )
+
+      // 自动滚到底：事件窗口 revision 变化（新事件/替换）后滚到末行。
+      const revision = typeof snapshot?.revision === 'number' ? snapshot.revision : -1
+      React.useEffect(() => {
+        const element = scroller.current
+        if (element === null || element === undefined) return
+        element.scrollTop = element.scrollHeight
+      }, [revision, rows.length])
+
+      const empty = rows.length === 0
+      return h('div', {
+        'data-orch-p0': 'transcript',
+        ref: scroller,
+        style: {
+          flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden',
+          display: 'flex', flexDirection: 'column', gap: 8,
+          padding: '10px 12px',
+          background: 'var(--dsw-alias-bg-base, #ffffff)',
+        },
+      },
+      empty
+        ? h('div', {
+          style: {
+            marginTop: 18, textAlign: 'center', fontSize: 12,
+            color: 'var(--dsw-alias-label-secondary, #5f6368)',
+          },
+        }, snapshot === undefined ? '会话加载中…' : '还没有消息')
+        : rows.map((row) => {
+          if (row.role === 'tool') {
+            return h('div', {
+              key: row.key,
+              'data-orch-p0': 'transcript-tool',
+              style: {
+                fontSize: 11, color: 'var(--dsw-alias-label-secondary, #5f6368)',
+                paddingLeft: 4, overflowWrap: 'anywhere',
+              },
+            }, `工具名：${row.text}`)
+          }
+          const user = row.role === 'user'
+          return h('div', {
+            key: row.key,
+            'data-orch-p0': user ? 'transcript-user' : 'transcript-assistant',
+            style: {
+              maxWidth: '92%',
+              alignSelf: user ? 'flex-end' : 'flex-start',
+              padding: '6px 10px', borderRadius: 10,
+              background: user ? 'var(--dsw-alias-bg-card, #f2f2ef)' : 'transparent',
+              border: user ? '1px solid var(--dsw-alias-border, #e7e7e2)' : '1px solid transparent',
+              whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+              font: '13px/1.6 system-ui, sans-serif',
+              color: 'var(--dsw-alias-label-primary, #1f1f1f)',
+            },
+          }, row.text)
+        }))
     }
 
     /**
@@ -180,14 +263,10 @@ window.__ModuleLoader__.load({
      *     `data-conversation-region="composer"`，源码 ConversationContent.tsx:185/202 已核对）。
      *     `:has()` 只命中主对话（内嵌会话/侧栏子会话的 scrollBody 不含本视图），
      *     chain 失效时宿主 composer 也看不见、点不到。
-     *   - 同时隐藏面板内嵌内容自带的子会话 composer（P0 只用自绘 composer）。
      */
     const VIEW_CSS = [
       '[data-conversation-scroll]:has([data-orch-p0="view"]) [data-composer-seat]{display:none !important}',
       '[data-conversation-scroll]:has([data-orch-p0="view"]) [data-conversation-region="composer"]{display:none !important}',
-      '[data-orch-p0="panel"] [data-composer-seat]{display:none !important}',
-      '[data-orch-p0="panel"] [data-conversation-region="composer"]{display:none !important}',
-      '[data-orch-p0="panel"] [data-conversation-region="chat"]{min-height:0;}',
     ].join('\n')
 
     const PANEL_BORDER = '1px solid var(--dsw-alias-border, #e7e7e2)'
@@ -208,7 +287,7 @@ window.__ModuleLoader__.load({
       },
       h('div', null, pending ? '节点会话已创建，正在打开…' : '还没有节点会话'),
       h('div', { style: { fontSize: 12 } },
-        pending ? '若长时间没有内容，请看左上角诊断与下方错误。' : '创建后这里会显示子会话的宿主聊天；输入走自绘 composer。'),
+        pending ? '若长时间没有内容，请看左上角诊断与下方错误。' : '创建后这里会显示子会话的消息；输入走自绘 composer。'),
       h('button', {
         'data-orch-p0': 'panel-create',
         type: 'button',
@@ -218,16 +297,15 @@ window.__ModuleLoader__.load({
       }, creating === true ? '创建中…' : '创建节点会话'))
     }
 
-    /** 面板本体：**永远渲染**；reference 就绪后才把占位换成内嵌聊天 + 自绘 composer。 */
+    /** 面板本体：**永远渲染**；reference 就绪后用自绘 transcript + 自绘 composer。 */
     function Panel(props) {
       const {
-        nodeSessionId, reference, SessionProvider, renderFactorySlot,
-        draft, onDraft, onSend, onStop, sending, phase, error, onCreate,
+        nodeSessionId, reference, draft, onDraft, onSend, onStop, sending, phase, error, onCreate,
       } = props
       // in-flight 时禁用：发送按钮在「发送中/中止中」都不可再点（防连点）；
       // 停止按钮只在「中止中」禁用——发送中必须可点，否则长 turn 无法中止。
       const busy = sending === true || phase === 'aborting'
-      const open = reference !== null && reference !== undefined && typeof SessionProvider === 'function'
+      const open = reference !== null && reference !== undefined
       const pending = typeof nodeSessionId === 'string' && nodeSessionId !== ''
       return h('div', {
         'data-orch-p0': 'panel',
@@ -261,11 +339,8 @@ window.__ModuleLoader__.load({
         style: {
           flex: 1, minHeight: 0, overflow: 'hidden',
           display: 'flex', flexDirection: 'column',
-          background: 'var(--dsw-alias-bg-base, #ffffff)',
         },
-      }, open
-        ? h(SessionProvider, { session: reference }, h(EmbeddedChat, { renderFactorySlot }))
-        : h(PanelPlaceholder, { creating: phase === 'creating', pending, onCreate })),
+      }, open ? h(Transcript, { reference }) : h(PanelPlaceholder, { creating: phase === 'creating', pending, onCreate })),
       error === null ? null : h('div', {
         'data-orch-p0': 'panel-error',
         style: {
@@ -437,7 +512,7 @@ window.__ModuleLoader__.load({
     const useMountEffect = React.useLayoutEffect ?? React.useEffect
 
     /**
-     * 编排台视图：画布占位 + 左上诊断 + **常驻**内嵌节点子会话面板（D2）。
+     * 编排台视图：画布占位 + 左上诊断 + **常驻**节点子会话面板。
      * @param {object} props slot 注入的 standard props + apply 闭包注入的 `sessions`
      */
     function OrchestratorView(props) {
@@ -446,8 +521,6 @@ window.__ModuleLoader__.load({
       // `.scrollBody:has(...)` 把 viewArea 变为 flex:1 1 0、composerSeat 变为
       // absolute overlay；不写这个属性，视图只会占据内容高度的一部分。
       const sessionId = viewProps.sessionId
-      const renderFactorySlot = viewProps.renderFactorySlot
-      const SessionProvider = viewProps.SessionProvider
       const sessions = viewProps.sessions
 
       const [nodeSessionId, setNodeSessionId] = React.useState(() => panelMemory.nodeSessionId)
@@ -553,54 +626,65 @@ window.__ModuleLoader__.load({
         setPhase('ready')
       }
 
+      // 发送：直连 SessionFace.prompt（addressed 子会话 → subagents.prompt，官方通道）。
       const send = async () => {
         const text = draft.trim()
         if (text === '' || typeof nodeSessionId !== 'string' || sending === true || phase === 'aborting') return
+        const { session } = bindingParts(reference)
+        if (session === undefined || typeof session.prompt !== 'function') {
+          applyError('节点会话未就绪：binding.session.prompt 不可用')
+          setPhase('error')
+          return
+        }
         setDraft('')
         setSending(true)
         applyError(null)
         setPhase('sending')
-        const body = await requestJson(DEV.chat, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            ...(typeof sessionId === 'string' && sessionId !== '' ? { 'x-orch-session': sessionId } : {}),
-          },
-          body: JSON.stringify({ sessionId: nodeSessionId, text }),
-        }, CHAT_TIMEOUT_MS)
+        let result
+        try {
+          const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(PROMPT_TIMEOUT_MS)
+            : undefined
+          result = await session.prompt([{ type: 'text', text }], 'queue', signal)
+        } catch (caught) {
+          result = { ok: false, error: { code: 'prompt-failed', message: caught instanceof Error ? caught.message : 'unknown' } }
+        }
         setSending(false)
-        if (body.ok !== true) {
+        if (result?.ok !== true) {
           // 失败把草稿放回去（除非用户已经又输入了内容）。
           setDraft((current) => (current === '' ? text : current))
-          applyError(errorText(body))
+          const failure = result?.error
+          applyError(`prompt: ${typeof failure?.code === 'string' ? failure.code : 'failed'}: ${typeof failure?.message === 'string' ? failure.message : '发送失败'}`)
           setPhase('error')
-          panelDebug.lastSend = { ok: false, code: typeof body.code === 'string' ? body.code : 'error' }
+          panelDebug.lastSend = { ok: false, code: typeof failure?.code === 'string' ? failure.code : 'failed' }
           return
         }
         setPhase('ready')
-        panelDebug.lastSend = {
-          ok: true,
-          messageId: typeof body.data?.messageId === 'string' ? body.data.messageId : null,
-          newTurn: body.data?.newTurn === true,
-        }
+        panelDebug.lastSend = { ok: true, messageId: null, newTurn: null }
       }
 
+      // 停止：直连 SessionFace.cancel（addressed 子会话 → subagents.interruptByUser）。
       const stop = async () => {
         if (typeof nodeSessionId !== 'string') return
+        const { session } = bindingParts(reference)
+        if (session === undefined || typeof session.cancel !== 'function') {
+          applyError('节点会话未就绪：binding.session.cancel 不可用')
+          setPhase('error')
+          return
+        }
         applyError(null)
         setPhase('aborting')
-        const body = await requestJson(DEV.abort, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            ...(typeof sessionId === 'string' && sessionId !== '' ? { 'x-orch-session': sessionId } : {}),
-          },
-          body: JSON.stringify({ sessionId: nodeSessionId }),
-        }, ABORT_TIMEOUT_MS)
-        if (body.ok !== true) {
-          applyError(errorText(body))
+        let result
+        try {
+          result = await session.cancel()
+        } catch (caught) {
+          result = { ok: false, error: { code: 'cancel-failed', message: caught instanceof Error ? caught.message : 'unknown' } }
+        }
+        if (result?.ok !== true) {
+          const failure = result?.error
+          applyError(`cancel: ${typeof failure?.code === 'string' ? failure.code : 'failed'}: ${typeof failure?.message === 'string' ? failure.message : '停止失败'}`)
           setPhase('error')
-          panelDebug.lastAbort = { ok: false, code: typeof body.code === 'string' ? body.code : 'error' }
+          panelDebug.lastAbort = { ok: false, code: typeof failure?.code === 'string' ? failure.code : 'failed' }
           return
         }
         panelDebug.lastAbort = { ok: true }
@@ -629,8 +713,6 @@ window.__ModuleLoader__.load({
       h(Panel, {
         nodeSessionId,
         reference,
-        SessionProvider,
-        renderFactorySlot,
         draft,
         onDraft: setDraft,
         onSend: send,
@@ -645,8 +727,8 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'sessions'],
       apply(ctx) {
-        // 视图要 retain 子会话并给 SessionProvider 传 SessionReference，需要 `sessions`
-        // 服务；slot props 只注入 SessionProvider/renderFactorySlot，不注入服务本身。
+        // 视图要 retain 子会话并读它的 eventSource / SessionFace，需要 `sessions` 服务；
+        // slot props 只注入 renderFactorySlot/renderSlot，不注入服务本身。
         const sessions = ctx.get('sessions')
 
         // chain 条目在注册时就必须带 select（SlotCore 校验），且按 priority 升序选举：
@@ -694,10 +776,8 @@ window.__ModuleLoader__.load({
           id: VIEW_ID,
           order: 20,
           label: () => '编排台',
-          // 声明 session 作用域的 child slot 是「三件套」的前提之一：
-          // 渲染器只有见到非 root 作用域的 children 才注入 SessionProvider；
-          // renderFactorySlot 则总是注入。Task 1 声明 `orchestrator.panel` 时就已
-          // 为 Task 3 铺好，本 task 不实际渲染这个 child。
+          // 保留 Task 1 声明的 session 作用域 child slot（原为注入 SessionProvider 用；
+          // 自绘 transcript 方案不再依赖 SessionProvider，但保留声明不影响行为）。
           children: { 'orchestrator.panel': { kind: 'single', scope: 'session' } },
         }, (viewProps) => h(P0ErrorBoundary, null,
           h(OrchestratorView, { ...viewProps, sessions })))), 'orchestrator: conversation.view')

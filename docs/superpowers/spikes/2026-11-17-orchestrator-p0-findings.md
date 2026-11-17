@@ -180,31 +180,77 @@ Done in 286ms using pnpm v11.28.5
 3. 并发 followup / 轮次进行中 resume 的锁行为。
 4. 桌面 UI 侧栏/子会话面板里该节点会话的实际呈现（只取证了 durable 列表命中）。
 
-## P0-1 面板内嵌（D2）
-
-> 取证日期：2026-11-17/18。host 半边（dev 路由）**已实测**；client 半边（retain / SessionProvider / renderFactorySlot / 自绘 composer）
-> 用离线结构 harness 验证装配形状，**浏览器目视验收待宿主重载后由控制方/用户完成**（本 agent 不能操作 DSH GUI，不伪造目视结论）。
-> 子会话 id、messageId 不写入本节；只写脱敏结论。
+## D2 阻断：conversation.content 不能在 view 内递归渲染
 
 ### 结论
 
-- **D2 主路线成立**：编排台面板可以内嵌「节点子会话的宿主聊天」（`conversation.content` embedded + `SessionProvider` + `retain`），
-  自绘 composer 可以经宿主 followup 发消息；**中止也可以做**（rc.2 用 `agent.cancel({kind:'user'})`，不是 brief 猜的 `interrupt/abort`）。
-- **client 不能直接 followup**（Task 2 已核实）：`agent.followup(UserMessage)` 需要 `@deepseek-ai/dsh-llm` 的 `createUserMessage`，
-  插件 client 模块表没有该包；因此「发消息 / 中止」都经本机 dev 路由交给 host 探针（P1 换成 `connection.fetch` + 鉴权）。
-- **三件套的真实写法**（按 rc.2 源码，见下「内嵌三件套」与「证据」）：
-  1. `sessions.retain(SubagentAddress, { source })` 拿 `SessionReference`（unmount 时 `release()`）；
-  2. 视图注册时 `children` 里必须有一个**非 root 作用域**的 child slot，渲染器才会注入 `SessionProvider`；
-  3. 从视图 props 拿 `renderFactorySlot`，用 `renderFactorySlot('conversation.content', {variant:'embedded',phase:'active',hero:false}, { slots: { views } })`，
-     `views` 里 `props.renderSlot('conversation.session', { view: 'chat' })`（官方侧栏子会话同款）。
-- **中止结果：可用（带内建授权）**。实测「发一条长文本 → 1.2s 后 abort」→ `/abort` 200 `{ok:true}`；并发的 chat 探针看到 `turns 2→3`、
-  `endedTurnsAfter=3`、`lastAssistantText:''`，宿主 subagent 结算通知显示该子会话「was stopped before it finished」——turn 真的被中止。
-  授权走 `subagents.interrupt(target, {kind:'ancestor', agent:caller})`（非后代/自中止被拒，保留 inbox），详见「修复轮」。
-  限制：只有子会话 turn 正在跑（live agent 存在）时才能 abort；turn 正常结束后子会话被自然结算释放，`/abort` 返回
-  `409 agent-offline`（预期，不是缺陷）。
-- **未做（按约束）**：Task 4 的 `connection.fetch`/鉴权；P1 正式画布；浏览器目视验收。
+**D2「在编排台视图（`conversation.view`）里内嵌一个宿主 Chat（`conversation.content`）不可行。**
+即使 `variant: 'embedded'`，只要在 `conversation.view` 内部再调用
+`renderFactorySlot('conversation.content', …)`，渲染器会立即抛
+`recursive render of factory 'conversation.content'`，视图整屏变成错误边界（用户截图实测）。
 
-### 内嵌三件套（真实写法）
+### 错误原文（用户实测）
+
+```
+编排台渲染出错（P0）
+recursive render of factory 'conversation.content'
+```
+
+### 触发条件与源码证据
+
+- 主对话本身就在 `conversation.content` factory 树里：`ConversationMainPanel.tsx:40` 用
+  `renderFactorySlot('conversation.content', {variant:'main',…})` 渲染内容；注册视图的
+  `conversation.view` 是它的子槽（`conversation.content` → `conversation.session` → `conversation.view` → 本视图）。
+- 渲染器有 factory 递归保护：`dsh-client-ui-renderer/src/client/scoped-slots.tsx:1029-1035` 用
+  `FactoryAncestryContext` 记录当前 factory 祖先，`ancestors.has(name)` 时抛
+  `SlotOwnershipError('recursive render of factory ...')`；`FactoryOutlet` 在渲染前无条件检查。
+- 官方右栏子会话能用同一个 factory，是因为它在 `sidebar.right.pane.tab` 的资源树里、**不在**主对话
+  `conversation.content` 的 factory 祖先链内（`dsh-client-ui-subagent/src/client/sidebar-chat/index.tsx:130-144`）。
+
+### 影响
+
+- D2 的「内嵌宿主 Chat」路线作废：不能在编排台视图里复用宿主的 `conversation.session`/Chat 渲染。
+- 保留可行部分：`sessions.retain(SubagentAddress)` 仍可用（拿 `SessionReference`）；
+  子会话消息可以从 `reference.binding.eventSource` 读（`ObservableSnapshot<SessionEventWindow>`）；
+  发送/中止可以直连 `reference.binding.session.prompt(...)` / `.cancel()`（SessionFace 官方行为口，
+  addressed 子会话内部路由到 `subagents.prompt` / `subagents.interruptByUser`，不需要 dev 路由）。
+- 因此 P0 改为**自绘 transcript 兜底**（见下一节）。
+
+## P0-1 面板内嵌（D2）：阻断 + 自绘 transcript 兜底
+
+> 取证日期：2026-11-17/18；阻断修复轮 2026-11-18。
+> **⚠️ 下面的「内嵌三件套」是已阻断方案的历史记录**（`conversation.content` 在 view 内递归，
+> 见上一节 `## D2 阻断`）。当前实现是**自绘 transcript**，浏览器目视验收仍待用户复测（本 agent 不能操作 DSH GUI）。
+
+### 结论（当前实现）
+
+- **原「内嵌宿主 Chat」方案废弃**：`conversation.content` 不能在 `conversation.view` 内渲染
+  （渲染器 factory 递归保护，用户实测整屏报错）。`SessionProvider` / `renderFactorySlot` 方案随之删除。
+- **当前 P0 实现 = 常驻面板 + 自绘 transcript + 直连 SessionFace**：
+  1. `sessions.retain({parentSessionId, childSessionId, mode:'continuable'}, { source:'orchestratorP0' })` 拿 `SessionReference`；
+  2. `reference.binding.eventSource`（`ObservableSnapshot<SessionEventWindow>`，`getSnapshot()/subscribe()`）→
+     `React.useSyncExternalStore` → 自绘消息列表（最近 200 条；`user/message`、`assistant/message`、`tool/call` 一行工具名）；
+  3. 发送 = `reference.binding.session.prompt([{type:'text',text}], 'queue')`；停止 = `reference.binding.session.cancel()`
+     （都是 `SessionFace` 官方行为口；addressed 子会话内部路由到 `subagents.prompt` / `subagents.interruptByUser`，
+     **client 不再经 dev 路由发消息/中止**）；
+  4. create 仍走 dev 路由（只有 host 能 `startActivation`），超时 150s；`/chat`、`/abort` 路由保留给 P0-3 通道探针/回归。
+- **自绘 transcript 是 P0 兜底，不是最终 UI**：气泡是插件自绘（非宿主 Chat 渲染器），没有 streaming 行内渲染、
+  没有 markdown/工具卡片/审批交互；P1 需在 spec/决策层重新选路线（见下「P1 待决策」）。
+- **中止/发送的授权**（route 侧，保留证据）：`/abort` 走 `subagents.interrupt(...,{kind:'ancestor'})` + 根会话
+  `403 not-descendant`（N4）；`/chat` 走直接父子校验。这些 dev 路由现在 client 不再使用，但作为 P0-3 通道探针保留。
+
+### P1 待决策（spec/决策层选，不由实现者决定）
+
+1. **自绘聊天 UI**：继续用 `reference.binding.eventSource` + 自绘 transcript，补齐 streaming（`assistant/live-chunk`）、
+   markdown、工具卡片、审批/交互、分页（`loadOlder`）与键盘/粘贴等输入能力。优点：完全在编排台视图内；成本：等于重写一个聊天 UI。
+2. **右栏 tab 承载子会话**：像官方 `ui-subagent` sidebar-chat 一样，用 `sidebar.right.pane.tab` + `conversation.content`
+   （在右栏资源树里，**不在** `conversation.content` factory 祖先链内，因此不会递归）+ `SessionProvider` + retain。
+   优点：复用宿主完整 Chat；成本：子会话不在编排台画布内，交互变成「画布 + 右栏」双栏，需要重新设计编排台布局。
+3. 其它（例如把编排台拆成「画布」与「对话」两个 view tab，对话 tab 用宿主 Chat 全幅承载当前节点会话）——同样需要决策层确认。
+
+> 以上仅记录选项与代价，本实现不选型；P0 交付的是「面板能对话」的最小兜底。
+
+### 内嵌三件套（已阻断方案的历史记录）
 
 1. **retain（拿到并持有子会话）**——`orchestrator/client.js:349-353`
    ```js
@@ -400,34 +446,63 @@ create 失败时界面没有任何显眼反馈（踩中评审 N1：client create
   caller=编排台会话中止 A/B → `200 {ok:true}`（宿主通知「was stopped before it finished」，真实生效）。
 - `/chat` 成功响应仍只 `{sessionId,messageId,newTurn}`。
 
+### 阻断修复轮（自绘 transcript 兜底，当前实现）
+
+**改动**（`orchestrator/client.js`）：
+
+- 删除 `EmbeddedChat` / `EmbeddedChatView` / `SessionProvider` 包裹与 `conversation.content` 调用（不再触发 factory 递归）。
+- 新增 `Transcript`：`reference.binding.eventSource`（`ObservableSnapshot<SessionEventWindow>`）→ `React.useSyncExternalStore`
+  订阅；只渲染最近 200 条 durable 事件：`user/message`（`event.data.content` 的 text 块）→ 用户气泡、
+  `assistant/message`（`event.data.message.content` 的 text 块）→ 助手气泡、`tool/call`（`event.data.name`）→ 一行灰色工具名；
+  忽略 `transient`（`assistant/live-chunk`）；无事件时显示「会话加载中… / 还没有消息」；`revision` 变化后自动滚到底。
+- 发送/停止**直连 SessionFace**（不再经 dev 路由）：
+  - `await reference.binding.session.prompt([{ type:'text', text }], 'queue')`（带 150s AbortSignal 兜底）；
+  - `await reference.binding.session.cancel()`；
+  - 失败把 business error 的 `code/message` 写 `panel-error`；成功更新 `panelState().lastSend/lastAbort`。
+- 保留：常驻 440px 面板 + 占位/创建按钮、左上诊断、`P0ErrorBoundary`、create 150s 超时、composer CSS 兜底。
+- `orchestrator/spike/routes.js`：`/chat`、`/abort` **保留但 client 不再调用**（注释写明「保留给 P0-3 通道探针/回归」）；
+  create 仍是 client 唯一使用的 dev 路由。
+
+**为什么直连更安全**：`SessionFace.prompt/cancel` 是 client 官方行为口，addressed 子会话内部路由
+`subagents.prompt` / `subagents.interruptByUser`，由 Gateway 在目标 Session 上做授权；不需要额外 dev 路由暴露写面。
+
+**验证**：
+
+- `node --check` 三文件通过；client 离线 harness **50 项全 PASS**，覆盖：
+  面板常驻/占位、debug 六项、`renderFactorySlot` **零调用**（不再尝试 conversation.content）、
+  transcript 渲染 user/assistant/tool 三行、发送走 `SessionFace.prompt`（content 为单个 text 块、mode 'queue'）、
+  停止走 `SessionFace.cancel`、客户端不再请求 `/chat`·`/abort`、unmount/remount、慢 create 12s 回归。
+- fiber 重载 `applied`；`POST /orchestrator-p0/create` → `200 {ok:true,data:{sessionId}}`（本机 ~1s）。
+- **未验证**：真实宿主里自绘 transcript 的目视表现（用户复测）。
+
 ### 后续动作（P1）
 
-- **发送/中止的正式路线**：P1 用 `connection.fetch` + 远端授权（Task 4），走宿主官方的 addressed-subagent 通道
-  `subagents.prompt` / `subagents.interruptByUser`（client 侧 `dsh-api-session-controller/src/client/sessions/session.ts:282-310`、
-  `:373-383`：addressed Session 的 `prompt()`/`cancel()` 就走这两个 RPC），然后**删掉 dev 路由与探针**。
-  当前 `ISessions` 面向插件只暴露 retain/list/create/fork 等，不暴露 prompt/cancel，所以 P0 只能经 host 探针落地。
-- 面板内嵌路线保留（retain + SessionProvider + conversation.content embedded）；P1 画布落地时把 `Panel` 从 `client.js` 拆成正式组件，
-  并把内嵌 composer 从「CSS 隐藏」升级为「注册子会话自己的 composer chain 接管」（这样能复用宿主的输入态/键盘/附件能力）。
+- **先做 D2 路线决策**（上一节「P1 待决策」）：自绘聊天 UI vs 右栏 tab 承载子会话 vs 拆 view tab。
+  决策前 P0 的自绘 transcript 只保证「面板能对话」，不承担完整 Chat 能力。
+- 自绘 transcript 若要转正：补 `assistant/live-chunk` streaming、markdown、工具卡片、审批/交互、
+  `loadOlder/loadThrough` 分页、输入法/粘贴/附件、空态与错误态；并把 `Panel`/`Transcript` 拆成正式组件。
+- **create 仍是唯一 dev 路由**（host 才能 `startActivation`）：P1 用正式 IPC/connection 通道替换；
+  `/chat`、`/abort` 与 `orch_p0_probe` 一并删除（client 已不再使用它们）。
+- 删除 P0 临时物：左上诊断块、composer CSS 兜底、`window.__orchP0` 调试入口（或收敛成正式能力）。
 - 不要把 `activeSessions`/`selectComposer` 的 Session 路由退回无条件 `select`（P0-2 的评审结论仍然成立）。
 
 ### 未验证项（需宿主重载 / 页面硬刷新后验收，全部未验收）
 
-1. **面板常驻**：刷新页面 → 打开「编排台」→ 无需任何点击就应看到右侧 440px 面板（`[data-orch-p0="panel"]`），
-   面板内有占位文案 + 「创建节点会话」（`[data-orch-p0="panel-placeholder"]` / `panel-create`）。
-2. **诊断块**：左上角 `[data-orch-p0="debug"]` 出现，显示 `sessionId 有 · sessions 服务 有 · chain 接管 开/关 · phase · error · reference 有/无`；
-   `chain 接管` 若显示「关」而 composer 仍被隐藏，说明 CSS 兜底生效（记录 console 是否有 chain 注册错误）。
-3. **点面板内「创建节点会话」** → 面板进入「创建中…」最终 `phase: ready` + `reference: 有`，内嵌聊天出现（不是空白）；
-   验收辅助：`[data-orch-p0="panel"] [data-conversation-region="chat"]` 存在且高度 > 0。创建慢（>10s）时不再报超时。
-4. **主会话 composer 不可见**：编排台激活时页面底部宿主 composer 不可见、点不到；输入只出现在面板自绘 composer 里，
-   发一条后消息出现在面板内（不是主会话）；`panelState().lastSend.ok === true`。
-5. **停止**：子会话回复中/长回复时点「停止」→ turn 中止且不崩；无 live agent 时面板显示 `agent-offline` 静态错误（预期）。
-   验收辅助：`panelState().lastAbort`。
-6. **切 tab**：切走「对话」再切回「编排台」→ 面板与消息仍在（重新 retain 重读历史）；`panelState().referenceHeld === true`。
-7. **内嵌自带 composer 被隐藏**（面板里只有自绘 input + 发送 + 停止，没有第二个输入框/模型选择器）。
-8. **回归 P0-2**：切回「对话」后宿主 composer 恢复；其它 Session（侧栏子会话等）的 composer 不被本插件隐藏/抢占。
-9. **错误不白屏**：人为让渲染出错（P0 不易触发）时画布显示 `[data-orch-p0="fatal"]` + 「重试渲染」，不是白屏。
-10. console 无 client 报错（`renderFactorySlot` / `SessionProvider` 装配错误、retain 失败、SlotOwnershipError）。
-11. 浏览器侧 `sessions.retain` 是否真实成功（离线 harness 只覆盖调用形状）：失败时面板不消失、错误条显示 `retain 失败：…`。
+1. **阻断已消除**：刷新后打开「编排台」不再出现 `recursive render of factory 'conversation.content'` 整屏错误；
+   即使出错也应显示 `[data-orch-p0="fatal"]`（不是白屏），console 无 factory 递归错误。
+2. **面板常驻**：无需点击就看到右侧 440px 面板（`[data-orch-p0="panel"]`）+ 占位/「创建节点会话」+ 左上诊断块。
+3. **自绘 transcript 真实渲染**：点面板内「创建节点会话」→ `phase: ready` / `reference: 有` 后，
+   面板出现 `[data-orch-p0="transcript"]`，能看到该子会话的历史 user/assistant 消息（不是空白、不是「会话加载中…」卡死）；
+   验收辅助：`[data-orch-p0="transcript-user"]` / `transcript-assistant` 存在。
+4. **发送直连**：面板输入框发一句 → 面板 transcript 出现该用户消息与子会话回复；`panelState().lastSend.ok === true`；
+   Network 里**没有** `/orchestrator-p0/chat` 请求（应走 client 既有 subagent 通道）。
+5. **停止直连**：子会话回复中/长回复时点「停止」→ turn 中止且不崩；`panelState().lastAbort.ok === true`；
+   Network 里**没有** `/orchestrator-p0/abort` 请求。
+6. **切 tab**：切走「对话」再切回「编排台」→ 面板/transcript 仍在（重新 retain 重读历史）；`panelState().referenceHeld === true`。
+7. **回归 P0-2**：编排台激活时宿主 composer 不可见（CSS 兜底）；切回「对话」后恢复；其它 Session 的 composer 不被抢。
+8. **streaming/滚动**：长回复时 transcript 是否随新事件增长并自动滚到底（P0 只渲染 durable 事件，`assistant/live-chunk` 不进列表）。
+9. 浏览器侧 `sessions.retain` 真实成功（失败时面板错误条显示 `retain 失败：…`）；`prompt/cancel` 的 business error 是否正确显示。
+10. console 无 client 报错（retain / prompt / cancel / SlotOwnershipError）。
 
 ## 复用结论
 
@@ -444,11 +519,14 @@ create 失败时界面没有任何显眼反馈（踩中评审 N1：client create
 - **resume**：`agents.resume({ resumeSessionId: SessionId, agentOptions?, signal?, setup? }) → Promise<AgentHandle>`；`AgentHandle = { agent, dispose(): Promise<void> }`，dispose 由调用方负责。**subagent-owned session 不要走裸 resume**（session-controller 抛 `ApiSessionSubagentOwnership`），走 `subagents.sendMessage` 的冷恢复。
 - **读会话**：`ctx.get('sessionQuery').observeSession(sessionId, { signal }) → { header, events, inheritedEventCount, projections?, [Symbol.dispose] }`（`using`/手动 dispose）；`listSessions(signal) → [{ header, … }]`。live 会话自身读口：`agent.session.ownEvents()` / `agent.session.seq`。
 - **事件取证**：`turn/start {turn}`、`turn/end {turn,reason}`、`assistant/message {turn,step,message:{content}}`（`dsh-session/src/types.ts:287-355`）。
-- **内嵌子会话（D2，详见上文 `## P0-1 面板内嵌（D2）`）**：client 半边
-  `sessions.retain({parentSessionId, childSessionId, mode:'continuable'}, {source})` → `SessionProvider session={reference}` →
-  `renderFactorySlot('conversation.content', {variant:'embedded',phase:'active',hero:false}, {slots:{views}})`，
-  `views` 里 `renderSlot('conversation.session', {view:'chat'})`。注意视图注册的 `children` 必须有 session 作用域 child，
-  否则 `SessionProvider` 不注入；retain 必须传 SubagentAddress。
-- **正式发送/中止（P1）**：走 client addressed Session 的官方通道 `remote.subagents.prompt` / `subagents.interruptByUser`
-  （`dsh-api-session-controller/src/client/sessions/session.ts:282-310`、`:373-383`），由 Task 4 的 `connection.fetch` + 鉴权落地；
-  P0 的 `/orchestrator-p0/*` dev 路由与 `orch_p0_probe` 届时一并删除。
+- **子会话呈现（D2，详见 `## D2 阻断` + `## P0-1 面板内嵌（D2）：阻断 + 自绘 transcript 兜底`）**：
+  - **不能在 `conversation.view` 内渲染 `conversation.content`**（渲染器 factory 递归保护，
+    `scoped-slots.tsx:1029-1035`；主对话本身在该 factory 树内）。官方右栏能用是因为不在该树内。
+  - 可行兜底：`sessions.retain({parentSessionId, childSessionId, mode:'continuable'}, {source})` 拿 `SessionReference`，
+    从 `reference.binding.eventSource`（`ObservableSnapshot<SessionEventWindow>`）用 `useSyncExternalStore` 自绘 transcript；
+    事件形状 `{type,seq,time,data}`，`user/message.data.content`、`assistant/message.data.message.content`、`tool/call.data.name`。
+  - P1 路线（自绘聊天 UI vs 右栏 tab 承载子会话 vs 拆 view tab）需决策层选型，不在实现层决定。
+- **发送/中止（client 官方通道，P0 已用）**：`reference.binding.session.prompt([{type:'text',text}], 'queue')` /
+  `reference.binding.session.cancel()`（`SessionFace` 行为口，`dsh-api-session-controller/src/client/contract/session.ts`）；
+  addressed 子会话内部路由 `subagents.prompt` / `subagents.interruptByUser`，Gateway 在目标 Session 上授权，不需要 dev 路由。
+  **只有 create 仍走临时 dev 路由**（host 才能 `startActivation`），P1 换正式 IPC/connection 通道后删除 `/orchestrator-p0/*` 与探针。

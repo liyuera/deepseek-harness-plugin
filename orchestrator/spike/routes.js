@@ -2,12 +2,15 @@
  * 编排台 P0 **临时** dev 路由 —— 只在本机 spike 用，P1 必须换成
  * `connection.fetch` + 鉴权（Task 4 范围，本文件不做）。
  *
- * 为什么存在：D2 要验证「编排台面板内嵌一个子会话的宿主聊天，并用自绘 composer
- * 经宿主 followup 发消息」。client 半边（浏览器）不能直接调 `agent.followup`
- * （`UserMessage` 需要 `@deepseek-ai/dsh-llm` 的 `createUserMessage()`，插件 client
- * 模块表里没有；且 rc.2 的 continuable 子会话首轮结束后 live agent 会被自然释放，
- * 二次投递要走 `subagents.sendMessage` 的冷恢复）。所以浏览器只能经本机 HTTP 把
- * 动作交给 host 半边的 Task 2 探针（`orchestrator/spike/probes.js`）执行。
+ * 为什么存在：**只有 create 还留在 dev 路由**——浏览器不能建 continuable 子会话
+ * （`subagents.startActivation` 只在 host 半边）。发送/中止已改走 client 官方通道
+ * `reference.binding.session.prompt(.cancel)`（addressed 子会话内部路由到
+ * `subagents.prompt/interruptByUser`），client 不再调用本文件的 `/chat`、`/abort`。
+ * `/chat`、`/abort` 保留仅为 P0-3 通道探针/回归取证（以及 Task 2 探针复用），
+ * P1 换正式方案时与 `orch_p0_probe` 一并删除。
+ *
+ * 历史：D2 最初还想经 dev 路由让 host 探针代为 followup；该方案在 client 侧改成
+ * 直连 SessionFace 后不再是主路径。
  *
  * 安全边界（P0 临时，但边界仍是真实的）：
  *   - 只在回环连接的请求上生效（127/8、::1、::ffff:127.x）；非回环一律 403。
