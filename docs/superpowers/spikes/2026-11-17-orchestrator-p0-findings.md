@@ -605,3 +605,115 @@ create 失败时界面没有任何显眼反馈（踩中评审 N1：client create
   `reference.binding.session.cancel()`（`SessionFace` 行为口，`dsh-api-session-controller/src/client/contract/session.ts`）；
   addressed 子会话内部路由 `subagents.prompt` / `subagents.interruptByUser`，Gateway 在目标 Session 上授权，不需要 dev 路由。
   **只有 create 仍走临时 dev 路由**（host 才能 `startActivation`），P1 换正式 IPC/connection 通道后删除 `/orchestrator-p0/*` 与探针。
+
+## P0-3 通道鉴权
+
+> 实测时间：2026-11-18，端口 49277，profile `desktop`，rc.2；分支 `feat/orchestrator-p0`。
+> 探针：`orchestrator/spike/channel.js`（临时，P1 删除）；host 接线 `orchestrator/index.js`；client 按钮 `orchestrator/client.js`。
+
+### 结论
+
+- **官方 `ctx.connection.fetch` 通道挡住本机 curl / worker bash**：无浏览器 cookie 的 `GET /api/orchestrator/ping` → `401 Unauthorized`，body 是裸 `unauthorized`；带浏览器式同源 `Origin`/`User-Agent`/`Accept` 仍是 401（缺的是签名 cookie，不是头）；`Origin: http://evil.example` → `403 forbidden`（跨站围栏）；`Host: evil.example`（DNS rebinding 形态）→ `403 forbidden`（Host 围栏）。鉴权在 **carrier 层、路由派发之前**：未注册的 `/api/orchestrator/does-not-exist` 也是同样的 401。
+- **自建 `webServer` exact 路由没有任何 carrier 鉴权**：本机 curl `GET /orchestrator-p0/ping` → `200 {"ok":true,"via":"webServer"}`；跨站 Origin、伪造 Host 照样 200（webserver 不查这些头）。浏览器跨站**读**响应仍被 CORS 挡，但 curl / worker bash 不是浏览器，不受 CORS 约束。
+- **exact route 确实注册成功并可达**：进程内自证（`orch_p0_probe probe=channel-dispatch`，不经 HTTP）用官方共享 handler 以 owner peer 派发同一 path → `{ok:true, status:200, via:'connection.fetch'}`。所以上面的 curl 401 不是「路由不存在」，而是「鉴权先于派发」。
+- **P1：写路由必须放官方通道，但官方通道只证明「来自本机 DSH 浏览器（或进程内 peer）」，不提供调用者身份/授权**：
+  - 所有通过 cookie 认证的浏览器连接共享同一个 `browserPeer`（`principal.kind === 'owner'`）；`ConnectionFetchRoute.fetch(request)` 只收到 `Request`，**拿不到 peer / session**（`dsh-client-connection/src/rpc.ts:150-160`）。
+  - 同一 DSH 进程内的其它插件可以 `connection.createSharedFetchHandler('/api')` + `connection.browserPeer` 绕过 carrier 直接派发（本次 `channel-dispatch` 探针就是这条路径）——官方通道挡的是「未认证的进程/客户端」，不是「恶意插件」。
+  - brief 里「P1 必须加 bearer + session 归属校验」按实测修正为：**bearer 已由官方签名 cookie 承担**（不需要再加第二个进程级 secret，curl 拿不到）；真正要补的是 **session 归属/授权校验**（caller 会话 live 且是目标子会话的直接父亲，或把创建放进带 addressed Session 语义的官方 RPC 面）。进程级 bearer 无法区分「哪个 worker / 哪个会话」，加它不会改善归属判断。
+- **P0 临时 `/orchestrator-p0/{create,chat,abort}` 仍是真实本地写面**：它们是 webServer 路由，只查回环 + Origin（无 Origin 放行）+ `x-orch-session` 头；本机任意进程只要拿到一个 live 会话 id（会话日志在 `~/.dsh/sessions/` 可读）就能伪造 `x-orch-session` 调用。P1 必须整体删除这些 dev 路由，而不是「加个 token 头」了事。
+
+### 注册签名（rc.2，实际落地）
+
+A. 官方客户端通道（`orchestrator/spike/channel.js`）：
+
+```js
+const connection = ctx.get('connection') // 插件 inject 已含 connection
+connection.fetch.register({
+  path: '/api/orchestrator/ping',        // 必须位于 /api 之下（assertFetchRoute）
+  methods: ['GET'],                      // GET | HEAD | POST 子集
+  requestBody: 'buffered',               // 'buffered' 受 maxRequestBodyBytes 约束；'streaming' 无聚合上限
+  fetch: async (request) => new Response(JSON.stringify({ ok: true, via: 'connection.fetch' }), {
+    status: 200,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  }),
+})
+// 返回 **异步** disposer，且已通过 owner.effect 绑到读取服务的 fiber；
+// 外层再包 ctx.effect 后，fiber 卸载/重载会同步摘掉。
+```
+
+- 派发链：`/api` prefix route（`dsh-client-connection/src/index.ts:146-160`）→ `connection.admit(req)`（Host/Origin 围栏 → cookie 验签 → live peer；失败 403/401）→ `createSharedFetchHandler('/api').fetch(request, peer)`（`rpc-host.ts:208-255`）→ 命中 exact route → `peer.principal.kind !== 'owner'` 一律 403 → 执行 `fetch(request)`。
+- 冲突：同一 path 二次 register 抛错（`connection: exact Fetch route "..." is already registered`）。
+
+B. 自建 webServer 路由（对照；**不要**用于 P1 写面）：
+
+```js
+ctx.get('webServer').register({
+  kind: 'exact',
+  path: '/orchestrator-p0/ping',
+  handler: async (req, res) => { /* 自己负责鉴权 + 写响应 */ },
+})
+// 返回 **同步** disposer；没有任何 Host/Origin/cookie 检查。
+```
+
+- 证据：`dsh-host-webserver/src/index.ts:445-458`（路由表唯一契约，重复 (kind,path) 抛错），路由层之上没有 `connection.admit`。
+
+### curl 矩阵（本机实测，2026-11-18）
+
+| # | 请求 | status | 响应摘要 | 结论 |
+|---|---|---|---|---|
+| 1 | `GET /orchestrator-p0/ping`（裸 curl） | **200** | `{"ok":true,"via":"webServer"}` | webServer 路由无鉴权，本机进程可达 |
+| 2 | `GET /api/orchestrator/ping`（裸 curl） | **401** | body `unauthorized`（无 content-type/cache-control） | 官方通道拒绝非浏览器客户端 |
+| 3 | `GET /orchestrator-p0/ping` + 同源 Origin/UA/Accept | **200** | 同上 | 对照路由也不查 Origin |
+| 4 | `GET /api/orchestrator/ping` + 同源 Origin/UA/Accept | **401** | `unauthorized`（缺签名 cookie，不是缺头） | 伪造浏览器头无效 |
+| 5 | `GET /api/orchestrator/ping` + `Origin: http://evil.example` | **403** | `forbidden` | 跨站围栏 |
+| 6 | `GET /orchestrator-p0/ping` + `Origin: http://evil.example` | **200** | `{"ok":true,"via":"webServer"}` | 对照路由无跨站围栏（CORS 只约束浏览器读） |
+| 7 | `GET /api/orchestrator/ping` + `Host: evil.example` | **403** | `forbidden` | DNS rebinding 围栏 |
+| 8 | `GET /orchestrator-p0/ping` + `Host: evil.example` | **200** | `{"ok":true,"via":"webServer"}` | 对照路由无 Host 围栏 |
+| 9 | `POST /api/orchestrator/ping`（JSON body） | **401** | `unauthorized` | 鉴权先于 method/route 匹配 |
+| 10 | `POST /orchestrator-p0/ping`（JSON body） | **405** | `allow: GET` + JSON `{"ok":false,"code":"method",...}` | 对照路由由 handler 自己控 method |
+| 11 | `HEAD /api/orchestrator/ping` | **401** | 空 body | 同上 |
+| 12 | `HEAD /orchestrator-p0/ping` | **405** | `allow: GET` | 只接受 GET |
+| 13 | `GET /api/orchestrator/does-not-exist` | **401** | `unauthorized` | 未注册 path 同样 401：**carrier 鉴权先于路由派发**（与 #2 不可区分） |
+
+- 401/403 是裸响应：`/api` 围栏在 `res.writeHead(status)` 后直接 `res.end('unauthorized'|'forbidden')`，没有 `content-type`/`cache-control`。
+- 生效/卸载实证：register 前 `/orchestrator-p0/ping` = 404、`/api/orchestrator/ping` = 401；fiber 禁用后 `/orchestrator-p0/ping` 回到 404（disposer 生效）；重新启用后 200。
+- 完整原始输出：`/tmp/orch-p03-curl-matrix.txt`（本机临时文件，未入库）。
+
+### exact route 存在性自证（不经 HTTP）
+
+```json
+// orch_p0_probe { "probe": "channel-dispatch" }
+{ "ok": true, "status": 200, "via": "connection.fetch" }
+```
+
+实现：`channel.js#probeConnectionDispatch` 调 `connection.createSharedFetchHandler('/api').fetch(new Request('http://127.0.0.1/api/orchestrator/ping'), connection.browserPeer)`，只回 status/via；不注册 HTTP 入口、不返回 peer/请求头。
+
+### 客户端调用（client 按钮）
+
+- 画布左下角新增 `[data-orch-p0="channel-probe"]` 面板：两个按钮分别 `fetch('/api/orchestrator/ping')` 与 `fetch('/orchestrator-p0/ping')`（GET，`accept: application/json`），结果写入 `window.__orchP0.channel = { connection:{status,via,error}, webServer:{...} }`（原地更新对象），并在面板显示 `status=… via=…` / `error=…`。不写日志、不落盘、不显示响应体。
+- 离线 harness（`/tmp/orch-channel-client-check.mjs`，不属仓库）：**22/22 PASS**，覆盖面板/按钮存在、绝对定位不挡中央按钮、GET 路径正确、200 写状态、401 非 JSON → `status=401 error=invalid-json`、网络错误 → `error=network`、`window.__orchP0.channel` 同步、**探针路径零 console 输出**、创建/打开按钮 wiring 未破坏。
+- **live 浏览器 200 未验证**：client 模块需要用户刷新页面才换新代码（本轮不重启 DSH、不代刷页面）。刷新后验收（任选其一）：
+  - 打开「编排台」→ 点左下角两个按钮，期望 `connection.fetch: status=200 via=connection.fetch`、`webServer: status=200 via=webServer`；
+  - 或 DevTools console：`await fetch('/api/orchestrator/ping').then(async r => ({ status: r.status, body: await r.text() }))` → `{status:200, body:'{"ok":true,"via":"connection.fetch"}'}`；`window.__orchP0.channel` 可读。
+- 若刷新后按钮显示 `status=401 error=invalid-json`：说明浏览器没带 cookie（页面不是经带 token 的 URL 打开，或换过端口 authority），不是路由问题——用 `dsh web` 打印的带 token URL 打开一次再验。
+
+### P1 直接照抄 / 不要照抄
+
+- **照抄**：`connection.fetch.register` 的注册形状与 `ctx.effect` 卸载（异步 disposer）、路径必须在 `/api` 之下、方法/请求体白名单、handler 错误静态化、只返回白名单字段。
+- **不要照抄**：
+  - 不要把写操作（建节点/发消息/中止）放在 `webServer` 路由上；P0 的 `/orchestrator-p0/*` 就是为了证明它能被 curl 打通，P1 必须删。
+  - 不要用 `connection.fetch` 当授权层：exact route 无 peer/session，所有浏览器连接同属 owner；如果 P1 需要「哪个会话发起的」，要把会话 id 放进 payload 并对照 live agent/`sessionQuery` 校验（P0 dev 路由的 `x-orch-session` + `assertDirectChild` 逻辑可以搬进 handler，但要意识到这个头本身可被本机进程伪造——归属校验只解决「目标关系」，不解决「调用者是否恶意」）。
+  - 若 P1 能走「带 addressed Session 语义」的官方 RPC 面（client `SessionFace` 那层，gateway 在目标 Session 上授权），优先走那条；本轮只验证了 `connection.fetch` 与 `webServer` 两种注册面，未调查插件可注册 session-scoped 端点的扩展点（见未验证项）。
+
+### 与 brief 的差异
+
+- brief 期望「`/api/orchestrator/ping` 返回 401/403/404 **证明官方通道挡住了**」：实测 401 成立，但它**不能单独证明路由存在**（未注册 `/api/*` 同样 401）。为补齐证据链，额外加了进程内派发自证 `channel-dispatch`（工具探针，不经 HTTP）。
+- brief 的「必须加 bearer + session 归属校验」按实测修正：bearer 由官方签名 cookie 承担；要补的是 session 归属校验（见结论），进程级 bearer 无助于区分调用者。
+- brief 骨架的 `fetch: async () => ({ status, headers, body })` 不是 rc.2 契约：`fetch` 必须返回 WHATWG `Response`（`rpc.ts:150-160`），已按源码实现。
+
+### 未验证项
+
+1. 刷新页面后 client 两个按钮的真实浏览器结果——需用户/lead 刷新后验收；本轮只验到离线 harness + 进程内派发 + curl。
+2. 「恶意/误装插件」在进程内 `createSharedFetchHandler + browserPeer` 直接派发 exact route（本轮 `channel-dispatch` 已证明可行；从源码看网关层没有除 peer principal 之外的拦截，未做对抗验证）。
+3. 插件能否注册带 addressed Session 语义的官方 session-scoped RPC 端点（P1 若选该路线需要再查 `dsh-api-session-controller`/gateway 扩展点）。
+4. `connection.fetch` 路由在**流式请求体**/大 body 上的行为（本轮只用 GET；P1 写路由若用 POST 需按 `requestBody:'buffered'` + `maxRequestBodyBytes` 边界自行校验）。

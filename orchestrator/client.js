@@ -56,6 +56,16 @@ window.__ModuleLoader__.load({
       create: '/orchestrator-p0/create',
     }
 
+    /**
+     * P0-3 通道探针路径（与 `spike/channel.js` 的 `CHANNEL_PROBE_PATHS` 保持一致）：
+     *   - connection: 官方 `ctx.connection.fetch` 注册的 exact route（只有认证 owner peer 能到）；
+     *   - webServer:  自建 `webServer` 对照路由（没有 carrier 鉴权）。
+     */
+    const CHANNEL = {
+      connection: '/api/orchestrator/ping',
+      webServer: '/orchestrator-p0/ping',
+    }
+
     // ───────────────────────── 诊断 / 节点会话选择 store ─────────────────────────
     // `window.__orchP0.diag()` 与左上角诊断块读的值。只记调试用的状态，不写日志。
     const diag = {
@@ -67,6 +77,53 @@ window.__ModuleLoader__.load({
       rightTabError: null,
       error: null,
       fatal: null,
+    }
+
+    /**
+     * P0-3 通道探针结果（诊断用，不写日志、不落盘）：`window.__orchP0.channel` 直接指向
+     * 本对象，按钮点一次原地更新 `connection` / `webServer` 两个 `{ status, via, error }`。
+     */
+    const channelProbe = {
+      connection: null,
+      webServer: null,
+    }
+
+    /**
+     * 打一条 ping 路由。只保留 `status` / `via` / `error` 三个字段，错误也静态化
+     * （network / invalid-json），不把响应体或异常 message 带进诊断对象。
+     */
+    async function runChannelProbe(key) {
+      const result = { status: null, via: null, error: null }
+      try {
+        const response = await fetch(CHANNEL[key], {
+          method: 'GET',
+          headers: { accept: 'application/json' },
+        })
+        result.status = response.status
+        try {
+          const body = await response.json()
+          if (body !== null && typeof body === 'object' && typeof body.via === 'string') result.via = body.via
+        } catch {
+          result.error = 'invalid-json'
+        }
+      } catch {
+        result.error = 'network'
+      }
+      channelProbe[key] = result
+      return result
+    }
+
+    /** 探针结果的一行文本（画布左下角）；`pending` 只活在一次点击到响应之间。 */
+    function describeProbe(entry) {
+      if (entry === null) return '未测'
+      if (entry.pending === true) return '请求中…'
+      // 有 HTTP 响应但 body 不是 JSON 时，status 仍然有意义，两个都显示。
+      if (entry.error !== null) {
+        return entry.status === null
+          ? `error=${entry.error}`
+          : `status=${String(entry.status)} error=${entry.error}`
+      }
+      return `status=${String(entry.status)} via=${entry.via === null ? '—' : entry.via}`
     }
 
     // 画布（视图）与右栏 tab 是两个兄弟渲染树，靠模块级 store 共享「当前节点会话」。
@@ -366,7 +423,7 @@ window.__ModuleLoader__.load({
 
     // ───────────────────────── 编排台视图（画布）─────────────────────────
 
-    function Canvas({ phase, selected, onCreate, onOpen }) {
+    function Canvas({ phase, selected, onCreate, onOpen, onProbe, channel }) {
       const creating = phase === 'creating'
       return h('div', {
         'data-orch-p0': 'canvas',
@@ -394,7 +451,35 @@ window.__ModuleLoader__.load({
           type: 'button',
           onClick: onOpen,
           style: { padding: '6px 14px', borderRadius: 8, cursor: 'pointer' },
-        }, '打开节点对话')))
+        }, '打开节点对话')),
+      // P0-3 通道探针（画布左下角；绝对定位，不遮挡中央「创建节点会话/打开节点对话」）。
+      h('div', {
+        'data-orch-p0': 'channel-probe',
+        style: {
+          position: 'absolute', left: 12, bottom: 12, zIndex: 6,
+          display: 'flex', flexDirection: 'column', gap: 6, maxWidth: '46%',
+          padding: '8px 10px', borderRadius: 10, border: BORDER,
+          background: 'var(--dsw-alias-bg-card, #ffffff)', color: MUTED,
+          font: '11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace',
+          overflowWrap: 'anywhere',
+        },
+      },
+      h('div', { style: { fontWeight: 600, color: LABEL } }, 'P0-3 通道探针'),
+      h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+        h('button', {
+          'data-orch-p0': 'probe-connection',
+          type: 'button',
+          onClick: () => { void onProbe('connection') },
+          style: { padding: '3px 8px', borderRadius: 6, cursor: 'pointer', font: 'inherit' },
+        }, '/api/orchestrator/ping'),
+        h('button', {
+          'data-orch-p0': 'probe-webserver',
+          type: 'button',
+          onClick: () => { void onProbe('webServer') },
+          style: { padding: '3px 8px', borderRadius: 6, cursor: 'pointer', font: 'inherit' },
+        }, '/orchestrator-p0/ping')),
+      h('div', { 'data-orch-p0': 'probe-result', style: { whiteSpace: 'pre-wrap' } },
+        `connection.fetch: ${describeProbe(channel.connection)}\nwebServer: ${describeProbe(channel.webServer)}`)))
     }
 
     // chain 接管体：选举成立后由 renderChainResult 渲染，fallback 同时被 display:none
@@ -446,6 +531,8 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState(null)
       const [selectedState, setSelectedState] = React.useState(() => getSelection())
       const [tabOpened, setTabOpened] = React.useState(false)
+      // P0-3：通道探针的渲染快照（模块级 `channelProbe` 是 window.__orchP0.channel 的实时对象）。
+      const [channelState, setChannelState] = React.useState(() => ({ ...channelProbe }))
 
       useMountEffect(() => {
         const release = claimComposer(sessionId)
@@ -539,6 +626,16 @@ window.__ModuleLoader__.load({
         openChat()
       }
 
+      /**
+       * P0-3 通道探针：打一条 ping 路由并把结果写进 `window.__orchP0.channel` + 画布左下角。
+       * 只做只读 GET；失败也静态化显示（不发日志、不落盘）。
+       */
+      const probeChannel = async (key) => {
+        setChannelState((previous) => ({ ...previous, [key]: { pending: true } }))
+        const result = await runChannelProbe(key)
+        setChannelState((previous) => ({ ...previous, [key]: result }))
+      }
+
       return h('div', {
         'data-orch-p0': 'view',
         'data-conversation-composer-overlay': '',
@@ -548,7 +645,14 @@ window.__ModuleLoader__.load({
         },
       },
       h('style', null, VIEW_CSS),
-      h(Canvas, { phase, selected: selectedHere, onCreate: create, onOpen: openChat }),
+      h(Canvas, {
+        phase,
+        selected: selectedHere,
+        onCreate: create,
+        onOpen: openChat,
+        onProbe: probeChannel,
+        channel: channelState,
+      }),
       h(DebugBadge, {
         sessionId,
         sessions,
@@ -685,6 +789,8 @@ window.__ModuleLoader__.load({
           composerRegistered: () => composerChainInstalled,
           // E 方案诊断：选择/右栏 tab 状态；节点会话 id 只在内存（不打印、不落盘）。
           diag: () => ({ ...diag }),
+          // P0-3 通道探针结果（点击画布左下角按钮后原地更新；只含 status/via/error）。
+          channel: channelProbe,
           selection: () => (selectionState.value === null ? null : { ...selectionState.value }),
           openChat: () => { getSidebarRight()?.openTab?.(TAB_KIND) },
         }
