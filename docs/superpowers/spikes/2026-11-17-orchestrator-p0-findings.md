@@ -5,6 +5,22 @@
 > 插件：`@liyuera/dsh-orchestrator` `0.0.0-p0`，仓库 `feat/orchestrator-p0` 分支。
 > 每节按「结论 / 证据 / 与 brief 的差异 / 后续动作 / 未验证项」记录；**未验证项不得当作已验证**。
 
+## 决策总表（P0-1…P0-7，2026-11-18）
+
+> 下表结论全部取自本文件的实测证据（不是计划里的假设）。D2 的「内嵌宿主 Chat」已被 rc.2 渲染器的 factory 递归保护证伪，D2 按 **E 方案**（画布主视图 + 右栏宿主 Chat）执行——右栏宿主 Chat 已由用户在 rc.2 真机确认可用（Task 3E）。
+
+| 探针 | 结论（实测） | P1 采用路线 | 失败退路 | 证据（findings 小节） |
+| --- | --- | --- | --- | --- |
+| **P0-1 节点会话（含 D2 对话）** | D1 主线可行：创建返回 `activation.childId`；二次 followup 走 `subagents.sendMessage` 冷恢复（`turns 1→2`、`wasLive=false`），子会话 turn 结束即自然释放 live agent。**D2「内嵌宿主 Chat」不可行**：`conversation.view` 内渲染 `conversation.content` 抛 `recursive render of factory 'conversation.content'`（整屏错误）；改为 **E**：画布主视图 + 右栏宿主 Chat（`sidebar.right.pane.tab` + `SessionProvider` + `retain`），用户真机已验可用。 | 节点会话按 `childId` 持久化；对话在右栏 tab 内复用宿主 Chat（消息/流式/工具/composer/停止）；画布只留创建/打开与选中联动；create 的临时 dev 路由 P1 换官方通道。 | D1 退「每 attempt 新会话 + 对话只读回看」（D1 改 b）；E 退「只读回看 + 跳转对话视图」（或拆视图 tab，需决策层确认）。 | [节点会话](#p0-1-节点会话)、[D2 阻断](#d2-阻断conversationcontent-不能在-view-内递归渲染)、[E 方案](#e-方案右栏宿主-chat用户选择) |
+| **P0-2 composer chain** | chain 合法形状是 `select` + `priority`（rc.2 不接受 `key`）；chain 必须在视图 mount/unmount 时注册/注销，`select` 必须按 `owner.sessionId` 路由（否则抢同页其它 Session 的 composer）；全幅靠视图根 `data-conversation-composer-overlay`；宿主重载后用户目视「全幅 / composer 隐藏 / 切回恢复」三项通过。 | 保留 chain + `activeSessions` Session 路由 + overlay 约定；删除 CSS 兜底与 `window.__orchP0` 调试入口（或收敛成正式能力）；label 改走 locale 字典。 | 保留宿主 composer 但禁用 + 画布下移（§11.1 原退路）。 | [P0-2 视图全幅与 chain](#p0-2-视图全幅--composer-chain) |
+| **P0-3 通道鉴权** | 官方 `connection.fetch` 挡裸 curl（401）与跨站/Host（403），鉴权先于路由派发；自建 `webServer` exact 路由无任何鉴权（裸 curl 200）；`connection.fetch` 的 exact route 拿不到 peer/session，所有浏览器连接同属 owner；cookie 边界 = 持有 launch token 的本机进程/同源脚本。 | 写面一律放 `connection.fetch`（路径在 `/api` 下）+ payload 级 session 归属校验（P0 `assertDirectChild` 逻辑可搬）；删除 `/orchestrator-p0/*` 与 `webServer` 路由；创建等需要 host 能力的动作走正式 IPC/connection。 | 自建 `webServer` + 全量自校验（安全项自实现，必须在 UI 明示风险）；不推荐。 | [P0-3 通道鉴权](#p0-3-通道鉴权) |
+| **P0-4 沙箱与环境** | 默认 desktop profile 下子会话是 `danger-full-access`（`~/.dsh`、workspace `.git/config` 越界写成功；继承父显式 override / 部署 `defaultPreset`）；显式 `session.append('sandbox/mode', {mode:'workspace-write'})` 立即生效（需「首轮 READY + 冷恢复 followup」两段式避开竞态）；env 洗的是名字模式（`/KEY\|PASSWORD\|SECRET\|TOKEN/i`），`DSH_*` 是受管注入、本应非空。 | 创建后（首轮 READY 前后）显式 pin `workspace-write`，并与 profile `defaultPreset` 对齐（不硬编码）；越界回归避开 `/tmp`；升级权限只能 orchestrator 侧显式审批。 | 上游给 `SubagentStartRequest` 增加 sandboxMode / delegation override（P0 范围外）；否则降级并 UI 明示风险。 | [P0-4 沙箱与环境](#p0-4-沙箱与环境) |
+| **P0-5 容量与成本** | `maxActiveSubagents=20`（runtime 读数，整棵 subagent tree 共享）；21 并发 → 19 成功 + 2 `ACTIVATION_LIMIT_REACHED`（推断同树已占 1 槽）；`tokenMeter.measure(session)` 可用（turn 结束后持创建期 Session 引用读整轮 usage）；code-review 对 `origin:'subagent'` 节点会话在 `shouldReview` 首步跳过；rc.2 下 reviewer/verify 因嵌套 `request` 与 spec 不一致起不来（静态推断，fail-open 成 `provider-error`）；24 个探针子会话 rc.2 无删除 API、删不掉。 | 动态读上限 − 安全余量（不写死 20）；错误码拆 `retry-later` / `fatal`（`subagent/delivery-unavailable` 无法区分）；token 按 attempt 结束结算；节点会话保持 `origin:'subagent'`；P1 先修/复验 code-review 再评估触发面。 | token 预算降软上限 + 提示；容量降级为排队/退避（退避后能否成功本轮未验证）。 | [P0-5 容量与成本](#p0-5-容量与成本) |
+| **P0-6 证据基线** | 纯 Node 清单 hash 实现（无 git 子进程、无 filter RCE），`baselineId = sha256(排序 [path\0hash])`，15/15 回归；symlink 目标内容 hash 可见、`.git` 三件套（config/hooks/info-exclude）可检出；已知盲区：chmod/xattr/mtime、symlink→目录 200 项截断、worktree `.git` 文件形态、并发归属；P0 不做归属（`outOfScope = violations = foreignChanges`）。 | 函数搬进 `src/host/evidence/`；改为只读 `git ls-files --cached --others --exclude-standard` 枚举 + `realpath` 工作区边界检查 + 归属三分；scope glob 语义与上限按 P1 重定。 | scope 交集 + 人工抽查 + UI 明示证据可信度。 | [P0-6 证据基线](#p0-6-证据基线) |
+| **P0-7 画布契约与性能** | 200 节点达标：`renderMs` 18.4（<300）、`panFps` 81.3（≥55）、`relUpdateMs` 0.3 **JS-only**（含一次强制布局读补测 4.4，<50）；卡片实测高 leaf 136–144 / container 147–162（不能当固定高）；`data-*` 三轴齐全、关系类 200 互斥；4 处与冻结原型的偏差待 P1 补（`.metric.err` / collabel `backdrop-filter` / small tier padding 9/11 / 节点 `tabindex`）；`edge.*` 计数含 echo 副本，不是互斥总和。 | 沿用基准页的 DOM/CSS 契约与稳定选择器，颜色换宿主确证 token；平移优先 `will-change:transform` 或视口裁剪；低缩放 tier 切换防抖；补 4 处原型偏差与 AX 红线。 | 视口裁剪 + 节点上限 100。 | [P0-7 画布契约与性能](#p0-7-画布契约与性能) |
+
+> **待办（Task 9 记录，未完成）**：**跨进程冷恢复**未验证——DSH 重启后用 `orchestrator/.tmp/p0-session-id.txt` 里的会话 id **直接**跑 `orch_p0_probe {probe:'session-chat', sessionId}`（不要先跑裸 `session-resume`），期望 `ok:true` 且 `turns+1`；该文件因此保留，清理时不得删除。另：24 个探针子会话在 rc.2 无删除 API、会留在会话列表，只在 §P0-5 记数量，不写其它持久化。
+
 ## P0-1 bundle 骨架与安装
 
 ### 结论
@@ -1107,14 +1123,15 @@ ctx.get('webServer').register({
    window.__orchPerf.node('task-5');         // 单节点 fixture 快照（含 acceptance，额外 API）
    window.__orchPerf.clearSelection();
    ```
-3. 读数口径（全部在页面内 `performance.now()` 量，`#result` 逐阶段刷新；平移期间不写 DOM 以免污染测量）：
+3. 读数口径（全部在页面内 `performance.now()` 量，`#result` 逐阶段刷新；平移期间每帧仅改 `#world` transform + 一次 `#zoomLabel.textContent` 写入，不写其它 DOM）：
    - `renderMs`：清空节点 / 边 / 参考线 → 清高度缓存 → **一次** `innerHTML` 建 200 张卡 + 逐卡量
      `.body.scrollHeight` 自适应高（必要时二次定位）+ 重画 480 条边 / 200 个锚点 + 4 列参考线（4 虚线 + 4 标签）→
      强制 reflow 收尾。**不含** fixture 生成（单独 `fixtureMs`），**不含**下一帧调度。
    - `firstPaintMs`：同一 `t0` 起算，跨两次 `requestAnimationFrame`（至少经过一个绘制帧），作为首屏上界参考。
    - `relUpdateMs`：清空选中 + 选中子树最大的 `stream` 容器 + 对 200 张卡切换 5 个关系类 / 6 个 data 属性 +
-     全部父子边与依赖边重着色，循环 3 次取中位数。
-   - `panFps`：2s 内每帧**只改 `#world` 的 transform**（横向 ±620px 正弦 + 纵向 2400px），统计帧数、平均/最大
+     全部父子边与依赖边重着色，循环 3 次取中位数。**口径 = JS-only**（只含 class/data/relations 计算，不含浏览器样式计算与布局）；
+     复审补测「同一操作后追加一次强制布局读」（读 `void world.offsetWidth`）中位 **4.4ms**，两项都远低于 50ms 判定线，不改变达标结论。
+   - `panFps`：2s 内每帧**仅改 `#world` 的 transform + 一次 `#zoomLabel.textContent` 写入**（横向 ±620px 正弦 + 纵向 2400px），统计帧数、平均/最大
      帧间隔、掉帧（帧间隔 > 1000/55 ≈ 18.18ms）。
    - `cardHeights`：`offsetHeight`（不受 world scale 影响），按有无子节点分组 `{count,min,max,avg,contractMin}`。
    - `dataAttrs`：遍历 200 张卡检查 `data-node-id/kind/status/state/selected/rel`，附首卡样本。
@@ -1132,6 +1149,11 @@ ctx.get('webServer').register({
    - 关系类（选中 `stream-1` 实测）：`sel 1 / rel-up 2（project+phase）/ rel-down 16（全部叶子）/
      rel-sib 3（同父其它泳道）/ rel-dim 178`，五类互斥且合计 200，无遗漏；对应边
      `edge.up 2 / edge.down 50 / edge.dim 213 / echo.on 25`（下游双线用同路径 +3.2px 的 echo 副本实现）。
+     **计数口径**：以上是 `document.querySelectorAll('.edge.up') / ('.edge.down') / ('.edge.dim') / ('.echo.on')`
+     的 class 计数，**不是互斥总和**——`.edge.down` 含 echo 副本（主边 25 + echo 副本 25 = 50），`.edge.up`（2）
+     与 `.edge.dim`（213）**不含** echo；按主边 240 条（父子 199 + 依赖 41）分是 up 2 / down 25 / dim 213 = 240，
+     另有 `echo.on` 25 条与主边 down 一一对应。因此不要把 `2 + 50 + 213 = 265` 读成边总数（实际 path 480 条 =
+     主边 240 × 2，含全部 echo）。
    - 徽章 68 个（契约冻结 / 门禁 / 人工 / 依赖未就绪）、metrics 598 个（叶子 `验收/文件/上游/尝试`，
      容器 `子节点/完成/运行/下游`）、动作行仅在 `:hover` / `.sel` 出现、容器折叠胶囊 `right:-12px` 完整外挂（16 个）。
    - `data-*` 三轴：200 张卡上 `data-node-id/kind/status/state/selected/rel` **全部存在，`missing=[]`**；
@@ -1142,7 +1164,7 @@ ctx.get('webServer').register({
    |---|---|---|---|---|
    | `renderMs` | **18.4**（18.3–21.8） | 16.0–20.4 | < 300 | ✅ 约 16× 余量 |
    | `firstPaintMs`（参考） | 21.4（21.1–25.6） | 18.5–30.5 | — | — |
-   | `relUpdateMs` | **0.3**（0.3–0.4） | 0.3–0.4 | < 50 | ✅ 约 160× 余量 |
+   | `relUpdateMs` | **0.3**（0.3–0.4，JS-only；含一次强制布局读补测 **4.4**） | 0.3–0.4 | < 50 | ✅ 约 160× 余量（补测约 11×） |
    | `panFps` | **81.3**（81.2–81.5） | 87.6–88.5 | ≥ 55 | ✅ |
    | `panFps.avgFrameMs` | 12.3 | 11.3 | — | — |
    | `panFps.maxFrameMs` | 25.1–25.5 | 25.0–41.7 | — | 偶发单帧毛刺 |
@@ -1150,8 +1172,8 @@ ctx.get('webServer').register({
 
    - 两个会话的差值（render 16→18.4ms、pan 88→81fps）来自机器负载，不是代码变化；**控制方复跑时以相对判定线为准，
      不要以我的绝对值为基线**。
-   - 200 节点渲染成本主要是 innerHTML 建立 + 首轮量高（单次 reflow），JS 逻辑不是瓶颈（`relUpdateMs` 0.3ms 证明
-     200 卡的类切换几乎免费）。
+   - 200 节点渲染成本主要是 innerHTML 建立 + 首轮量高（单次 reflow），JS 逻辑不是瓶颈（`relUpdateMs` 0.3ms JS-only
+     证明 200 卡的类切换几乎免费；含一次强制布局读的补测 4.4ms 仍远低于判定线）。
 3. **平移是唯一有优化空间的一项**：120Hz 屏上静置 rAF 中位 8.3ms（≈120fps），平移时 81–88fps，说明瓶颈在
    「整个 200 卡 world 随 transform 重绘/合成」而不是 JS。手测（临时给 `#world` 加 `will-change:transform`，
    非页面默认）→ **99.5fps / avg 10.05ms / 掉帧 4/199**（单次），说明图层提升能吃掉约 12% 帧时间。
@@ -1182,7 +1204,19 @@ ctx.get('webServer').register({
 | 颜色只用 token | `--dsw-alias-*` 优先 + 原型变量 fallback | 表 C（无宿主 → fallback） |
 
 **判定线（brief 指定，达标即可进 P1）：`renderMs < 300`、`panFps ≥ 55`、`relUpdateMs < 50`。本机三项分别为
-18.4 / 81.3 / 0.3，均达标。**
+18.4 / 81.3 / 0.3（JS-only；含一次强制布局读的补测 4.4ms），均达标。**
+
+### 与冻结原型的已知偏差（P1 需补，2026-11-18 复审）
+
+基准页复刻了冻结原型的尺寸/关系/六态/徽章/metrics/动作行/胶囊，但有 4 处 CSS/DOM 与 `orchestrator-ui.html`
+v0.3.0 不一致（复审发现）。P0 不修（基准页只验证画布契约与性能），**P1 产品画布必须补齐**：
+
+| # | 偏差 | 原型（冻结 v0.3.0） | 基准页现状 | P1 要求 |
+| --- | --- | --- | --- | --- |
+| 1 | `.metric.err` | `.metric.err{background:var(--red-soft);color:var(--red)}`（`orchestrator-ui.html:140`） | 缺该规则（只有 `.metric` / `.ok` / `.warn`） | 补 `.metric.err` 及错误指标的使用场景（失败/越界/门禁拒绝） |
+| 2 | collabel 背景模糊 | `.collabel{…background:color-mix(… var(--bg-canvas) …); backdrop-filter:blur(4px)}`（`:107-108`） | 有 `color-mix` 背景，**缺 `backdrop-filter:blur(4px)`** | 补 `backdrop-filter`；变量名按宿主确证 token 对齐 |
+| 3 | small tier 卡片内边距 | `#world[data-zoom-tier="small"] .node{padding:9px 11px}`（`:352`） | 缺该 padding 规则（只隐藏正文/指标/进度） | 低缩放恢复 `padding:9px 11px`，并按实测高重算（会影响 small tier 最小高） |
+| 4 | 节点 `tabindex` | 卡片根 `role="button"` + `tabindex="0"`（`:788`） | 有 `role=button` / `aria-*`，**无 `tabindex`** | 卡片可聚焦（roving tabindex，§11.17 AX 契约），并回归键盘选中/树导航 |
 
 ### 待控制方填写的实测数值（表 B）
 
@@ -1227,7 +1261,8 @@ ctx.get('webServer').register({
    也没有「跨泳道多依赖」压力；边总数 480（父子 199×2 + 依赖 41×2，含 echo）。
 6. **主题只有 dark / light**：无 auto 跟随、无 token 热更新；独立页没有宿主 `--dsw-alias-*`，全部走 fallback。
 7. **计时/进度是 fixture 造数**：running 的 elapsed 不是真实计时、不每秒刷新；进度条按叶子完成率计算。
-8. **平移只测 transform**：符合 §11.7「只改 world transform」，但不测拖节点、缩放锚定、小地图同步等交互成本。
+8. **平移只测变换**：每帧只改 `#world` 的 transform 与 `#zoomLabel` 文本（不重排），符合 §11.7「只改 world transform」
+   的主体；不测拖节点、缩放锚定、小地图同步等交互成本。
 9. **首屏不含真实字体加载 / 宿主注入**：独立页无这些开销；`renderMs` 也不含 fixture 生成。
 
 ### 后续动作（P1 直接可用的结论）
@@ -1259,3 +1294,40 @@ ctx.get('webServer').register({
 - Console：Chrome 全量重载后 capture 0 条（无 error / warning / 失败请求）。
 - DOM 断言：200 卡、480 path、列 x 300/652/1004/1356、无重叠、`dataAttrs.missing=[]`、关系类合计 200。
 - 视口截图人工核对：200 卡在 light / dark / 低缩放下视觉与原型一致（暗色下 hex 实测见 `themeTokens`）。
+
+## P1 输入清单（按 spec §15.2「P1 画布与视图」）
+
+> 依据 = 本文件实测结论；P1 计划必须逐条吸收，不能按 v0.3 的假设继续写。
+
+### 视图与对话承载
+
+- [ ] **画布主视图**：`conversation.view`（id `orchestrator`）只承载画布；根节点保留 `data-conversation-composer-overlay`，保留 `conversation.composer` chain（`select` + `priority`；**mount 时注册、unmount 注销**；按 `owner.sessionId` 路由），否则会抢同页其它 Session 的 composer → 来源 P0-2。
+- [ ] **右栏宿主 Chat（E）**：节点对话在 `sidebar.right.pane.tab` 的 `kind:'orchchat'` tab；tab 体注册 `key = tab 类型 id` + children（非 root scope），内部 `SessionProvider` + `renderFactorySlot('conversation.content', {variant:'embedded'})`；用 `sessions.retain(SubagentAddress)` 持有子会话。**绝不在 `conversation.view` 内渲染 `conversation.content`**（factory 递归）→ 来源 D2 阻断 / E 方案。
+- [ ] **无浮动面板**：不实现 404 浮动面板、收起 FAB、淡出下沉动画、面板自绘 composer/输入框；原 §11.9 的对话外壳冻结项按 spec v0.3.1 移除或降级 v1.5 → 来源 spec v0.3.1 + E。
+- [ ] **会话选择持久化**：P0 的选中节点只在内存（刷新即丢）；P1 把 `{projectId,nodeId,childSessionId}` 落到项目状态（storageDomain），右栏 tab 恢复时按持久化选择重新 retain → 来源 E 未验证项 10。
+- [ ] **选中联动**：画布选中节点 → 打开/切到「节点对话」tab 并 retain 该节点；关闭 tab 释放；切回不报 `Session reference is not active` → 来源 E 未验证项 2/5/6。
+- [ ] **composer 接管收尾**：保留 chain + Session 路由，删除 P0 的 `:has()` CSS 兜底与 `window.__orchP0` 调试入口；label 改 locale 字典 → 来源 P0-2。
+
+### 执行与安全
+
+- [ ] **sandbox pin**：创建节点会话后、首轮 READY 前后 `session.append('sandbox/mode',{mode:'workspace-write'})`；用「首轮 READY → 冷恢复 followup 投递真实任务」两段式；与 profile `defaultPreset` 对齐（不硬编码）；升级权限只能 orchestrator 侧显式审批 → 来源 P0-4。
+- [ ] **capacity 分组**：`maxActiveSubagents` 从 `ctx.get('subagents').config.maxActiveSubagents.get()` 动态读，`maxWorkers = min(3, 容量 − 已用 − 余量)`；错误码分 `retry-later`（`ACTIVATION_LIMIT_REACHED`、`CONTINUATION_UNAVAILABLE`）与 `fatal`（`ACTIVATION_CLOSING`、`DRAINING`、`PERSISTENCE_UNAVAILABLE`）；`subagent/delivery-unavailable` 无法区分两者，只能限次重试 → 来源 P0-5。
+- [ ] **token 口径**：`tokenMeter.measure(session)` 在 attempt 结束后、用创建/恢复时捕获的 Session 引用读整轮成本（`baseline.usage.totalTokens` 或 `totalTokens`，不是 `surfaceTokens`）；冷恢复后补量路径未验证 → 来源 P0-5。
+- [ ] **code-review 前置修复**：rc.2 下 reviewer/verify 的嵌套 `request` 与 `SubagentActivationSpec` 不一致（静态推断起不来，fail-open 成 `provider-error`）；P1 若依赖 code-review，必须先按顶层 `prompt`/`parent` 修正 + 复验，再评估按 preset/origin 排除；节点会话保持 `origin:'subagent'` → 来源 P0-5。
+- [ ] **baseline 纯 Node**：把 `baseline-probe.mjs` 的 `baseline/compare` 搬进 `src/host/evidence/`，保持「无 git 子进程」；P1 改只读 `git ls-files --cached --others --exclude-standard` 枚举、`realpath` 工作区边界检查、`attribution` 三分（node/foreign/unknown）；补 chmod/xattr/mtime、目录项 200 截断、worktree `.git` 文件形态、并发 worker 归属 → 来源 P0-6。
+- [ ] **通道**：写面走 `connection.fetch`（`/api` 下、`requestBody` 限额、返回 WHATWG `Response`、异步 disposer），加 payload 级 session 归属校验；删除 `/orchestrator-p0/*` webServer 路由与 `orch_p0_probe` → 来源 P0-3。
+
+### 画布性能与契约
+
+- [ ] **DOM/CSS 契约**：沿用基准页的稳定选择器（`.node[data-node-id]`、`[data-act]`、`[data-collapse]`、`.edge[data-child]`、`.edge[data-from]`）与实测高度模型（叶子最小 136、容器最小 124，**不固定高**）；颜色换 `--dsw-alias-*` 真名后复跑表 B → 来源 P0-7。
+- [ ] **性能建议**：平移优先 `will-change:transform` / 图层提升（手测 99.5fps）或视口裁剪（只渲染可见 + 一层邻居）；低缩放 tier 切换防抖（单次 ~20ms 量高重排）；200 节点不是性能上限 → 来源 P0-7 结论 3/5 与 §11.14。
+- [ ] **补 4 处原型偏差**：`.metric.err`、collabel `backdrop-filter`、small tier `padding:9px 11px`、节点 `tabindex`（P1 回归覆盖）→ 来源 P0-7「与冻结原型的已知偏差」。
+- [ ] **DX/AX 钩子**：`window.orchestratorUI` 0.3.0 契约（select/state/fixture/theme/measure）在 P1 实现；AX 红线（§11.17：roving tabindex、`role=tree/treeitem` 或 application、`aria-level/expanded`、边替代文本、aria-live）在 P1 画布补齐，不能留到 P6 → 来源 §11.17 + P0-7 偏差 4。
+
+### 仍需先验证/决策
+
+- [ ] **跨进程冷恢复**（DSH 重启后直接 `session-chat`）——见文件顶部待办；`orchestrator/.tmp/p0-session-id.txt` 保留。
+- [ ] 右栏 pane 与其它右栏 tab 共存、窄宽/分栏下宿主 Chat 是否铺满（E 未验证项 9）。
+- [ ] 右栏 tab 宽度/样式是否满足原 404 面板的信息密度（§11.9 已降级为「宿主宽度」）。
+- [ ] 详情 tab / 唯一审批面的承载位置（原浮动面板内 tab；E 后需 P1 决策：右栏第二 tab 或画布浮层）——本文件不拍板。
+- [ ] `conversation.content` 递归保护是否在未来宿主版本放宽（当前 rc.2 实测阻断，不能作为 P1 前提）。
