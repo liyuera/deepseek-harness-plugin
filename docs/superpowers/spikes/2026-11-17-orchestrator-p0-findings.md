@@ -37,7 +37,7 @@ Done in 286ms using pnpm v11.28.5
 
 4. 静态检查：`node --check orchestrator/index.js`、`node --check orchestrator/client.js` 均通过；`orchestrator/package.json` JSON 可解析。
 
-5. 离线 harness（`/tmp/orch-check.mjs`，`vm` 里起假 `window.__ModuleLoader__` + 假 `ctx.slots`，不写入仓库）跑通 client 模块：`inject`/`register` 收到的字段与下文 P0-2 完全一致，视图 mount 后 chain 注册、unmount 后注销、`window.__orchP0.composerOwned()` 正确翻转。
+5. 离线 harness（`/tmp/orch-check.mjs`，`vm` 里起假 `window.__ModuleLoader__` + 假 `ctx.slots`，不写入仓库）跑通 client 模块：`inject`/`register` 收到的字段与下文 P0-2 完全一致；视图 mount 后 chain 注册、`select({sessionId: 挂载会话})` 当选而 `select({sessionId: 其它会话})`/`select({})` 返回 null；unmount 后 chain 注销、`window.__orchP0.composerOwned()` 正确翻转（由评审 Important 引入的 Session 路由也在这个 harness 里覆盖）。
 
 6. host 侧组合校验：`dsh --profile desktop --dump-config` 被拒（`error: profile "desktop" is managed exclusively by the Electron application`，桌面 profile 不能离线 dump）。改用临时 `DSH_HOME`（`/tmp/orch-verify`）+ 非保留 profile 名 `orchtest`，把 desktop profile 的 `package.json`/`node_modules` 软链过去后 `dsh --profile orchtest --dump-config` **成功（exit 0）**，组合出的 profile tree 末尾出现 bundle 层：
 
@@ -71,9 +71,10 @@ Done in 286ms using pnpm v11.28.5
 - **待宿主重载后验证**。本 task 只交付注册代码、安装与静态证据；三条目视结论（全幅无滚动条 / 宿主 composer 不可见且不占位 / 切回「对话」tab 恢复 composer）都还没有 live 证据。
 - 实际注册字段（与 brief 不一致处已按 rc.2 真实契约改，依据见「证据」）：
   - `conversation.view`（`list`，`scope: session`）：`{ name: 'conversation.view', id: 'orchestrator', order: 20, label: () => '编排台', children: { 'orchestrator.panel': { kind: 'single', scope: 'session' } } }`，组件 `OrchestratorView`。声明 `children` 的作用是让渲染器给视图注入 `renderSlot` 与 `SessionProvider`（Task 3 用）。
-  - `conversation.composer`（`chain`，`scope: session`）：`{ name: 'conversation.composer', priority: -100, select: () => ({ owner: 'orchestrator' }) }`，组件 `ComposerTakeover`（`return null`）。**没有 `key`/`id`**：chain 条目既不是 keyed 也不是 list cell。
+  - `conversation.composer`（`chain`，`scope: session`）：`{ name: 'conversation.composer', priority: -100, select: selectComposer }`，组件 `ComposerTakeover`（`return null`）。**没有 `key`/`id`**：chain 条目既不是 keyed 也不是 list cell。`selectComposer` 只对「正在显示编排台的 Session」返回非 null，其余 Session 一律返回 null（decline）。
   - 全幅不是靠 `height:100%` 单独达成的：视图根节点带 `data-conversation-composer-overlay` 属性，conversation 的 CSS 才会把 `.viewArea` 变成 `flex:1 1 0; min-height:0; overflow:hidden`、把 `.composerSeat` 变成 `position:absolute; bottom:0` 的 overlay。缺这个属性时视图只占内容高度的一部分（trajectory 视图同款约定）。
-  - chain 条目**在编排台视图 mount 时注册、unmount 时注销**（`client.js:78-99`）：因为 `ComposerChainProps` 只看 Session（`sessionId/session/pendingInteraction`），chain 选举不感知当前 View；常驻注册会把所有 tab（含「对话」）的 composer 都隐藏，第 3 条验证项必然失败。
+  - chain 条目**在编排台视图 mount 时注册、unmount 时注销**（`client.js:103-121`）：因为 `ComposerChainProps` 只看 Session（`sessionId/session/pendingInteraction`），chain 选举不感知当前 View；常驻注册会把同一会话所有 tab（含「对话」）的 composer 都隐藏，第 3 条验证项必然失败。
+  - **跨会话边界（已知限制 + 已解决）**：`conversation.composer` 是「当前 Session 的 composer」的 chain，而 chain owner 带 `sessionId`；如果 view 挂载期间 `select` 无路由地返回非 null，同一个页面上其它 Session 的 composer（侧栏子会话的只读 composer 等）会被一起抢掉。本实现用模块级 `activeSessions` 集合记录「正在显示编排台的 Session」，`select` 只在 `owner.sessionId` 命中集合时当选（`client.js:55-69`）。注册的 `conversation.view` 只会在主对话里渲染（内嵌会话用固定 `views`，见证据），所以集合大小实际是 0/1；引用计数只是防重复注册的防御。
 - 调试入口 `window.__orchP0 = { version: '0.0.0-p0', view: 'orchestrator', pluginId: '@liyuera/dsh-orchestrator', composerOwned: () => bool }`，后续 task 的探针挂这里。
 
 ### 证据（rc.2 源码，`/tmp/dsh-src/@deepseek-ai/`）
@@ -85,30 +86,35 @@ Done in 286ms using pnpm v11.28.5
 - 真实 view 注册样板：`dsh-client-ui-trajectory/src/client/index.ts:80-87`（`{ name, id, order, locale, label, children, inject }`）。
 - 全幅 / composer overlay 的 CSS 约定：`dsh-client-ui-conversation/src/client/skeleton/ConversationRoot.module.css:554-568`（`.scrollBody:has([data-conversation-composer-overlay])` → 自身变成不滚动的相对容器）、`:570-574`（`> conversation.session > .viewArea { flex: 1 1 0; min-height:0; overflow:hidden }`）、`:576-589`（`.composerSeat` 变 absolute overlay）；trajectory 视图同款：`dsh-client-ui-trajectory/src/client/TrajectoryView.tsx:545` + `views.module.css:1-18`。
 - 视图按活跃 tab 挂载/卸载（explains mount-scoped chain）：`dsh-client-ui-conversation/src/client/skeleton/DefaultConversationViews.tsx:32-42`（`renderSlot('conversation.view', …, { only: viewId })`）。
+- 视图（session 作用域）的 standard props 带 `sessionId`：`dsh-client-ui-session/src/client/index.ts:265-279`（`BUILTIN_SOURCE = { props: ['sessionId'], resolve: … props: { sessionId: binding.sessionId } }`），即 `OrchestratorView(props).sessionId` 可用。
+- 内嵌会话不渲染注册的 `conversation.view`：`dsh-client-ui-subagent/src/client/sidebar-chat/index.tsx:130-144`（侧栏子会话 `renderFactorySlot('conversation.content', …, { slots: { views: FixedChatConversationView } })`，views 固定为 Chat）。
 - chain 在内容区的调用点（`overlay: true`，fallback 为原生 composer stack）：`dsh-client-ui-conversation/src/client/skeleton/ConversationContent.tsx:174-178`。
-- 本仓库实现：`orchestrator/client.js:31`（`CanvasP0`）、`:45`（`ComposerTakeover` 返回 null）、`:57-72`（`OrchestratorView`，根节点 `data-conversation-composer-overlay` 在 `:65`）、`:78-81`（chain 注册字段）、`:85-99`（mount 引用计数 claim/release）、`:101-107`（view 注册字段）、`:109-115`（`window.__orchP0`）。
+- 本仓库实现：`orchestrator/client.js:34`（`CanvasP0`，颜色 token 见 `:39`/`:41`）、`:48`（`ComposerTakeover` 返回 null）、`:55`（`activeSessions`）、`:63-68`（`selectComposer` 按 `owner.sessionId` 路由）、`:74-88`（`OrchestratorView`，根节点 `data-conversation-composer-overlay` 在 `:83`）、`:97-101`（chain 注册字段）、`:103-121`（mount claim/release + 注册/注销）、`:122-128`（view 注册字段）、`:130-136`（`window.__orchP0`）。
 
 ### 与 brief 的差异
 
 1. **chain 注册没有 `key`，改成 `select` + `priority`**：brief 的 `{ name: 'conversation.composer', key: ID }` 在 rc.2 下不是合法 chain 注册——chain 在 register 时校验 `select` 存在（`registry.ts:93-95`、`scoped-slots.tsx:1461-1462`），`key` 是 keyed slot 的字段（本仓库 `bug-workflow/client.js:6413-6416` 的 `sidebar.right.pane.tab` 就是 keyed）。没有 `select` 的 chain 条目注册即失败。
 2. **接管体不是「注册字段为空、渲染返回 null」的自由 overlay**：chain 的当选者就是一个渲染进 overlay 位置的组件，收到 `matched`；它返回 null 时 overlay fallback 被隐藏，于是 composer 不可见。`ComposerTakeover` 因此是 `function ComposerTakeover() { return null }`，并靠 `select` 当选。
-3. **接管不再常驻注册**：brief 在 `apply` 里静态注册 chain。但 chain 的 owner 只有 Session（`slots.ts:652-659`），静态注册会连「对话」tab 的 composer 一起隐藏，与 brief Step 6 第 3 条验证项冲突。改为编排台视图 mount/unmount 时注册/注销（引用计数，主对话 + 可能的内嵌对话各一份），既满足「编排台里接管 composer」也满足「切回对话恢复」。
-4. **视图根节点加 `data-conversation-composer-overlay`**：brief 只写了 `position:relative; width/height:100%`。rc.2 里没有这个属性 `.viewArea` 是 `flex:1 0 auto; min-height:auto`（`ConversationRoot.module.css:508-512`），视图不会拿到确定高度，`inset:0` 的画布可能塌成 0 高；带上属性后才走到 `:570-589` 的全幅 + overlay 分支。这是 trajectory 视图的同款写法。
-5. **label 仍是硬编码中文**（`() => '编排台'`，brief 原样）：P0 可接受，正式化时应走 locale 字典。
-6. **颜色**：画布背景/前景用 `var(--dsw-alias-bg-canvas, #fafaf8)` / `var(--dsw-alias-text-2, #5f6368)`，hex 只是 fallback（brief 允许的 P0 占位）。
-7. **未提前实现 Task 2+**：没有探针工具、没有 dev 路由、没有 `orchestrator.panel` 的实际使用方（只声明了 slot）。
+3. **接管不再常驻注册**：brief 在 `apply` 里静态注册 chain。但 chain 的 owner 只有 Session（`slots.ts:652-659`），静态注册会连同一会话「对话」tab 的 composer 一起隐藏，与 brief Step 6 第 3 条验证项冲突。改为编排台视图 mount/unmount 时注册/注销（注册的 `conversation.view` 只会在主对话里渲染——内嵌会话用固定 `views`，`sidebar-chat/index.tsx:130-144`——所以同一时刻只有一份 view 挂载，引用计数是防御性写法）。
+4. **chain 必须按 Session 路由（跨会话边界，评审后修复）**：chain 是「当前 Session 的 composer」的 chain，owner 带 `sessionId`；`select` 若无条件返回非 null，编排台视图挂载期间会把**同一个页面上其它 Session 的 composer** 一起抢掉（例如侧栏子会话的只读 composer、或另一个 Session 的 composer 出口）。这是 `ConversationContent`（`ConversationContent.tsx:174-178`）里按 Session 渲染的唯一 chain 出口，不区分 View 也不区分页面上的哪个会话。修复：`activeSessions` 记录正在显示编排台的 Session，`select(owner)` 仅当 `owner.sessionId` 命中时返回 `{ owner: 'orchestrator' }`，否则返回 null（decline）；因此「编排台开着 + 打开侧栏子会话」时子会话的 composer 不受影响。**已知限制**：`select` 语义上是「纯函数」，这里读取的是本插件自己的 mount 注册表（只读、无副作用）；视图 Session 变化时靠 layout effect 的 cleanup/re-claim 触发 chain 重注册，保证选举结果与当前挂载 Session 一致。
+5. **视图根节点加 `data-conversation-composer-overlay`**：brief 只写了 `position:relative; width/height:100%`。rc.2 里没有这个属性 `.viewArea` 是 `flex:1 0 auto; min-height:auto`（`ConversationRoot.module.css:508-512`），视图不会拿到确定高度，`inset:0` 的画布可能塌成 0 高；带上属性后才走到 `:570-589` 的全幅 + overlay 分支。这是 trajectory 视图的同款写法。
+6. **label 仍是硬编码中文**（`() => '编排台'`，brief 原样）：P0 可接受，正式化时应走 locale 字典。
+7. **颜色用真实 token**（评审后修复）：画布背景 `var(--dsw-alias-bg-base, #ffffff)`、文字 `var(--dsw-alias-label-secondary, #5f6368)`，hex 只是 fallback；`--dsw-alias-bg-base` / `--dsw-alias-label-secondary` 都有亮/暗两套值（`dsh-client-ui-theme/src/styles/design-platform.css:177/329`、`:260/412`），暗色主题下不会出现 `#fafaf8` 亮底。
+8. **未提前实现 Task 2+**：没有探针工具、没有 dev 路由、没有 `orchestrator.panel` 的实际使用方（只声明了 slot）；host 半边 `index.js` 的注释也已对齐 Task 1 的实际情况（只做装配 + 一行日志）。
 
 ### 后续动作
 
-- 宿主重载后按 Step 6 验证三项，截图存 `orchestrator/.tmp/p0-view-*.png`（该目录已被 `.gitignore` 忽略）。
+- 宿主重载后按 Step 6 验证三项，截图存 `orchestrator/.tmp/p0-view-*.png`（该目录已被 `.gitignore` 忽略）；同时验证跨会话边界（见未验证项 4/5）。
 - 若 composerSeat 在接管态仍留下可点击的空壳或渐隐带，Task 2 再决定是否给接管体一个显式高度 0 / pointer-events:none 的占位。
 - Task 3 起用 `renderSlot('orchestrator.panel', …)`（视图已声明该 child，渲染器会注入 `renderSlot` + `SessionProvider`）。
-- P1 正式画布替换 `CanvasP0`，并把硬编码 label 换成 locale 字典。
+- P1 正式画布替换 `CanvasP0`，并把硬编码 label 换成 locale 字典；`activeSessions` + `selectComposer` 的 Session 路由必须保留（不要退回无条件 `select`）。
 
 ### 未验证项（需宿主重载，全部未验收）
 
 1. **全幅**：打开任意会话 → 顶栏出现「编排台」tab → 点击后内容区被画布占位铺满（不是半屏、`scrollBody` 不出现滚动条）。验收点：`[data-orch-p0="canvas"]` 的 bounding box 应覆盖内容区（约等于 `[data-conversation-region="chat"]` 的区域），`[data-conversation-scroll]` 无滚动条。
 2. **composer 被接管**：编排台 tab 激活时宿主原生 composer 不可见且不占位。验收点：`[data-slot="conversation.composer"]` 内 fallback 锚点（`[data-chain-overlay-fallback="conversation.composer"]`）`display:none`，`.composerSeat` 高度为 0；`window.__orchP0.composerOwned() === true`。
 3. **切回「对话」恢复**：切回「对话」tab 后 composer 恢复原样、视图回到 transcript。验收点：`window.__orchP0.composerOwned() === false`，fallback 锚点回到 `display:contents`。
-4. （附带）console 无插件报错：client 模块加载错误、`select` 校验错误、`conversation.composer` 注册错误。
-5. （附带）切换瞬间是否有 composer 闪动：layout effect 用于规避，但未目视验证。
+4. **跨会话隔离（评审 Important，重载后必测）**：在会话 A 打开「编排台」后，于侧栏打开同一/其它会话的子会话 chat（embedded conversation）：子会话 composer 必须不被编排台接管（只读 composer / 正常 composer 按它自己的 chain 规则显示），不得出现 composer 空白或被隐藏。验收点：子会话的 `conversation.composer` 出口里 fallback/只读接管正常，`select` 对非编排台 Session 返回 null。
+5. **切换会话**：编排台激活时切到另一个 Session，再切回；各 Session 的 composer 只在「该 Session 正显示编排台」时被接管，其余时候恢复。验收点：`window.__orchP0.composerOwned()` 与当前主对话 Session 的视图状态一致。
+6. （附带）console 无插件报错：client 模块加载错误、`select` 校验错误、`conversation.composer` 注册错误。
+7. （附带）切换瞬间是否有 composer 闪动：layout effect 用于规避，但未目视验证。
