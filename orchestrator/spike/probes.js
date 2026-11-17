@@ -78,14 +78,18 @@ const SANDBOX_TEXT_LIMIT = 4_000
 const CAPACITY_PROMPT = '这是编排台 P0-5 容量探针会话。请只回复 OK，不要调用任何工具。'
 /** 每个容量子会话的首轮等待预算（只回 OK，正常在秒级）。 */
 const CAPACITY_TURN_TIMEOUT_MS = 90_000
-/** 子会话创建后等待 live Session 的窗口（TokenMeter 只能对 live Session 读数）。 */
+/** 子会话创建后等一个 live Session 引用的窗口（先量创建瞬间；实测结算后持有该引用仍可 measure）。 */
 const CAPACITY_LIVE_WAIT_MS = 5_000
 /** 单次容量探针允许的最大并发数（防止误传 count 把容量打爆）。 */
 const CAPACITY_MAX_COUNT = 32
 /**
- * 失败码 → 「容量等待」的经验基（P1 重试/排队判据）。
- * 前三个是容量/关闭/抽干类的本进程 SubagentError 原始码；`subagent/delivery-unavailable`
- * 是同样情形经 Remote 边界（sendMessage/冷恢复）映射后的码。
+ * 失败码 → 探针的粗分类「容量等待」（P1 不要直接沿用，必须再拆两类）：
+ * - retry-later（限额/临时不可用）：ACTIVATION_LIMIT_REACHED、CONTINUATION_UNAVAILABLE；
+ *   `subagent/delivery-unavailable` 是多码经 Remote 边界（sendMessage/冷恢复）映射后的统一码，
+ *   分不出 retry-later 与 fatal。
+ * - fatal（会话/树已关闭、持久化失败）：ACTIVATION_CLOSING、DRAINING、PERSISTENCE_UNAVAILABLE。
+ * 「退避/排队后能成功」本轮未验证（只观测到立即拒绝）；另：code-review reviewer/verify 在 rc.2 下
+ * 因 activation 形状不符而起不来（见 findings P0-5），当前不计入同树并发占用。
  */
 const CAPACITY_WAIT_CODES = new Set([
   'ACTIVATION_LIMIT_REACHED',
@@ -451,7 +455,7 @@ function sanitizeErrorText(text, limit = 200) {
     .slice(0, limit)
 }
 
-/** 容量探针失败分类：区分「容量等待」（可重试/应排队）与「启动失败」（不要盲目重试）。 */
+/** 容量探针失败分类：粗分「容量等待」（P1 再拆 retry-later/fatal，见 CAPACITY_WAIT_CODES）与「启动失败」。 */
 function classifyCapacityFailure(error) {
   const code = codeOf(error)
   const message = sanitizeErrorText(messageOf(error))
@@ -919,10 +923,10 @@ export function createProbes(ctx) {
    * 并发建 count 个只回 OK 的子会话，观察 `maxActiveSubagents` 的真实容量：
    * - 容量池是进程内 `ActivationPool`（按 subagent tree root 共享），`startActivation`
    *   在池满时抛 `ACTIVATION_LIMIT_REACHED`；`sendMessage`/冷恢复路径映射成
-   *   `subagent/delivery-unavailable`。探针按错误码把失败分成 `capacity-wait`（可排队/重试）
-   *   与 `start-failure`（不要盲目重试）两类。
-   * - 对一个 live 子会话调 `tokenMeter.measure(session)`（不传 requestHeader），记录
-   *   可用性、字段名与数值样例；结算后再量一次，验证 measure 是否只对 live Session 生效。
+   *   `subagent/delivery-unavailable`。探针按错误码**粗分** `capacity-wait`（P1 必须再拆
+   *   retry-later/fatal，见 `CAPACITY_WAIT_CODES`）与 `start-failure`（不要重试）两类。
+   * - 对一个子会话创建后立即调 `tokenMeter.measure(session)`（不传 requestHeader），结算后再量一次：
+   *   创建瞬间是空表面，结算后拿到整轮 usage；实测「post-release 仍可 measure」，所以「必须 live」不成立。
    * - 读子会话持久化 header 的 `origin`，并核对是否出现以探针子会话为 parent 的
    *   `code-review` 子代理（code-review 的 `shouldReview` 在 `origin === 'subagent'` 短路）。
    * - 结算后对所有 activation 调 `dispose()`（自然结算后幂等）；durable 会话日志保留
@@ -969,7 +973,7 @@ export function createProbes(ctx) {
       started.push({ index, activation, childId })
     })
 
-    // TokenMeter：只对 live Session 读数；第一个子会话首轮结束前抓一次。
+    // TokenMeter：先抓第一个子会话的 Session 引用；创建后量一次（空表面），结算后再量一次（整轮 usage）。
     const liveSession = started.length === 0 ? undefined : await waitForLiveSession(agents, started[0].childId)
     const liveMeasurement = liveSession === undefined ? null : measureSessionTokens(tokens.meter, liveSession)
 
@@ -987,7 +991,7 @@ export function createProbes(ctx) {
       index: started[index].index,
     }))
 
-    // 结算后再量一次：如果这里失败，说明 measure 只对 live Session 生效（如实记录）。
+    // 结算后再量一次：实测仍成功（整轮 usage），所以「必须 live」不成立；若这里失败也如实记录。
     const afterSettlement = liveSession === undefined ? null : measureSessionTokens(tokens.meter, liveSession)
 
     // code-review 干扰观测 + 子会话 header 事实。
