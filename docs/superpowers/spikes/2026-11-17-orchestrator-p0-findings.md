@@ -118,3 +118,80 @@ Done in 286ms using pnpm v11.28.5
 5. **切换会话**：编排台激活时切到另一个 Session，再切回；各 Session 的 composer 只在「该 Session 正显示编排台」时被接管，其余时候恢复。验收点：`window.__orchP0.composerOwned()` 与当前主对话 Session 的视图状态一致。
 6. （附带）console 无插件报错：client 模块加载错误、`select` 校验错误、`conversation.composer` 注册错误。
 7. （附带）切换瞬间是否有 composer 闪动：layout effect 用于规避，但未目视验证。
+
+## P0-1 节点会话
+
+> （host 探针实测，2026-11-17）
+
+> 探针：`orchestrator/spike/probes.js` + `orchestrator/index.js` 注册的临时工具 `orch_p0_probe`
+> （`probe=session-create|session-chat|session-resume`，`additionalProperties:false` 真实校验）。
+> 取证方式：**不重启宿主**，用 `plugin_manager set_plugin include:orchestrator false→true` 重载 host fiber（返回 `applied`），
+> 下一步工具面即出现 `orch_p0_probe`（宿主 tool schema 更新），说明 `apply()` 已执行且注册成功。
+> 子会话 id 只写入 `orchestrator/.tmp/p0-session-id.txt`（gitignored）；本节只写脱敏结论。
+
+### 结论
+
+- **D1 可行（主线），不需要退路 b**：节点会话**能建**、**能二次 followup**；冷恢复的**机制**（live agent 已释放 → 从持久化恢复 → 投递 → 产生新 turn）已在进程内实测通过。
+- **创建字段**：`activation.childId`。实际 keys = `childId, name, result, dispose, messageId`——brief 候选的 `childSessionId`/`sessionId`/`child.sessionId` **都不存在**。
+  创建 spec 还必须带 `signal: AbortSignal`（rc.2 必填），且创建用的 signal 必须**永不过期**（发布后再 abort 会取消子会话剩余轮次工作）。
+- **节点会话不常驻**：`delivery:'caller'` 的 continuable 子会话在「turn 结束且 inbox 为空」时被**自然结算**并释放 live agent/manager residency（实测 `agentLiveAfterFirstTurn=false`）。
+  因此第二次 followup 每次都走 manager 的 `restoreTarget()` 冷恢复路径——这正是 D1 需要的行为，但代价是每次 followup 多一次持久化加载。
+- **二次 followup 结果**：`ok:true`；同一会话 `turns 1→2`（`endedTurns` 同步 2）、最后 assistant 文本 `STILL-ALIVE`、`wasLive=false`（确证走冷恢复）；followup 被接受并返回 `messageId`。宿主侧的 subagent 结算通知也把子会话收尾消息回报到了本会话（旁证新轮次真的跑了）。
+- **冷恢复状态：机制已验证（进程内）/ 跨进程待控制方验证**。裸 `agents.resume({resumeSessionId})` 对**已释放**的 continuable 子会话能成功返回 `AgentHandle {agent, dispose}`（agent id 匹配），但这**不是推荐路径**：session-controller 对 subagent-owned session 直接抛 `ApiSessionSubagentOwnership`，官方冷路径是 `subagents.sendMessage → manager.restoreTarget()`。实测裸 resume + 立即 dispose 之后会话**仍可继续冷恢复**（第三轮 followup 成功，`turns 2→3`），未发现 `session/end-seed` 残留破坏续用。
+- **会话列表可见性**：创建后即可在 `sessionQuery.listSessions()` 中命中（列表 752 条里 `listed:true`），即节点会话作为普通持久化会话对会话列表可见、可回看。
+- **未验证（不得当作已验证）**：**宿主进程重启后**的冷 resume；容量满时 restore 的行为；极端并发/中断下的 restore；桌面 UI 侧栏的目视呈现（只验证了 durable 列表命中）。
+
+### 证据（逐条命令/结果）
+
+1. `node --check orchestrator/index.js orchestrator/spike/probes.js` → 通过。
+2. 重载：`plugin_manager {action:'set_plugin', target:'include:orchestrator', enabled:false}` → `{"changed":true,"application":"applied"}`；再 `enabled:true` → 同样 `applied`。下一步工具面出现 `orch_p0_probe`（宿主下发 Updated Tool Schemas）。
+3. `orch_p0_probe {probe:'session-create'}` → `ok:true`：
+   - `data.activationKeys = [childId,name,result,dispose,messageId]`；`name = t2-implementer/agent-1`；`messageId` 有值；`persisted:true`；
+   - `data.firstTurn = {settled:true, stopReason:'completed', output:'OK'}`；
+   - `data.agentLiveAfterFirstTurn = false`；
+   - `data.session = {source:'persisted', turns:1, endedTurns:1, lastEventType:'turn/end', lastAssistantText:'OK'}`；
+   - `data.idFile = 'written'`（只写 `orchestrator/.tmp/p0-session-id.txt`，`git check-ignore` 确认被忽略）。
+4. `orch_p0_probe {probe:'session-chat', sessionId, text}` → `ok:true`：`wasLive:false`、`coldRestore:true`、`turnsBefore:1`、`turnsAfter:2`、`endedTurnsAfter:2`、`lastAssistantText:'STILL-ALIVE'`、`lastEventType:'turn/end'`、`listed:{available:true,listed:true}`、返回 `messageId`。
+5. `orch_p0_probe {probe:'session-resume', sessionId}` → `ok:true`：`wasLive:false`；`rawResume = {ok:true, handleKeys:['agent','dispose'], agentIdMatches:true, liveAfterResume:true}`（随后立即 dispose）；`restartVerification:'pending-controller-restart'`；`supportedColdPath:'subagents.sendMessage(caller, sessionId, content, {signal})'`；会话事实仍 `turns:2`、`listed:true`。
+6. 第三轮 `session-chat`（在裸 resume+dispose 之后）→ `ok:true`：`turns 2→3`、`lastAssistantText:'STILL-RESUMABLE'`、`wasLive:false`。证明裸 resume 不破坏 continuable 状态。
+7. 参数校验：`orch_p0_probe {probe:'session-chat', sessionId, unexpected:'x'}` → `{ok:false, code:'invalid-arguments', message:'未知参数：unexpected'}`。因为普通注册不走宿主预校验（`mr-loop/src/host/tools.js` 同款说明），`additionalProperties:false` 在 `execute` 里落成了真实拒绝。
+
+### 与 brief 的差异
+
+1. **创建字段**：用 `activation.childId`（brief 的 `activation?.childSessionId ?? activation?.sessionId ?? activation?.child?.sessionId` 三个候选在 rc.2 下全是 `undefined`；源码 `dsh-subagent/src/types.ts:49-66`）。
+2. **`startActivation` 必须给 `signal`**（`types.ts:43`）：brief 的 spec 没有 `signal`。用永不 abort 的 `AbortController().signal`；不能用超时 signal（发布后 abort 会取消子会话剩余轮次）。
+3. **二次 followup 不走 `agent.followup({role,source,content})`**：rc.2 的签名是 `agent.followup(message: UserMessage)`（`dsh-agent/src/runtime-types.ts:252`），`UserMessage` 必须由 `@deepseek-ai/dsh-llm` 的 `createUserMessage()` 铸造（`dsh-subagent/src/manager.ts:656` 内部就是这么做的），而插件 host 半边没有该包的依赖声明（profile 的 `node_modules` 只解析插件自身依赖，mr-loop 等现有插件的 host 代码同样不 import `@deepseek-ai/*`）。改用官方投递口 `subagents.sendMessage(sender, targetId, content, {signal})`（`dsh-subagent/src/manager.ts:567`）：live 时内部 `agent.followup(message)`（steer 语义，idle 就起新 turn），已释放时先 `restoreTarget()`（`manager.ts:1214`）冷恢复再投递，返回 `messageId`。
+4. **`agents.resume` 的字段是 `resumeSessionId`**，不是 `sessionId`（`dsh-agent/src/index.ts:127-129`、`:429`）；返回 `AgentHandle {agent, dispose()}`（`:160`）。brief 的 `agents.resume({sessionId})` 会得到空 id 的失败。
+5. **创建后必须等首轮结束**（`await activation.result`）才能保证第二次 followup 是「第二轮」；而结算会销毁 live agent（`manager.ts:970-1036` `watchLocalSettlement`/`settlementState`），所以 brief 假设的「live agent + 直接 followup」在 `delivery:'caller'` 下不成立，必须走冷恢复投递。
+6. **探针额外取证**：用 `sessionQuery.observeSession(id, {signal})` 读冷会话日志、`sessionQuery.listSessions(signal)` 查列表可见性（brief 没写这部分）。冷会话没有 live agent，只能这样取「新 turn」证据。
+7. 工具描述/参数枚举保留 brief 的三种 probe；Task 5/6 追加 `sandbox`/`capacity` 时需同步改 `parameters.probe.enum` 与 `execute` 分支（已在代码注释里标注）。
+
+### 后续动作
+
+- **跨进程冷 resume（控制方重启后）**：重启 DeepSeek Harness → 重新打开包含该子会话创建祖先链 root 的会话（子会话 id 见 `orchestrator/.tmp/p0-session-id.txt`）→ 不要先调 `session-resume` 的裸 resume，直接 `orch_p0_probe {probe:'session-chat', sessionId:<id>}`，期望 `ok:true` 且 `turns+1`。
+  已知前置条件：持久化日志可读；子树 root 在重启后已 live；`maxActiveSubagents` 容量未满。
+  若失败，预期错误码为 `subagent/not-resumable` / `subagent/delivery-unavailable` / `UNAUTHORIZED`（创建祖先 catalog 缺失或 root 不 live）→ 那时才考虑 D1 退路 b「每次 attempt 新会话 + 对话只读回看」。
+- Task 3 直接用 `session-create` 返回的 `data.sessionId`。
+
+### 未验证项
+
+1. **宿主重启后的跨进程冷 resume**（本任务不允许重启，未验证）。
+2. `maxActiveSubagents` 容量满时 restore 的行为（`delivery-unavailable`）。
+3. 并发 followup / 轮次进行中 resume 的锁行为。
+4. 桌面 UI 侧栏/子会话面板里该节点会话的实际呈现（只取证了 durable 列表命中）。
+
+## 复用结论
+
+> （供 P1 直接用）
+
+- **创建**：`subagents.startActivation(spec)`
+  - `spec = { provider:'spawn', label:string, delivery:'parent'|'caller', signal:AbortSignal（必填，创建期永不过期）, prompt:ContentBlock[], parent:Agent, name?, childId?, agentOptions?, outputSchema?, maxDepth? }`
+  - 返回 `SubagentActivation & { messageId }` = `{ childId: SessionId, name: string, messageId?: MessageId, result: Promise<SubagentResult>, dispose(): Promise<void> }`
+  - `SubagentResult = { output: ContentBlock[], stopReason:'completed'|'aborted'|'error'|'max-tokens'|'refusal', structured?, diagnostic? }`
+- **生命周期**：`delivery:'caller'` 的 continuable 子会话在 turn 结束且 inbox 清空后被自动结算：live agent 释放、manager residency 摘除，会话日志保留在持久化里。后续投递即冷恢复。
+- **followup**：
+  - 对外官方口：`subagents.sendMessage(sender: Agent, targetId: SessionId, content: ContentBlock[], { signal: AbortSignal }) → Promise<MessageId>`（同子树；live→steer/followup，cold→restore）。
+  - 内部等价物：`agent.followup(message: UserMessage)`；`UserMessage` 需 `createUserMessage({ content, source })` 铸造（`@deepseek-ai/dsh-llm`），插件 host 半边拿不到该包，**不要自己拼 UserMessage**。
+- **resume**：`agents.resume({ resumeSessionId: SessionId, agentOptions?, signal?, setup? }) → Promise<AgentHandle>`；`AgentHandle = { agent, dispose(): Promise<void> }`，dispose 由调用方负责。**subagent-owned session 不要走裸 resume**（session-controller 抛 `ApiSessionSubagentOwnership`），走 `subagents.sendMessage` 的冷恢复。
+- **读会话**：`ctx.get('sessionQuery').observeSession(sessionId, { signal }) → { header, events, inheritedEventCount, projections?, [Symbol.dispose] }`（`using`/手动 dispose）；`listSessions(signal) → [{ header, … }]`。live 会话自身读口：`agent.session.ownEvents()` / `agent.session.seq`。
+- **事件取证**：`turn/start {turn}`、`turn/end {turn,reason}`、`assistant/message {turn,step,message:{content}}`（`dsh-session/src/types.ts:287-355`）。
