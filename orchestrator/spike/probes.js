@@ -1,6 +1,7 @@
 /**
- * P0 host 探针：只验证「节点会话」生命周期（建、二次 followup、冷恢复）与
- * P0-4「子会话的沙箱继承 + 环境变量白名单」，不做任何调度/存储。
+ * P0 host 探针：只验证「节点会话」生命周期（建、二次 followup、冷恢复）、
+ * P0-4「子会话的沙箱继承 + 环境变量白名单」与 P0-5「容量 / TokenMeter / code-review 干扰」，
+ * 不做任何调度/存储。
  *
  * 所有探针返回 `{ ok, code?, message?, data? }`，不抛异常（模型看到的是结果，不是崩溃）。
  *
@@ -26,9 +27,19 @@
  * - 子进程环境 = `scrubbedParentEnv()`（进程环境去掉 `/KEY|PASSWORD|SECRET|TOKEN/i` 与所有
  *   `DSH_*`）+ 工具层 `ctx.shellEnv.collect(exec)` 注入的受管 `DSH_*` 快照；因此
  *   `DSH_HOME`/`DSH_SESSION_ID` 非空是**设计内注入**，不是泄漏（`DSH_SESSION_ID` 是子会话自己的 id）。
+ *
+ * P0-5（Task 6）的 capacity 探针依赖 rc.2 的三件事：
+ * - 容量池是**进程内** `ActivationPool`，按 subagent tree root 共享；`maxActiveSubagents`
+ *   在 `SubagentRuntime` 构造参数里是 `Volatile<number>`（`dsh-subagent/src/index.ts`），
+ *   `subagents.config.maxActiveSubagents` 在运行时读得到 `.get()`。
+ * - 池满时 `startActivation` 抛 `SubagentError`，原始码 `ACTIVATION_LIMIT_REACHED`
+ *   （`dsh-subagent/src/activation.ts:24-30`）；`sendMessage`/冷恢复路径会把它映射成
+ *   `subagent/delivery-unavailable`（`dsh-subagent/src/control.ts:78-92`）。
+ * - subagent 子会话的持久化 header 带 `origin:'subagent'`（`dsh-subagent/src/child-agent.ts:150`），
+ *   code-review 的 `shouldReview` 在 `hasChanges` 之前就以 `origin === 'subagent'` 短路。
  */
 import { execFileSync } from 'node:child_process'
-import { mkdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve as resolvePath, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -62,6 +73,28 @@ const LIVE_WAIT_MS = 5_000
  * 但沙箱报告是一整行 JSON（带 env 计数后 >200 字），截断会解析失败。
  */
 const SANDBOX_TEXT_LIMIT = 4_000
+
+/** P0-5 容量探针的子会话提示：只回一句、不调用工具（不产生 workspace 改动）。 */
+const CAPACITY_PROMPT = '这是编排台 P0-5 容量探针会话。请只回复 OK，不要调用任何工具。'
+/** 每个容量子会话的首轮等待预算（只回 OK，正常在秒级）。 */
+const CAPACITY_TURN_TIMEOUT_MS = 90_000
+/** 子会话创建后等待 live Session 的窗口（TokenMeter 只能对 live Session 读数）。 */
+const CAPACITY_LIVE_WAIT_MS = 5_000
+/** 单次容量探针允许的最大并发数（防止误传 count 把容量打爆）。 */
+const CAPACITY_MAX_COUNT = 32
+/**
+ * 失败码 → 「容量等待」的经验基（P1 重试/排队判据）。
+ * 前三个是容量/关闭/抽干类的本进程 SubagentError 原始码；`subagent/delivery-unavailable`
+ * 是同样情形经 Remote 边界（sendMessage/冷恢复）映射后的码。
+ */
+const CAPACITY_WAIT_CODES = new Set([
+  'ACTIVATION_LIMIT_REACHED',
+  'ACTIVATION_CLOSING',
+  'DRAINING',
+  'CONTINUATION_UNAVAILABLE',
+  'PERSISTENCE_UNAVAILABLE',
+  'subagent/delivery-unavailable',
+])
 
 /**
  * 永不过期的 AbortSignal。`startActivation` 的 signal 在发布之后触发会取消子会话剩余的
@@ -410,6 +443,162 @@ async function waitForLiveAgent(agents, childId, timeoutMs = LIVE_WAIT_MS) {
   return agents.get(childId)
 }
 
+/** 错误文本脱敏：可能带会话 id/uuid，只留 code 级与静态短语（不进日志/findings）。 */
+function sanitizeErrorText(text, limit = 200) {
+  return String(text ?? '')
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<id>')
+    .replace(/\b[0-9a-f]{16,}\b/gi, '<id>')
+    .slice(0, limit)
+}
+
+/** 容量探针失败分类：区分「容量等待」（可重试/应排队）与「启动失败」（不要盲目重试）。 */
+function classifyCapacityFailure(error) {
+  const code = codeOf(error)
+  const message = sanitizeErrorText(messageOf(error))
+  const capacityWait = CAPACITY_WAIT_CODES.has(code) || /limit reached|temporarily unavailable|draining/i.test(message)
+  return { code, kind: capacityWait ? 'capacity-wait' : 'start-failure', message }
+}
+
+/** Volatile<number> 的运行时读法（`.get()` / `.value` / 裸 number 三种形状都覆盖）。 */
+function readVolatileNumber(raw) {
+  if (typeof raw === 'number') return Number.isSafeInteger(raw) && raw >= 1 ? raw : null
+  if (raw !== null && raw !== undefined && typeof raw.get === 'function') {
+    try {
+      const value = raw.get()
+      if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1) return value
+    } catch {
+      /* 继续尝试其它形状 */
+    }
+  }
+  if (raw !== null && typeof raw === 'object' && typeof raw.value === 'number') {
+    return Number.isSafeInteger(raw.value) && raw.value >= 1 ? raw.value : null
+  }
+  return null
+}
+
+/**
+ * 从运行实例读 `maxActiveSubagents`；读不到再从 profile patch **只解析这一个数值**
+ * （不读/不返回/不打印其它配置项）。
+ */
+async function readConfiguredMax(ctx) {
+  const runtime = readVolatileNumber(ctx.get('subagents')?.config?.maxActiveSubagents)
+  if (runtime !== null) return { value: runtime, source: 'runtime' }
+  const profile = await readConfiguredMaxFromProfile()
+  if (profile !== null) return { value: profile, source: 'profile-patch' }
+  return { value: null, source: 'unavailable' }
+}
+
+async function readConfiguredMaxFromProfile() {
+  const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+  const profileDir = process.env.DSH_PROFILE_DIR
+    ?? join(home, 'profiles', process.env.DSH_PROFILE ?? 'desktop')
+  try {
+    const text = await readFile(join(profileDir, 'cordis.patch.yml'), 'utf8')
+    const match = /^\s*maxActiveSubagents:\s*(\d+)\s*$/m.exec(text)
+    if (match === null) return null
+    const value = Number(match[1])
+    return Number.isSafeInteger(value) && value >= 1 ? value : null
+  } catch {
+    return null
+  }
+}
+
+/** TokenMeter 服务句柄（读不到就是组合里没有该服务）。 */
+function tokenMeterHandle(ctx) {
+  const meter = ctx.get('tokenMeter')
+  if (meter === undefined || meter === null) return { meter: null, available: false, methods: [] }
+  const proto = Object.getPrototypeOf(meter)
+  const methods = proto === null
+    ? []
+    : Object.getOwnPropertyNames(proto).filter(name => name !== 'constructor' && typeof meter[name] === 'function')
+  return { meter, available: true, methods: methods.slice(0, 20) }
+}
+
+/**
+ * `tokenMeter.measure(session)` 的结构化读数：记录字段名与数值样例（不含会话 id/内容）。
+ * 不传 `requestHeader` —— 本轮要回答的正是「不传能不能量」。
+ */
+function measureSessionTokens(meter, session) {
+  if (meter === null) return { available: false, code: 'no-token-meter' }
+  try {
+    const measurement = meter.measure(session)
+    const baseline = measurement?.baseline
+    return {
+      available: true,
+      requestHeaderRequired: false,
+      keys: measurement !== null && typeof measurement === 'object' ? Object.keys(measurement) : [],
+      baselineKind: typeof baseline?.kind === 'string' ? baseline.kind : null,
+      baselineTokens: Number.isSafeInteger(baseline?.tokens) ? baseline.tokens : null,
+      usageKeys: baseline?.usage !== null && typeof baseline?.usage === 'object' ? Object.keys(baseline.usage) : null,
+      totalTokens: Number.isSafeInteger(measurement?.totalTokens) ? measurement.totalTokens : null,
+      surfaceTokens: Number.isSafeInteger(measurement?.surfaceTokens) ? measurement.surfaceTokens : null,
+      surfaceDeltaTokens: Number.isSafeInteger(measurement?.surfaceDeltaTokens) ? measurement.surfaceDeltaTokens : null,
+      nodeCount: Array.isArray(measurement?.nodes) ? measurement.nodes.length : null,
+      logRevisionType: typeof measurement?.logRevision,
+    }
+  } catch (error) {
+    const message = sanitizeErrorText(messageOf(error))
+    return {
+      available: false,
+      requestHeaderRequired: /requestHeader|header/i.test(message) ? true : null,
+      code: codeOf(error),
+      message,
+    }
+  }
+}
+
+/** 等子会话的 live Session（TokenMeter 的入参是 Session，不是 childId）。 */
+async function waitForLiveSession(agents, childId, timeoutMs = CAPACITY_LIVE_WAIT_MS) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const session = agents?.get?.(childId)?.session
+    if (session !== undefined && session !== null) return session
+    await sleep(50)
+  }
+  return agents?.get?.(childId)?.session
+}
+
+/** count 参数归一化：非法值回默认 4，上限 CAPACITY_MAX_COUNT。 */
+function normalizeCount(value) {
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed < 1) return 4
+  return Math.min(parsed, CAPACITY_MAX_COUNT)
+}
+
+/**
+ * P0-5 code-review 干扰观测（只回计数/布尔，不回 id/文本）：
+ * - 探针子会话的持久化 header（origin / delegationDepth / agentPreset）；
+ * - 以探针子会话为 parent 的记录数 —— code-review 若触发，会在这里新增一个 reviewer 子代理；
+ * - 其中 `agentPreset === 'code-review'` 的数量（reviewerPreset 决定 reviewer 的 header）。
+ */
+async function observeCapacitySessions(ctx, childIds) {
+  const query = ctx.get('sessionQuery')
+  if (query === undefined || typeof query.listSessions !== 'function') {
+    return { available: false, reason: 'sessionQuery.listSessions 不可用' }
+  }
+  try {
+    const records = await query.listSessions(AbortSignal.timeout(20_000))
+    const list = Array.isArray(records) ? records : []
+    const ids = new Set(childIds)
+    const children = list.filter(record => ids.has(record?.header?.id))
+    const descendants = list.filter(record => ids.has(record?.header?.parentSession))
+    const presetOf = record => (typeof record?.header?.agentPreset === 'string' ? record.header.agentPreset : null)
+    return {
+      available: true,
+      listed: list.length,
+      children: children.length,
+      childOriginSubagent: children.length === 0 ? null : children.every(record => record?.header?.origin === 'subagent'),
+      childDelegationDepths: [...new Set(children.map(record => record?.header?.delegationDepth ?? null))],
+      childAgentPresets: [...new Set(children.map(presetOf))],
+      childSubagents: descendants.length,
+      codeReviewChildren: descendants.filter(record => presetOf(record) === 'code-review').length,
+      descendantAgentPresets: [...new Set(descendants.map(presetOf))],
+    }
+  } catch (error) {
+    return { available: false, code: codeOf(error), message: sanitizeErrorText(messageOf(error)) }
+  }
+}
+
 /**
  * @param {object} ctx - 插件 ctx（host 半边）。
  */
@@ -724,6 +913,137 @@ export function createProbes(ctx) {
     })
   }
 
+  /**
+   * probe=capacity（P0-5）
+   *
+   * 并发建 count 个只回 OK 的子会话，观察 `maxActiveSubagents` 的真实容量：
+   * - 容量池是进程内 `ActivationPool`（按 subagent tree root 共享），`startActivation`
+   *   在池满时抛 `ACTIVATION_LIMIT_REACHED`；`sendMessage`/冷恢复路径映射成
+   *   `subagent/delivery-unavailable`。探针按错误码把失败分成 `capacity-wait`（可排队/重试）
+   *   与 `start-failure`（不要盲目重试）两类。
+   * - 对一个 live 子会话调 `tokenMeter.measure(session)`（不传 requestHeader），记录
+   *   可用性、字段名与数值样例；结算后再量一次，验证 measure 是否只对 live Session 生效。
+   * - 读子会话持久化 header 的 `origin`，并核对是否出现以探针子会话为 parent 的
+   *   `code-review` 子代理（code-review 的 `shouldReview` 在 `origin === 'subagent'` 短路）。
+   * - 结算后对所有 activation 调 `dispose()`（自然结算后幂等）；durable 会话日志保留
+   *   （rc.2 没有删除会话 API），因此运行后会话列表会多出这些探针子会话。
+   *
+   * 返回体不含会话 id / 文本内容；失败信息统一脱敏。
+   */
+  async function capacityProbe(caller, args) {
+    const subagents = ctx.get('subagents')
+    const agents = ctx.get('agents')
+    if (subagents === undefined || typeof subagents.startActivation !== 'function') {
+      return fail('no-subagents', 'subagents 服务不可用（或没有 startActivation）')
+    }
+
+    const requested = normalizeCount(args?.count)
+    const configured = await readConfiguredMax(ctx)
+    const tokens = tokenMeterHandle(ctx)
+
+    // 同一 tick 发起全部 startActivation：容量池按 root 共享，并发才测得出上限。
+    const attempts = await Promise.allSettled(Array.from({ length: requested }, (_, index) => (
+      subagents.startActivation({
+        provider: 'spawn',
+        label: `orch-p0-capacity-${index + 1}`,
+        delivery: 'caller',
+        signal: inertSignal(),
+        prompt: [{ type: 'text', text: CAPACITY_PROMPT }],
+        parent: caller,
+      })
+    )))
+
+    const started = []
+    const failures = []
+    attempts.forEach((outcome, index) => {
+      if (outcome.status === 'rejected') {
+        failures.push({ index, ...classifyCapacityFailure(outcome.reason) })
+        return
+      }
+      const activation = outcome.value
+      const childId = activation?.childId
+      if (typeof childId !== 'string' || childId === '') {
+        failures.push({ index, code: 'create-no-child-id', kind: 'start-failure', message: 'startActivation 未返回 childId' })
+        return
+      }
+      started.push({ index, activation, childId })
+    })
+
+    // TokenMeter：只对 live Session 读数；第一个子会话首轮结束前抓一次。
+    const liveSession = started.length === 0 ? undefined : await waitForLiveSession(agents, started[0].childId)
+    const liveMeasurement = liveSession === undefined ? null : measureSessionTokens(tokens.meter, liveSession)
+
+    // 等首轮结束（只回 OK）；超时只记一笔，不让探针挂住。
+    const turnResults = await Promise.allSettled(started.map(entry => withTimeout(
+      Promise.resolve(entry.activation.result).then(
+        value => ({ settled: true, stopReason: typeof value?.stopReason === 'string' ? value.stopReason : null }),
+        error => ({ settled: false, code: codeOf(error) }),
+      ),
+      CAPACITY_TURN_TIMEOUT_MS,
+      { settled: false, reason: 'turn-timeout' },
+    )))
+    const turns = turnResults.map((outcome, index) => ({
+      ...(outcome.status === 'fulfilled' ? outcome.value : { settled: false, code: codeOf(outcome.reason) }),
+      index: started[index].index,
+    }))
+
+    // 结算后再量一次：如果这里失败，说明 measure 只对 live Session 生效（如实记录）。
+    const afterSettlement = liveSession === undefined ? null : measureSessionTokens(tokens.meter, liveSession)
+
+    // code-review 干扰观测 + 子会话 header 事实。
+    const codeReview = await observeCapacitySessions(ctx, started.map(entry => entry.childId))
+
+    // 清理：dispose 每个 activation（自然结算后幂等）；durable 日志无法删。
+    let disposed = 0
+    let disposeFailures = 0
+    for (const entry of started) {
+      try {
+        await entry.activation.dispose()
+        disposed += 1
+      } catch {
+        disposeFailures += 1
+      }
+    }
+
+    const settledTurns = turns.filter(turn => turn.settled === true).length
+    const stopReasons = [...new Set(turns.map(turn => turn.stopReason).filter(reason => reason !== null))]
+    return ok(
+      started.length === requested
+        ? `容量探针完成：${started.length}/${requested} 全部启动成功`
+        : `容量探针完成：${started.length}/${requested} 启动成功（失败 ${failures.length}）`,
+      {
+        configuredMax: configured.value,
+        configuredMaxSource: configured.source,
+        requested,
+        started: started.length,
+        rejected: failures.length,
+        failures,
+        tokenMeasureAvailable: liveMeasurement?.available === true || afterSettlement?.available === true,
+        // 样例取「结算后」的读数：刚创建时 session 还没有内容，totalTokens=0 只是空表面。
+        sampleTokens: afterSettlement?.totalTokens ?? liveMeasurement?.totalTokens ?? null,
+        tokens: {
+          available: tokens.available,
+          methods: tokens.methods,
+          live: liveMeasurement,
+          afterSettlement,
+        },
+        turns: {
+          requested: started.length,
+          settled: settledTurns,
+          timedOut: started.length - settledTurns,
+          stopReasons,
+        },
+        codeReview,
+        cleanup: {
+          disposalsAttempted: started.length,
+          disposed,
+          disposeFailures,
+          note: 'durable 会话日志保留（rc.2 没有删除会话 API）',
+        },
+      },
+    )
+  }
+
   return {
     /** probe=session-create */
     async sessionCreate(caller) {
@@ -823,6 +1143,21 @@ export function createProbes(ctx) {
         return await sandboxProbe(caller)
       } catch {
         return fail('sandbox-probe-failed', '沙箱探针执行失败（已静态化，不回显异常文本）')
+      }
+    },
+
+    /**
+     * probe=capacity（P0-5 容量 / TokenMeter / code-review 干扰）：
+     * 失败一律静态化（`capacity-probe-failed`），只回错误码与脱敏文本。
+     */
+    async capacity(caller, args) {
+      try {
+        return await capacityProbe(caller, args)
+      } catch (error) {
+        return fail('capacity-probe-failed', '容量探针执行失败', {
+          code: codeOf(error),
+          message: sanitizeErrorText(messageOf(error)),
+        })
       }
     },
   }

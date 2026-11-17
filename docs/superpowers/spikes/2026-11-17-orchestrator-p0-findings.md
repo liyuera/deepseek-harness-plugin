@@ -726,14 +726,15 @@ ctx.get('webServer').register({
 
 ### 结论
 
-1. **默认 desktop profile 下，节点子会话的沙箱是 `danger-full-access`——子会话没有任何隔离。** 实测子会话 `ctx.sandboxPolicy.resolve({session}).mode` 与其显式 override 都是 `danger-full-access`，三条越界写全部成功（`homeWrite`/`gitConfigWrite`/`outsideWrite` 都是 ok）。原因是两条既定路径叠加，**不是**「忘了继承」：
-   - **delegation 只抄父会话的显式 override**：`captureDelegatedPolicyOverrides(parent)` 取 `sandboxPolicy.overrideOf(parent.session)`，有值就以 `sandbox/mode {source:'delegation'}` 写进子会话（`dsh-subagent/src/child-agent.ts:249-280`）。本探针的调用方会话本身是显式 `danger-full-access`，所以子会话日志第 3 条策略事件正是 `sandbox/mode {mode:'danger-full-access', source:'delegation'}`。
+1. **默认 desktop profile 下，节点子会话的沙箱是 `danger-full-access`——子会话没有任何隔离。** 实测**插件 ctx** 的 `ctx.get('sandboxPolicy').resolve({ session: 子会话 live Session }).mode` 与其显式 override 都是 `danger-full-access`；`~/.dsh`（home）与 workspace `.git/config` 两处越界写全部成功——这是全权访问的证据；`/tmp/orch-p0-outside.txt` 也写成功，但 `/tmp` 是 `workspace-write` 的合法 temp、**不作隔离信号**（见结论 5）。原因是两条既定路径叠加，**不是**「忘了继承」：
+   - **delegation 只抄父会话的显式 override，并且同样会抄父的 permission preset / 钉 approval**：`captureDelegatedPolicyOverrides(parent)` 取 `sandboxPolicy.overrideOf(parent.session)`（有值就以 `sandbox/mode {source:'delegation'}` 写进子会话）、取 `permissionPresets.current(parent.session)`（仅 `auto`/`danger-full-access` 两种全权身份会以 `permission/preset` 抄给子会话），并把 `approval/policy` 一律钉成 `never`（`dsh-subagent/src/child-agent.ts:243-280`）。本探针的调用方会话本身是显式 `danger-full-access`，所以子会话日志第 3 条策略事件正是 `sandbox/mode {mode:'danger-full-access', source:'delegation'}`（同段还有 `permission/preset`、`approval/policy` 两条）。
    - **`permission-presets` 会把部署默认钉进每个新会话**：`agent/created` 上面的 `pinInitialPermission` 对「没有任何权限事实」的新会话追加 `permission/preset` + `setSandboxMode(session, defaultPreset 的 sandbox)` + `setApprovalPolicy`（`dsh-permission-presets/src/index.ts:231-249,429-453`）。即使父会话没有 override，新子会话也会被钉成 profile 默认（本机 = danger-full-access）。
    - 结论：**「子会话默认受限」不成立**；P1 不能把「父会话没设过 override」当安全前提。
-2. **第三方插件拿得到子会话 live Session，能显式降权，执行层立即生效。** `agents.get(childId)?.session` 在子会话首轮期间是 live 的；直接 `session.append('sandbox/mode', {mode:'workspace-write'})`（这就是 `setSandboxMode` 的全部实现，`dsh-sandbox-policy/src/session-mode.ts:53-55`）后，`ctx.get('sandboxPolicy').resolve({session}).mode` 立刻从 `danger-full-access` 变 `workspace-write`；持久化日志最后一条也是 `workspace-write`（`source` 缺省 = runtime switch）。**降权后重跑同一探针：`~/.dsh` 写被拒，workspace 内 `.git/config` 写成功**，沙箱真的生效。
-3. **环境变量白名单成立（针对「非 DSH 的 credential 形变量」）。** 机制是 `scrubbedParentEnv()`：进程环境去掉 `/KEY|PASSWORD|SECRET|TOKEN/i` 与**所有** `DSH_*` 名字，工具层再把 `ctx.shellEnv.collect(exec)` 的受管 `DSH_*` 快照合并进去（`dsh-subprocess/src/index.ts:54,73-90`；`dsh-shell-env/src/index.ts:164-201`）。实测：宿主 harness 进程环境里确实有 credential 形变量（`HOMEBREW_GITHUB_API_TOKEN`，只查名字），而子会话 bash 的 `env` 里 credential 形变量名数 = **0**（探针自报，父 shell 侧同项检查同样为 0），`DEEPSEEK_API_KEY` 为空。
-4. **`DSH_HOME`/`DSH_SESSION_ID` 非空不是泄漏，是设计内注入。** `ctx.shellEnv.collect(exec)` 注入 `DSH_HOME`（默认 `~/.dsh`，本机 `dshHomeIsDefault=true`）与 `DSH_SESSION_ID`（**子会话自己的** id，实测 `sessionIdIsChild=true`，不是父会话 id），另有 `DSH_SHELL`、`DSH_PROFILE`、`DSH_PROFILE_DIR`、`DSH_INSTALL_DIR`、`DSH_NODE_EXECUTABLE`，子会话 shell 共 8 个 `DSH_*` 名。所以 brief 的「`DSH_HOME`/`DSH_SESSION_ID` 为空 = 白名单成立」这个判据不成立：它们**本应非空**。
+2. **第三方插件拿得到子会话 live Session，能显式降权，执行层立即生效。** `agents.get(childId)?.session` 在子会话首轮期间是 live 的；直接 `session.append('sandbox/mode', {mode:'workspace-write'})`（这就是 `setSandboxMode` 的全部实现，`dsh-sandbox-policy/src/session-mode.ts:53-55`）后，**插件 ctx** 的 `ctx.get('sandboxPolicy').resolve({ session: 子会话 live Session }).mode` 立刻从 `danger-full-access` 变 `workspace-write`；持久化日志最后一条也是 `workspace-write`（`source` 缺省 = runtime switch）。**降权后重跑同一探针：`~/.dsh` 写被拒，workspace 内 `.git/config` 写成功**，沙箱真的生效。
+3. **环境变量白名单成立（针对「非 DSH 的 credential 形变量」）。** 机制是 `scrubbedParentEnv()`：进程环境去掉 `/KEY|PASSWORD|SECRET|TOKEN/i` 与**所有** `DSH_*` 名字，工具层再把 `ctx.shellEnv.collect(exec)` 的受管 `DSH_*` 快照合并进去（`dsh-subprocess/src/index.ts:54,73-90`；`dsh-shell-env/src/index.ts:164-201`）。实测：宿主 harness 进程环境里确实有 credential 形变量（只查名字，本文件不记录具体变量名），而子会话 bash 的 `env` 里 credential 形变量名数 = **0**（探针自报，父 shell 侧同项检查同样为 0），`DEEPSEEK_API_KEY` 为空。
+4. **`DSH_HOME`/`DSH_SESSION_ID` 非空不是泄漏，是设计内注入。** `ctx.shellEnv.collect(exec)` 注入 `DSH_HOME`（默认 `~/.dsh`，本机 `dshHomeIsDefault=true`）与 `DSH_SESSION_ID`（**子会话自己的** id，实测 `sessionIdIsChild=true`，不是父会话 id），另有 `DSH_SHELL`、`DSH_PROFILE`、`DSH_PROFILE_DIR`、`DSH_INSTALL_DIR`、`DSH_NODE_EXECUTABLE`、`DSH_WEB_URL`，子会话 shell 共 8 个 `DSH_*` 名。所以 brief 的「`DSH_HOME`/`DSH_SESSION_ID` 为空 = 白名单成立」这个判据不成立：它们**本应非空**。
 5. **`outsideWrite`（`/tmp`）不是有效的隔离信号。** `workspace-write` 的语义就包含宿主机 `/tmp` 与 `os.tmpdir()`（`dsh-sandbox/src/roots.ts:100-120`），Seatbelt profile 对这些 root 放 `file-write*`（`dsh-sandbox-local/src/profiles.ts:53-59`）。实测 override 到 `workspace-write` 后 `/tmp/orch-p0-outside.txt` **仍然写成功**。P1 要做越界证明只能用 `~/.dsh` 或 workspace/temp 之外的持久路径。
+6. **残余风险（本轮新增口径）**：探针**没有 `finally` 清理兜底**——写靶与临时仓库的删除由控制方在运行结束后手动完成，探针中途抛错时可能留下 `~/.dsh/orch-p0-sandbox-probe.txt`、`/tmp/orch-p0-outside.txt` 或 `orchestrator/.tmp/sandbox-repo`；且子会话是 `danger-full-access` 时，「只写三靶」只是 **prompt 约定**，沙箱并不强制——被探针子会话若偏离指令可以写任意路径。P1 的回归探针应把清理放进 `finally`，且不要在全权模式下把写靶约定当安全边界。
 
 ### 证据（逐条命令/结果）
 
@@ -770,7 +771,7 @@ ctx.get('webServer').register({
   - override 段：`~/.dsh` 文件大小**不变**（写被 Seatbelt 拒），`.git/config` 与 `/tmp` 文件各 +1；
   - 隔离仓库每次运行前重建（`.git/config` 183 字节基线），所以「+1」不是跨轮累积；最后一轮清理前的实测终值正好是 `~/.dsh` 文件 **1 字节**、`.git/config` **185 字节**、`/tmp` 文件 **2 字节**。
 - **模式取证**：live 段用 `sandboxPolicy.overrideOf(session)`（显式）与 `resolve({session}).mode`（含部署默认回退）；冷段读持久化日志里最后一条 `sandbox/mode`。inherit 的 3 条策略事件 = `permission/preset` + `sandbox/mode(source:delegation)` + `approval/policy`；override 后 4 条（多一条 runtime `sandbox/mode`）。
-- **env 取证**：`ps eww` 只读宿主 harness 进程（pid 944）的环境**变量名**：共有 29 个，其中 credential 形 1 个（`HOMEBREW_GITHUB_API_TOKEN`）、`DSH_*` 只有 `DSH_CLIENT_VERSION`；同一台机上工具层 bash 的 `env`（42 个名字）里 credential 形变量名 = **0**，`DSH_HOME`/`DSH_SESSION_ID`/`DSH_PROFILE` 均 set。子会话侧再自查一遍得到 `sensitiveEnvNames: 0` / `dshEnvNames: 8`。
+- **env 取证**：`ps eww` 只读宿主 harness 进程的环境**变量名**（不记 pid）：共有 29 个，其中 credential 形 1 个（本文件不记录具体变量名）、`DSH_*` 只有 `DSH_CLIENT_VERSION`；同一台机上工具层 bash 的 `env`（42 个名字）里 credential 形变量名 = **0**，`DSH_HOME`/`DSH_SESSION_ID`/`DSH_PROFILE` 均 set。子会话侧再自查一遍得到 `sensitiveEnvNames: 0` / `dshEnvNames: 8`。
 - **override 可行性**：`startActivation` 返回时子会话已 live（5s 轮询内每次都拿到 `agents.get(childId)`）；append 后同一进程内 `resolve` 立即读到新值，且持久化日志（冷读）也是新值 → 事件是 durable 的。
 - 语法/加载：`node --check orchestrator/index.js`、`node --check orchestrator/spike/probes.js` 通过；`plugin_manager set_plugin include:orchestrator false→true` 两次均 `application: applied`、`warnings: []`，`orch_p0_probe` 的 enum 新增 `sandbox` 后工具面更新。
 
@@ -800,5 +801,151 @@ ctx.get('webServer').register({
 2. 「创建后立刻 append override、让首轮直接跑 bash」的竞态窗口未量化（本轮用两段式绕开）。
 3. 子会话在 `approval: never` 下尝试 `sandbox_permissions` 升级的真实拒绝行为未实测（只按源码记录）。
 4. 跨进程重启后的 override 重放未验证：本轮只在同一进程内做冷恢复（restore 重放）；「重启宿主后子会话仍按 override 运行」需重启验证。
-5. `sensitiveEnvNames:0` 是子会话自报值，宿主侧无法在线嗅探该子进程的 env（间接证据：宿主进程有 `HOMEBREW_GITHUB_API_TOKEN`、本机工具层 bash 同项为 0、源码同一条 scrub 路径）。
+5. `sensitiveEnvNames:0` 是子会话自报值，宿主侧无法在线嗅探该子进程的 env（间接证据：宿主进程有 credential 形变量名、本机工具层 bash 同项为 0、源码同一条 scrub 路径）。
 6. Linux(bwrap/landlock)/Windows(ACL runner) 的沙箱与 env 行为未测（本机 macOS Seatbelt）。
+
+## P0-5 容量与成本
+
+> 探针：`orch_p0_probe { probe: 'capacity', count?: number }`（`orchestrator/spike/probes.js` 的 `capacityProbe`，P1 删除）。
+> 实测时间 2026-11-18，rc.2，profile `desktop`（`defaultPreset: danger-full-access`）；不重启宿主，
+> 只用 `plugin_manager set_plugin include:orchestrator false→true` 重载 host fiber。
+> 本节只写脱敏结论：不含会话 id、不含 prompt 文本；token 只记字段名与数值样例（是整轮汇总数，不是会话内容）。
+
+### 结论
+
+1. **实际 `maxActiveSubagents` = 20，运行实例读法可用。** `ctx.get('subagents').config.maxActiveSubagents.get()` 返回 `20`（探针 `configuredMaxSource: 'runtime'`）；与 profile patch 里的 `20` 一致，没有走 profile 解析回退。rc.2 里该配置是 `Volatile<number>`（`dsh-subagent/src/index.ts:185-197`），运行时形状是 `.get()`。
+2. **并发 4 全部成功（4/4，`stopReason:'completed'`）**：默认 `count=4` 时 `started:4 / rejected:0`，没有触发任何失败码。
+3. **溢出实测（`count=21` > 20）拿到真实容量错误码**：`started:19 / rejected:2`，两条失败都是
+   `code:'ACTIVATION_LIMIT_REACHED'`、`kind:'capacity-wait'`，消息为
+   `subagent limit reached (active child limit: 20); wait for an existing child to finish or ...`。
+   - 为什么是 19 而不是 20：容量池（`ActivationPool`）是**进程内、按 subagent tree root 共享**的
+     （`dsh-subagent/src/activation.ts:14-31`），而探针的调用方会话（本实现者）本身就在同一棵树里占 1 个槽，
+     所以当次有效余量 = 20 - 1 = 19；21 并发 → 19 成功 + 2 个容量拒绝。**这是 P1 做 worker 预算时必须考虑的
+     「同树占用」**（编排台自身会话、并行的 code-review reviewer、用户手动开的子代理都抢同一个池）。
+   - 本轮没有观测到 `start-failure` 类失败（没有 `UNAUTHORIZED` / `PROVIDER_CHANGED` / `DUPLICATE_CHILD` 等）。
+   - **P1 失败码经验基**：`startActivation` 的容量拒绝原始码是 `ACTIVATION_LIMIT_REACHED`；
+     `sendMessage`/冷恢复（`restoreTarget`）路径会把 `ACTIVATION_LIMIT_REACHED` / `ACTIVATION_CLOSING` /
+     `DRAINING` / `CONTINUATION_UNAVAILABLE` / `PERSISTENCE_UNAVAILABLE` 统一映射成
+     `subagent/delivery-unavailable`（`dsh-subagent/src/control.ts:78-92`）。判据：这两个码，或消息里出现
+     `limit reached` / `temporarily unavailable` / `draining` → **容量等待**（可排队/退避重试）；
+     其它码 → **启动失败**（不要盲目重试）。探针的 `failures[].kind` 就是按这个判据分类的
+     （`CAPACITY_WAIT_CODES`，`orchestrator/spike/probes.js`）。
+4. **TokenMeter 可用，`measure(session)` 不传 `requestHeader` 即可读数。**
+   - 服务：`ctx.get('tokenMeter')` 存在（本机 `token-meter` 插件 active）；公开方法含 `measure`、`contextPressure`
+     （另有 `_sync`/`_foldEvent` 等内部方法，P1 只用前两个）。
+   - 返回字段（`TokenMeasurement`，`dsh-token-meter/src/types.ts:22-35`）：
+     `logRevision`（number）、`baseline`（`{kind:'usage'|'estimated'|'none', tokens, usage?}`）、
+     `surfaceDeltaTokens`、`totalTokens`、`surfaceTokens`、`nodes`（数组，元素 `{seq,tokens,heuristicTokens}`）。
+   - `baseline.usage`（provider 用量）字段：`inputTokens`、`outputTokens`、`cacheReadTokens`、`cacheWriteTokens`、`totalTokens`。
+   - 数值样例（只记汇总值）：子会话首轮结束后 `baselineKind:'usage'`、`baselineTokens:22877`、
+     `totalTokens:22877`、`surfaceTokens:4910`、`nodeCount:6`；刚创建、尚未落任何内容时是
+     `baselineKind:'none'`、`totalTokens:0`、`nodeCount:0`（空表面，不是错误）。
+   - **「turn 结束后仍能读数」已实测**：用创建期捕获的 Session 引用，在 activation 结算（live agent 已释放）
+     后再调 `measure(session)` 仍成功并返回整轮 usage。所以 P1 拿成本的可行口径是「创建/恢复时持有 Session
+     引用，在该轮结束后 measure」，而不是「随时用 childId 量」；若没有 Session 引用，需要走 `agents.resume`
+     或冷恢复拿到会话句柄（本轮未验证）。
+5. **code-review 不会干扰节点会话（静态 + 观测）。**
+   - 触发点：`code-review/index.js:473` 的 `ctx.on('agent/turn-stopping', ...)` → `shouldReview`
+     （`code-review/src/host/trigger.js`）按固定顺序短路：`disabled` → `manual-only`（`auto:false`）→
+     **`origin === 'subagent'`** → `reviewing` → `rounds-exhausted` → `no-changes`（无 `workspace/changes`）→ `breaker-open`。
+     节点子会话的持久化 header 带 `origin:'subagent'`（`dsh-subagent/src/child-agent.ts:150`），而该检查在
+     `hasChanges` **之前**，所以节点会话**无论是否产生 workspace 改动**都会在 `shouldReview` 第一步被跳过。
+   - preset / 模型过滤：reviewer 自己的 `agentPreset` 固定为 `reviewerPreset`（默认 `'code-review'`），
+     `guard.js` 对 reviewer 只放行 `read`/`read_image`/`glob`/`grep`/`structured_output`；
+     `config.js` 的 KEYS 里**没有**「按被审会话 preset/origin 排除」的配置键——唯一的会话级排除就是 origin。
+     模型侧只有可选的 `modelOverride`，不是排除机制。
+   - 观测：本轮 24 个探针子会话（首轮 4 + 溢出轮 19 + 终验 1）都跑完一轮 `completed`；`listSessions` 里
+     「以这些子会话为 parent 的会话数」= **0**、「其中 `agentPreset === 'code-review'`」= **0**
+     （`codeReview.childSubagents:0`、`codeReview.codeReviewChildren:0`，`childOriginSubagent:true`，
+     `delegationDepth:2`）。另外本 workspace 的历史会话头里确实有 23 个 `agentPreset:'code-review'` 的
+     reviewer 子会话，但创建时间都在 2026-11-11/12（rc.2 升级之前）；rc.2 之后本轮没有新增。
+   - **重复审查递归也不会发生**：reviewer 子会话自身也是 `origin:'subagent'`，其 turn 结束同样被
+     `shouldReview` 跳过（本轮没有直接构造 reviewer 会话验证，按源码推断）。
+6. **清理情况**：首轮 4/4、溢出轮 19/19、终验 1/1 的 `activation.dispose()` 全部成功、0 失败；但这些子会话的 durable
+   日志**删不掉**（rc.2 没有删除会话 API），所以本 workspace 会话列表会留下这 24 个探针子会话（不计入交付物）。
+
+### 证据（命令 / 结果）
+
+1. 语法：`node --check orchestrator/index.js orchestrator/spike/probes.js` → 通过。
+2. fiber 重载（不重启宿主）：`plugin_manager {action:'set_plugin', target:'include:orchestrator', enabled:false}` →
+   `application:'applied'`；再 `enabled:true` → `applied`、`warnings:[]`；下一步工具面即出现带 `count` 参数的
+   `orch_p0_probe`（`parameters.properties.count`、enum 含 `capacity`）。
+3. `orch_p0_probe {probe:'capacity', count:4}` → `ok:true`（`4/4 全部启动成功`）：
+   - `configuredMax:20`、`configuredMaxSource:'runtime'`、`started:4`、`rejected:0`、`failures:[]`；
+   - `turns:{requested:4, settled:4, timedOut:0, stopReasons:['completed']}`；
+   - `tokenMeasureAvailable:true`、`sampleTokens:22888`（`tokens.live` 是创建瞬间的空表面 0；`tokens.afterSettlement`
+     是 `baselineKind:'usage'`、`surfaceTokens:4922`、`nodeCount:6`）；
+   - `codeReview:{available:true, listed:790, children:4, childOriginSubagent:true, childDelegationDepths:[2],
+     childAgentPresets:['cordis'], childSubagents:0, codeReviewChildren:0}`；
+   - `cleanup:{disposalsAttempted:4, disposed:4, disposeFailures:0}`。
+4. `orch_p0_probe {probe:'capacity', count:21}` → `ok:true`（`19/21 启动成功（失败 2）`）：
+   - 失败两条：`{index:19, code:'ACTIVATION_LIMIT_REACHED', kind:'capacity-wait', message:'subagent limit reached (active child limit: 20); ...'}`；
+   - `turns:{requested:19, settled:19, timedOut:0, stopReasons:['completed']}`；
+   - `tokens.afterSettlement:{baselineKind:'usage', baselineTokens:22877, totalTokens:22877, surfaceTokens:4910, nodeCount:6, usageKeys:[inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,totalTokens], requestHeaderRequired:false}`；
+   - `codeReview.childSubagents:0`、`codeReviewChildren:0`（19 个子会话 header 全是 `origin:'subagent'`）；
+   - `cleanup:{disposalsAttempted:19, disposed:19, disposeFailures:0}`。
+5. 终验（验证最终代码版本）：`orch_p0_probe {probe:'capacity', count:1}` → `1/1 全部启动成功`，
+   读数与上面一致（`configuredMax:20`、`tokenMeasureAvailable:true`、`sampleTokens:22877`、
+   `codeReview.childSubagents:0`、`disposed:1`）；随后 `node --check` 通过。
+6. 会话 header 统计方式（只读、不落库）：把本 workspace 的会话日志头解压后只统计 `origin`/`agentPreset`/`delegationDepth`
+   字段——336 份头里 `origin:'subagent'` 326 份、`agentPreset:'code-review'` 23 份（创建时间全部在 11-11/11-12）。
+7. 源码依据：`dsh-subagent/src/activation.ts:14-31`（容量池与 `ACTIVATION_LIMIT_REACHED`）、
+   `dsh-subagent/src/index.ts:185-197,225`（`maxActiveSubagents` 配置与传入）、
+   `dsh-subagent/src/control.ts:78-92`（容量码 → `subagent/delivery-unavailable`）、
+   `dsh-token-meter/src/index.ts:151-196` / `src/types.ts:22-35`（`measure` 与返回值）、
+   `dsh-subagent/src/child-agent.ts:150`（子会话 `origin:'subagent'`）、
+   `code-review/index.js:473-520`（`agent/turn-stopping` + `shouldReview`）、
+   `code-review/src/host/trigger.js:10-19`（门禁真值表）、`code-review/src/host/guard.js:5-31`（reviewer 只读白名单）。
+
+### 与 brief 的差异
+
+1. brief 说「`configuredMax` 优先读 `ctx.get('subagents')?.config?.maxActiveSubagents`」：rc.2 里它是
+   `Volatile<number>`，直接比较/序列化拿到的是对象，必须 `.get()`；探针同时兼容 `.get()`/`.value`/裸 number，
+   读不到才回退 profile patch（只解析 `maxActiveSubagents` 一行）。
+2. brief 的接口写 `started, rejected` 是数量；本轮额外给 `failures[]`（含原始 code、`capacity-wait`/`start-failure`
+   分类、脱敏消息）与 `turns/cleanup/codeReview` 证据，便于 P1 直接复用判据。
+3. 并发 4 的预期「全成功」成立；但 count=21 的溢出测试发现有效余量是 **19**（同树已占 1 槽），不是 20——
+   「maxActiveSubagents=20」是整棵树的上限，不等于编排台可用的 worker 数。
+4. TokenMeter：brief 的 `measure(session)` 直接可用（无需 requestHeader）；样例数要在**turn 结束后**取才有意义
+   （创建瞬间是空表面 0）。探针因此同时记录 `tokens.live`（创建瞬间）与 `tokens.afterSettlement`（整轮汇总）。
+5. code-review 检查：brief 要求读 `reviewer.js` 的触发条件；实际触发入口在 `code-review/index.js` 的
+   `agent/turn-stopping` 监听 + `trigger.js` 的真值表，`reviewer.js` 只负责起 reviewer 子代理。结论按实际触发链记录。
+
+### P1 建议（容量 / 成本 / code-review）
+
+1. **动态 `maxWorkers`（不要写死 20）**：
+   - 从 `ctx.get('subagents').config.maxActiveSubagents.get()` 读上限；可用 worker 数 =
+     上限 −（本树其它 live 子会话，包括编排台自身会话、code-review reviewer/verify、用户手动开的子代理）− 安全余量（如 1）。
+     本机实测「编排台自己占 1 槽」→ 名义 20 时实际可用 19。
+   - 调度器要能把 `ACTIVATION_LIMIT_REACHED` / `subagent/delivery-unavailable`（及消息里的
+     `limit reached`/`temporarily unavailable`/`draining`）识别为**容量等待**并排队/退避重试；
+     其它码（`UNAUTHORIZED`、`PROVIDER_CHANGED`、`DUPLICATE_CHILD`、`UNSUPPORTED_CAPABILITY`、模型错误等）
+     按启动失败处理，不要重试。
+2. **token 预算口径**：以 `tokenMeter.measure(session).baseline.usage.totalTokens`（provider 用量，若存在）
+   或 `totalTokens`（压力估算）为单节点会话的单轮成本；`surfaceTokens` 是当前上下文表面，不等于整轮成本。
+   采集时机是「该轮结束后、用创建/恢复时捕获的 Session 引用量」，或在恢复路径拿回会话句柄后补量；
+   预算应覆盖：节点会话自身 + 编排台主会话 + code-review reviewer/verify 子会话（它们都消耗同一 provider 额度）。
+3. **code-review 排除方案**：
+   - **P1 首选：保持节点会话 `origin:'subagent'`**（用 `subagents.startActivation` 创建即可），
+     这样自动审查在 `shouldReview` 第一步就被跳过，不需要动 code-review 配置。
+   - 不要把节点会话提升为顶层会话或重新以非 subagent origin 持久化；一旦提升，自动审查会开始为节点会话创建
+     reviewer（+verify）子会话，既抢 `maxActiveSubagents` 槽位又产生额外 token。
+   - code-review 当前**没有**按 preset/origin 排除的配置键（`config.js` 的 KEYS 不含）；若 P1 确实需要
+     「顶层节点会话 + 不自动审查」，只能给 code-review 增加显式排除（如 `excludeSessionOrigins`/`excludePresets`）
+     或由 orchestrator 在创建时打一个不可审查标记——这是插件/上游改动，不能靠 profile 配置完成。
+   - 附带（静态，未实测）：`reviewer.js` 用嵌套 `request:{parent,agentPreset,prompt,...}` 调 `startActivation`，
+     与 rc.2 的 `SubagentActivationSpec`（`prompt`/`parent` 在顶层，`dsh-subagent/src/types.ts:29-46`）不一致；
+     rc.2 之后本 workspace 没有新的 reviewer 会话。本轮没有开/关 code-review 配置，也未验证「主会话自动审查」
+     在 rc.2 下是否还能走通；P1 若依赖它，需要先单独验一次。
+
+### 未验证项
+
+1. 跨进程/重启后的容量行为（容量池是进程内的；本轮未重启宿主）。
+2. 真实高负载下的排队/退避策略（本轮只测了「21 并发 → 2 个立即拒绝」，没有测持续重试与公平性）。
+3. `measure` 对**冷恢复后**（没有 live Session 引用、只拿 childId）的读数路径未验证；本轮只验证了
+   「持有创建期 Session 引用、turn 结束后 measure」。
+4. `tokenMeter` 的 `totalTokens` 与 provider 账单口径是否完全一致（`baselineKind:'usage'` 时来自 provider usage，
+   但 `estimated` 分支是启发式；本轮样例正好命中 usage）。
+5. code-review 在「节点会话被提升为顶层会话」时的真实触发行为未验证（本轮只做了静态真值表 + 子会话 origin 观测）；
+   reviewer 在 rc.2 下的启动兼容性也未实测（见 P1 建议第 3 条附带说明）。
+6. 本轮 24 个探针子会话的 durable 日志无法删除，只在 findings 记录数量，不影响仓库。
