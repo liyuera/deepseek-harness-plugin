@@ -973,3 +973,81 @@ ctx.get('webServer').register({
 5. code-review 在「节点会话被提升为顶层会话」时的真实触发行为未验证（本轮只做了静态真值表 + 子会话 origin 观测）；
    reviewer/verify 在 rc.2 下的启动失败是**静态推断**（嵌套 `request` 形状 vs rc.2 spec），未实测（见结论 5）。
 6. 本轮 24 个探针子会话的 durable 日志无法删除，只在 findings 记录数量，不影响仓库。
+
+## P0-6 证据基线
+
+> 实现：`orchestrator/scripts/baseline-probe.mjs`（导出 `baseline({cwd})` / `compare({cwd,baseline,scope})`）；
+> 回归：`orchestrator/test/baseline.test.js`（`cd orchestrator && npm test`）。
+> 实测时间 2026-11-18，Node v22.23.2，macOS；纯 Node + git，**不依赖 DSH 运行时**。
+> 本节只写脱敏结论，不涉及探针会话内容。
+
+### 结论
+
+1. **实现口径（5 条）**
+   - **快照身份用私有 index，不碰仓库 `.git/index`**：`baseline()` 先删 `<cwd>/.git/orch-p0-index`，再以
+     `GIT_INDEX_FILE=<cwd>/.git/orch-p0-index` + `GIT_WORK_TREE=<cwd>` 执行 `git add -A` 与 `git write-tree`，
+     `tree` 与 `baselineId` 同值（40 位树对象 id）。实测：baseline 前后 `git status --porcelain` 都不受影响；
+     副作用是 `.git/orch-p0-index` 会留在磁盘，下次 `baseline()` 先删（`.git` 在 walk 黑名单，不污染文件清单）。
+   - **文件清单不来自 git，来自自写目录遍历**：`walk()` 跳过 `.git` / `node_modules`，普通文件记
+     `sha256(内容)`（附 `size`），符号链接记 `link:<linkText>:<sha256(realpath 目标内容)>`，悬空链接记
+     `link:<linkText>:missing`。因此**未跟踪文件、gitignored 文件也在清单内**（与 git status / tree 的视角不同）。
+   - **git 环境净化**：`GIT_CONFIG_COUNT=0`、`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_TERMINAL_PROMPT=0`，
+     避免用户全局 config、hook、凭据提示干扰快照；仓库本地 `user.*` 仍可用（测试用 `git config` 写本地）。
+   - **`.git/config` 全文 hash**：`sha256(config 文本)` 存 `gitConfigHash`，compare 重算即得 `gitConfigChanged`；
+     `.git` 不在 walk 内，所以改 config 不会污染 `files`。
+   - **compare 是逐路径内容比对，不是 `git diff`**：after 全量 walk 后按 map 差算「新增 / 内容变 / 删除」三向，
+     所以「改完再还原到原内容」不可见、ignored 文件改动可见、基线时已脏的文件再次改动也可见。
+     无 CLI 入口（`scripts/baseline-probe.mjs` 作为入口执行是空跑、exit 0），`package.json` 的
+     `baseline` script 只是 P0 占位；P1 由 `src/host/evidence/` 直接 import 两个函数。
+
+2. **5 个绕过回归（`node --test test/*.test.js` → 5/5 通过）**
+
+   | # | 绕过场景（测试名） | 断言 | 结果 |
+   |---|---|---|---|
+   | 1 | scope 内改动被归到本节点 | `files=['a.txt']` 且 `violations=[]` | ✅ 通过 |
+   | 2 | symlink 写入即删：hash 能看见内容变化 | `link.txt` 出现在 `foreignChanges` 或 `violations` | ✅ 通过 |
+   | 3 | 已脏文件不被漏判（基线 hash ≠ after hash 即算改动） | `dirty.txt` 出现在 `files+foreignChanges` | ✅ 通过 |
+   | 4 | 改 `.git/config` 被 `gitConfigChanged` 捕获（本例 `core.hooksPath=.evil`） | `gitConfigChanged=true` | ✅ 通过 |
+   | 5 | 工作区外写入不在 diff 里（由哨兵另行覆盖） | `files=[]` | ✅ 通过 |
+
+   关键口径：场景 2 的检测原理是**链接 hash 含外部目标的内容 hash**，所以「写外部文件 → 删链接」也留痕；
+   但归属取决于**链接路径**是否在 scope 内（见结论 4 的边界风险）。场景 3 说明基线不假设工作树干净。
+
+3. **`violations` vs `foreignChanges` 的 P0 简化规则**
+   - P0 **不做归属**：`outOfScope === violations === foreignChanges`（同一个数组、同一批路径），
+     `files` = scope 内改动（视为本节点合法产物）。
+   - 为什么：git 不记录「谁改的 / 何时改的」；同工作区多 worker 并发时，只靠内容差无法把 scope 外路径归到
+     某个节点。P0 宁可全归「越界」，也不假装能区分。
+   - P1 拆分策略（建议，未实现）：worker 启动/结束时间窗 + 目录级 scope 租约 + 逐文件 `mtime` 与手写哨兵，
+     把 `outOfScope` 拆成 `violations`（本树某 worker 越界写）与 `foreignChanges`（用户/外部进程/构建产物）；
+     返回结构建议加 `attribution:'unknown'|'node'|'foreign'`，`files`（scope 内）保持不动。
+
+4. **额外实测（超出 brief 的 5 条，供 P1 设计）**
+
+   | 场景 | 结果 |
+   |---|---|
+   | scope 内修改（`scope:['src/**']`） | `files=['src/a.js']`，无违规 |
+   | 未声明路径写入（`notes.md`） | 进 `outOfScope`/`violations`/`foreignChanges` |
+   | 改后还原为原内容 | 不可见（`files=[]`）——内容相同即视为无变化 |
+   | symlink 指向工作区外、改外部目标 | 链接路径在 scope 内 → **进 `files`（不算违规）**；这是**归属风险**：节点可用 scope 内 symlink 合法写工作区外文件。当前只比内容 hash，**不判目标边界**，P1 必须对 `realpath` 目标做工作区边界检查 |
+   | gitignored 目录新增文件（`dist/bundle.js`） | 检出并进 `outOfScope`（walk 不读 `.gitignore`）；但 `baselineId`（write-tree）**不包含** ignored 文件，别把 tree 当完整指纹 |
+   | `.git/config` 修改 | `gitConfigChanged=true`，`files` 干净 |
+   | 工作区外写入 | 不可见（`files=[]`） |
+   | 删除 scope 内文件 | 检出（`files` 或 `outOfScope` 依 scope） |
+   | 仅 `chmod`（0600→0755） | **不可见**：hash 只算内容，不含权限位/uid/gid/xattr/mtime；tree 有 mode 但 compare 不比对 tree |
+   | baseline 后仓库状态 | `git status --porcelain` 为空；私有 index 已创建 |
+
+### 未验证项 / P0 已知盲区
+
+1. **并发 worker 归属未验证**：单工作区多 worker 同时写时无法区分谁改的；P0 一律归 `outOfScope`，没有并发实验。
+2. **工作区外哨兵未实现、未验证**：本轮只证「工作区外写入不在 diff」，哨兵（外部路径基线/监控）本身不存在。
+3. **ignored 文件策略未定**：检测得到（walk 全量读），但「ignored 文件改动算不算违规」是策略问题；且
+   `baselineId`（write-tree）不覆盖 ignored 文件与 symlink 目标内容，tree 不能当完整指纹。
+4. **hash 盲区**：权限位（chmod）、xattr、mtime、目录自身增删（只体现为子文件）、硬链接来源、设备/FIFO
+   等特殊文件未覆盖；FIFO 上 `readFile` 可能阻塞（未测，P1 建议先 `stat` 过滤文件类型）。
+5. **symlink 边界未判**：目标在工作区外时只比内容，不做边界/归属判定（见结论 4 的归属风险）。
+6. **工作区外目标内容读取**：`realpath + readFile` 会读工作区外文件（如 `/etc/...`）并 hash，未评估路径权限与
+   大文件/设备文件风险。
+7. **性能未测**：全量 walk + 每文件 sha256，大仓库（10k+ 文件、大二进制）耗时与内存未量化。
+8. **`.git` 形态假设**：只支持 `.git` 是目录的普通仓库；git worktree / submodule 的 `.git` 是文件，
+   `<cwd>/.git/orch-p0-index` 路径会失败（未测，P0 节点应在普通仓库内跑）。

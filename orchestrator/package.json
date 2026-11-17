@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "main": "index.js",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "baseline": "node scripts/baseline-probe.mjs"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
