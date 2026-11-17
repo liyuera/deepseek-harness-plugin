@@ -1,11 +1,14 @@
 /**
  * 编排台 host 半边。
  *
- * P0 Task 1 只做 bundle 装配；Task 2 加一个**临时**探针工具 `orch_p0_probe`，
- * 用来验证 D1 的关键证据：节点会话能建、能二次 followup、能冷恢复，以及会话列表可见性。
- * 探针不做任何调度/存储，正式画布与路由按计划在后续 task 实现。
+ * P0 Task 1 做 bundle 装配；Task 2 加**临时**探针工具 `orch_p0_probe`（D1：建会话 /
+ * 二次 followup / 冷恢复）；Task 3 加**临时** dev 路由（D2：编排台面板内嵌子会话，
+ * 浏览器经本机 HTTP 把「发消息 / 中止」交给 Task 2 探针执行——client 半边不能直接
+ * 调 agent.followup，理由见 `spike/routes.js` 头注释与 findings）。
+ * 探针与路由都不做调度/存储，P1 换正式画布 + `connection.fetch` 时整体删除。
  */
 import { createProbes } from './spike/probes.js'
+import { registerDevRoutes } from './spike/routes.js'
 
 export const name = 'orchestrator'
 export const inject = ['tools', 'connection', 'agents', 'subagents']
@@ -65,4 +68,9 @@ export function apply(ctx) {
   }
 
   ctx.tools.register(probe)
+
+  // P0 临时 dev 路由（D2）：只在本机 spike 用；P1 换成 connection.fetch + 鉴权。
+  // registerDevRoutes 自己处理「webServer 不可用」与「部分注册失败」，不会把 apply
+  // 拖挂；ctx.effect 负责在插件卸载时把路由摘掉（fiber 重载不残留）。
+  ctx.effect(() => registerDevRoutes(ctx, probes), 'orchestrator: p0 dev routes')
 }

@@ -180,6 +180,162 @@ Done in 286ms using pnpm v11.28.5
 3. 并发 followup / 轮次进行中 resume 的锁行为。
 4. 桌面 UI 侧栏/子会话面板里该节点会话的实际呈现（只取证了 durable 列表命中）。
 
+## P0-1 面板内嵌（D2）
+
+> 取证日期：2026-11-17/18。host 半边（dev 路由）**已实测**；client 半边（retain / SessionProvider / renderFactorySlot / 自绘 composer）
+> 用离线结构 harness 验证装配形状，**浏览器目视验收待宿主重载后由控制方/用户完成**（本 agent 不能操作 DSH GUI，不伪造目视结论）。
+> 子会话 id、messageId 不写入本节；只写脱敏结论。
+
+### 结论
+
+- **D2 主路线成立**：编排台面板可以内嵌「节点子会话的宿主聊天」（`conversation.content` embedded + `SessionProvider` + `retain`），
+  自绘 composer 可以经宿主 followup 发消息；**中止也可以做**（rc.2 用 `agent.cancel({kind:'user'})`，不是 brief 猜的 `interrupt/abort`）。
+- **client 不能直接 followup**（Task 2 已核实）：`agent.followup(UserMessage)` 需要 `@deepseek-ai/dsh-llm` 的 `createUserMessage`，
+  插件 client 模块表没有该包；因此「发消息 / 中止」都经本机 dev 路由交给 host 探针（P1 换成 `connection.fetch` + 鉴权）。
+- **三件套的真实写法**（按 rc.2 源码，见下「内嵌三件套」与「证据」）：
+  1. `sessions.retain(SubagentAddress, { source })` 拿 `SessionReference`（unmount 时 `release()`）；
+  2. 视图注册时 `children` 里必须有一个**非 root 作用域**的 child slot，渲染器才会注入 `SessionProvider`；
+  3. 从视图 props 拿 `renderFactorySlot`，用 `renderFactorySlot('conversation.content', {variant:'embedded',phase:'active',hero:false}, { slots: { views } })`，
+     `views` 里 `props.renderSlot('conversation.session', { view: 'chat' })`（官方侧栏子会话同款）。
+- **中止结果：可用**。实测「发一条长文本 → 1.2s 后 abort」→ `/abort` 200 `{ok:true}`；并发的 chat 探针看到 `turns 2→3`、
+  `endedTurnsAfter=3`、`lastAssistantText:''`，宿主 subagent 结算通知显示该子会话「was stopped before it finished」——turn 真的被中止。
+  限制：只有子会话 turn 正在跑（live agent 存在）时才能 abort；turn 正常结束后子会话被自然结算释放，`/abort` 返回
+  `409 agent-offline`（预期，不是缺陷）。
+- **未做（按约束）**：Task 4 的 `connection.fetch`/鉴权；P1 正式画布；浏览器目视验收。
+
+### 内嵌三件套（真实写法）
+
+1. **retain（拿到并持有子会话）**——`orchestrator/client.js:349-353`
+   ```js
+   const held = sessions.retain(
+     { parentSessionId: sessionId, childSessionId: nodeSessionId, mode: 'continuable' },
+     { source: 'orchestratorP0' },
+   )
+   // held 是 SessionReference { sessionId, binding, ready, release() }
+   ```
+   - **target 必须传 `SubagentAddress`，不能只传 `sessionId`**：`sessions.retain` 内部 `resolveTarget` 对裸 SessionId 会做
+     「known identity」检查（`dsh-api-session-controller/src/client/sessions/manager.ts:139-152`），host 刚建的子会话未必已进入
+     client 的会话列表/子代理目录，会被 `unknown session` 拒绝；传 address 时不需要 catalog 命中，且会走 addressed 会话的
+     subagent 历史/控制通道（`sessions/session.ts:282-310`、`:1029-1033`）。
+   - `source` 是运行时不校验的字符串标签（扩展点在 `dsh-api-session-controller/src/client/index.ts:79-88`）。
+   - unmount / 换 id 时 `held.release()`（`orchestrator/client.js:362-369`）；**切走 tab 再切回**靠模块级 `panelMemory`
+     （`client.js:71`）记住 id、重挂载重新 retain 并重读持久化历史（brief 的「面板与消息仍在」）。
+
+2. **SessionProvider（切作用域到子会话）**——`orchestrator/client.js:478`
+   ```js
+   h(SessionProvider, { session: reference }, h(Panel, { ... }))
+   ```
+   - `SessionProvider` 是 **slot 注入的 prop，不是服务**。渲染器只有在注册的 `children` 里存在非 root 作用域的 child slot 时才会注入它
+     （`dsh-client-ui-renderer/src/client/scoped-slots.tsx:633-641`：`Object.values(entry.children).some(spec => spec.scope !== 'root')`）；
+     本视图靠 Task 1 就声明的 `children: { 'orchestrator.panel': { kind: 'single', scope: 'session' } }`（`client.js:548`）拿到它。
+     **删掉这个 children，`props.SessionProvider` 会变成 undefined，内嵌直接不成立**。
+   - 它接收的 `session` 必须是 `SessionReference`（`dsh-client-ui-session/src/client/index.ts:353-361` 会校验该 reference 属于当前
+     Controller generation 且 binding 活着）；所以 retain 的 `SessionReference` 直接传入，不要自己拼对象。
+   - 子会话的真实渲染来源：`SessionProvider` 把 scope binding 换成子会话，`conversation.content` factory 的 `session-maybe`
+     scope 因此解析到子会话（`scoped-slots.tsx:1017-1080` 的 `FactoryOutlet` 用 `useScopeBinding()`）。
+
+3. **renderFactorySlot（复用宿主的完整对话内容）**——`orchestrator/client.js:149-153`、`142-146`
+   ```js
+   renderFactorySlot(
+     'conversation.content',
+     { variant: 'embedded', phase: 'active', hero: false },
+     { slots: { views: EmbeddedChatView } },   // 局部组件，固定 Chat
+   )
+   // EmbeddedChatView: (props) => props.renderSlot('conversation.session', { view: 'chat' })
+   ```
+   - `renderFactorySlot` 也是注入 prop（`entry.children !== undefined` 时 `kit` 里始终有，`scoped-slots.tsx:603`）；它渲染的是
+     **宿主注册的 factory**（`conversation.content` 的 `scope:'session-maybe'`），局部组件通过 `slots.views` 换掉「view 区」，
+     其余（scrollBody / composerSeat / 会话历史）都复用宿主实现。
+   - 官方同款：`dsh-client-ui-subagent/src/client/sidebar-chat/index.tsx:130-144`（`renderFactorySlot('conversation.content', …, { slots: { views: FixedChatConversationView } })`
+     + `props.renderSlot('conversation.session', { view: 'chat' })`）与 `:191-200`（`SessionProvider session={resource.value.reference}`）。
+   - 内嵌自带子会话 composer（`conversation.content` 无条件渲染 composer chain + fallback bar）：P0 用 scoped CSS
+     `[data-orch-p0="panel"] [data-composer-seat]{display:none !important}`（`client.js:157-160`）隐藏，输入只走自绘 composer；
+     P1 可改成注册子会话自己的 composer chain 接管。
+
+4. **面板位置/尺寸（P0 实测值）**：`position:absolute; right:16px; top:70px; bottom:16px; width:440px`，
+   纵向 flex：header（节点会话 id 前 8 位 + phase）/ 内嵌聊天（flex:1,minHeight:0）/ 错误条 / 自绘 composer（input + 发送 + 停止）。
+   颜色只用 `--dsw-alias-*` token（`bg-card`/`bg-base`/`border`/`label-secondary`/`label-danger`）。
+
+5. **缺一不可的前提**：
+   - `sessions` 服务注入视图（`client.js:505` `inject: ['slots','sessions']` + `apply` 里 `ctx.get('sessions')` 闭包传入视图）——
+     slot props 只给 `SessionProvider/renderFactorySlot`，**不给服务本身**；
+   - `retain` 成功（失败面板不出现、左下角显示静态错误）；
+   - 视图 `children` 有 session 作用域 child（否则无 `SessionProvider`）；
+   - `renderFactorySlot` 存在且 factory `conversation.content` 已注册（宿主 ui-conversation 在）；
+   - dev 路由可用（否则自绘 composer 的发送/中止全部 `network` 失败）。
+
+### 证据（命令 / 结果）
+
+1. 静态：`node --check orchestrator/index.js orchestrator/client.js orchestrator/spike/routes.js` → 全通过。
+2. fiber 重载（不重启宿主）：`plugin_manager set_plugin include:orchestrator false→true`。
+   - 第一次 enable **失败**：`orchestrator: Error: cannot get property "webServer" without inject`——cordis Context 的属性代理对未在
+     `inject` 声明的服务会抛错；改为只走 `ctx.get('webServer')`（可选读、不需要 inject）后 `applied`，`orch_p0_probe` 重新出现在工具面。
+   - 说明：**没有把 `webServer` 写进插件 `inject`**，否则非 web 组合（没有 webServer 的宿主）下整个插件不会加载。
+3. 路由守卫实测（curl 127.0.0.1:49277）：
+   - `GET /orchestrator-p0/create` → `405 {"ok":false,"code":"method"}` + `allow: POST`；
+   - `POST /orchestrator-p0/create`（无 `x-orch-session`）→ `409 agent-offline`；
+   - `POST /orchestrator-p0/chat`（无 content-type）→ `415 unsupported-media-type`；非法 JSON → `400 invalid-json`；
+     body > 64 KiB → `413 body-too-large`；`sessionId` 非法 → `400 invalid-arguments`；
+   - 响应都带 `cache-control: no-store` 与 `x-orch-p0: dev`，错误 message 全部是固定短语（不回显异常细节）。
+4. `POST /orchestrator-p0/create`（`x-orch-session: <本会话 id>`）→ **HTTP 200, `ok:true`**：`data.sessionId` 有值；
+   `firstTurn={settled:true,stopReason:'completed',output:'OK'}`、`agentLiveAfterFirstTurn:false`（与 Task 2 一致）；
+   `activationKeys=[childId,name,result,dispose,messageId]`。
+5. `POST /orchestrator-p0/chat`（body `{sessionId, text}`）→ **HTTP 200, `ok:true`**：`wasLive:false`、`coldRestore:true`、
+   `turnsBefore:1 → turnsAfter:2`、`endedTurnsAfter:2`、`newTurn:true`、`lastAssistantText:'ROUTE-OK'`、`messageId` 有值、
+   `listed:{available:true,listed:true}`。
+6. `POST /orchestrator-p0/abort`（在一条长文本 followup 进行中、1.2s 后调用）→ **HTTP 200, `{ok:true}`**；
+   并发的 chat 探针返回 `ok:true` 且 `turnsBefore:2 → turnsAfter:3`、`lastAssistantText:''`、`lastEventType:'turn/end'`；
+   宿主随即通知该子会话「was stopped before it finished」→ 中止真实生效。
+7. client 离线结构 harness（`/tmp/orch-client-check.mjs`，只在临时目录、不写入仓库；用 `vm` + 迷你 React hooks 运行时 + 假 slots/sessions/fetch）：
+   **38 项断言全 PASS**，覆盖：view 注册字段（`children` session 作用域、component、`inject:['slots','sessions']`）、composer chain
+   mount 才注册、create fetch 带 `x-orch-session`、retain 收到 `{parentSessionId,childSessionId,mode:'continuable'}` 与
+   `source:'orchestratorP0'`、`SessionProvider session=reference`、面板含自绘 input/发送/停止、`renderFactorySlot` 收到
+   `{variant:'embedded',phase:'active',hero:false}` 且 `views` 调 `conversation.session(view:'chat')`、send/abort 的请求头与 body、
+   `window.__orchP0.panelState()` 状态翻转、unmount release、重挂载恢复面板并重新 retain。
+   注意：harness 只证明**装配形状**，不证明真实浏览器里 retain/open 能成功。
+
+### 与 brief 的差异
+
+1. **`/chat` 路由也需要 caller**：探针签名是 `sessionChat(caller, args)`（`subagents.sendMessage(sender, …)` 的 sender），
+   所以 `/chat` 也从 `x-orch-session` 头解析 caller live agent；brief 的 `probes.sessionChat(await readBody(req))` 会拿到错参数。
+2. **abort 用 `agent.cancel({ kind: 'user' }, { keepInbox: false })`**：rc.2 的 Agent 没有 `interrupt`/`abort`
+   （`dsh-agent/src/runtime-types.ts:213`、`dsh-session/src/types.ts:193-198`）；brief 的 `agent.interrupt?.('user-abort') ?? agent.abort?.()` 不成立。
+3. **retain 传 SubagentAddress** 而不是裸 `sessionId`（理由见「内嵌三件套」第 1 条）。
+4. **面板 440px**（brief 404），并加了 header/phase、错误条、发送中禁用与「发送失败把草稿放回」等可操作细节。
+5. **隐藏内嵌自带 composer**（scoped CSS）：brief 没提，但不隐藏会出现第二个输入框，且与「自绘 composer」的验证目标冲突。
+6. **`panelMemory` 模块级记忆 nodeSessionId**：视图按 tab 挂载/卸载（P0-2 已核实），brief 的「切走再切回面板仍在」必须靠
+   重挂载重新 retain（而不是把 reference 常驻、unmount 不释放）。
+7. **路由安全边界**（brief 要求「自带方法/JSON/大小限制与错误静态化」，这里落细）：只回环（127/8、::1、::ffff:127.x）、
+   Origin 同源、POST、JSON content-type、64 KiB 双检（声明长度 + 流式累计）、`{ok:false,code,message}` 全部固定短语；
+   业务失败用 502/409/400，不把异常 message 回显给浏览器，也不写会话 id 到日志。
+8. **`ctx.webServer` 属性访问的坑**：未 inject 时属性代理抛错，必须 `ctx.get('webServer')`；且不能把 `webServer` 加进插件
+   `inject`（会让插件在非 web 组合下拒绝加载）。
+
+### 后续动作（P1）
+
+- **发送/中止的正式路线**：P1 用 `connection.fetch` + 远端授权（Task 4），走宿主官方的 addressed-subagent 通道
+  `subagents.prompt` / `subagents.interruptByUser`（client 侧 `dsh-api-session-controller/src/client/sessions/session.ts:282-310`、
+  `:373-383`：addressed Session 的 `prompt()`/`cancel()` 就走这两个 RPC），然后**删掉 dev 路由与探针**。
+  当前 `ISessions` 面向插件只暴露 retain/list/create/fork 等，不暴露 prompt/cancel，所以 P0 只能经 host 探针落地。
+- 面板内嵌路线保留（retain + SessionProvider + conversation.content embedded）；P1 画布落地时把 `Panel` 从 `client.js` 拆成正式组件，
+  并把内嵌 composer 从「CSS 隐藏」升级为「注册子会话自己的 composer chain 接管」（这样能复用宿主的输入态/键盘/附件能力）。
+- 不要把 `activeSessions`/`selectComposer` 的 Session 路由退回无条件 `select`（P0-2 的评审结论仍然成立）。
+
+### 未验证项（需宿主重载 / 页面刷新后验收，全部未验收）
+
+1. 浏览器 client 模块是否加载了本次新代码（`window.__orchP0.panelState` 存在、`version:'0.0.0-p0'`）。
+2. 点「创建节点会话（P0 探针）」→ 面板出现（`[data-orch-p0="panel"]`，440px/右侧），且**能看到子会话的历史对话**（不是空白）；
+   验收辅助：`[data-orch-p0="panel"] [data-conversation-region="chat"]` 存在且高度 > 0。
+3. 面板输入框发一条 → 面板里出现用户消息 + assistant 回复（宿主渲染）；`window.__orchP0.panelState()` 的 `lastSend.ok === true`。
+4. 子会话回复中/长回复时点「停止」→ turn 中止且不崩；无 live agent 时显示 `agent-offline` 静态错误（预期）。
+   验收辅助：`panelState().lastAbort`。
+5. 切走「对话」tab 再切回「编排台」→ 面板与消息仍在（重新 retain 重读历史）；`panelState().referenceHeld === true`。
+6. 内嵌内容自带的 composer 被隐藏（面板里只有自绘 input + 发送 + 停止，没有第二个输入框/模型选择器）。
+7. 回归 P0-2：编排台激活时宿主 composer 仍被接管、切回「对话」恢复、其它 Session 的 composer 不被抢。
+8. console 无 client 报错（`renderFactorySlot` / `SessionProvider` 装配错误、retain 失败、SlotOwnershipError）。
+9. 浏览器侧 `sessions.retain` 是否真实成功（离线 harness 只覆盖调用形状）：失败时面板不出现、左下角显示 `retain 失败：…`；
+   需要确认 addressed 会话在真实 client 端 open 不会因授权/迁移失败。
+
 ## 复用结论
 
 > （供 P1 直接用）
@@ -195,3 +351,11 @@ Done in 286ms using pnpm v11.28.5
 - **resume**：`agents.resume({ resumeSessionId: SessionId, agentOptions?, signal?, setup? }) → Promise<AgentHandle>`；`AgentHandle = { agent, dispose(): Promise<void> }`，dispose 由调用方负责。**subagent-owned session 不要走裸 resume**（session-controller 抛 `ApiSessionSubagentOwnership`），走 `subagents.sendMessage` 的冷恢复。
 - **读会话**：`ctx.get('sessionQuery').observeSession(sessionId, { signal }) → { header, events, inheritedEventCount, projections?, [Symbol.dispose] }`（`using`/手动 dispose）；`listSessions(signal) → [{ header, … }]`。live 会话自身读口：`agent.session.ownEvents()` / `agent.session.seq`。
 - **事件取证**：`turn/start {turn}`、`turn/end {turn,reason}`、`assistant/message {turn,step,message:{content}}`（`dsh-session/src/types.ts:287-355`）。
+- **内嵌子会话（D2，详见上文 `## P0-1 面板内嵌（D2）`）**：client 半边
+  `sessions.retain({parentSessionId, childSessionId, mode:'continuable'}, {source})` → `SessionProvider session={reference}` →
+  `renderFactorySlot('conversation.content', {variant:'embedded',phase:'active',hero:false}, {slots:{views}})`，
+  `views` 里 `renderSlot('conversation.session', {view:'chat'})`。注意视图注册的 `children` 必须有 session 作用域 child，
+  否则 `SessionProvider` 不注入；retain 必须传 SubagentAddress。
+- **正式发送/中止（P1）**：走 client addressed Session 的官方通道 `remote.subagents.prompt` / `subagents.interruptByUser`
+  （`dsh-api-session-controller/src/client/sessions/session.ts:282-310`、`:373-383`），由 Task 4 的 `connection.fetch` + 鉴权落地；
+  P0 的 `/orchestrator-p0/*` dev 路由与 `orch_p0_probe` 届时一并删除。
