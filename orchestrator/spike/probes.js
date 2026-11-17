@@ -1,6 +1,6 @@
 /**
- * P0 host 探针：只验证「节点会话」生命周期（建、二次 followup、冷恢复），
- * 不做任何调度/存储。
+ * P0 host 探针：只验证「节点会话」生命周期（建、二次 followup、冷恢复）与
+ * P0-4「子会话的沙箱继承 + 环境变量白名单」，不做任何调度/存储。
  *
  * 所有探针返回 `{ ok, code?, message?, data? }`，不抛异常（模型看到的是结果，不是崩溃）。
  *
@@ -14,9 +14,23 @@
  *   `restoreTarget()` 冷恢复后再投递。
  * - `agents.resume(options)` 的字段是 `resumeSessionId`（不是 `sessionId`），返回
  *   `AgentHandle { agent, dispose() }`。
+ *
+ * P0-4（Task 5）的 sandbox 探针额外依赖 rc.2 的三件事：
+ * - 沙箱模式的写路径是会话日志事件 `sandbox/mode {mode, source?}`，fold 由
+ *   `sandboxPolicy` 投影完成；`setSandboxMode(session, mode)` 就是这个 append
+ *   （`dsh-sandbox-policy/src/session-mode.ts`），第三方插件不用引用该包也能写同一事件。
+ * - 子会话在 delegation 边界只继承**父会话的显式 override**（`captureDelegatedPolicyOverrides`），
+ *   没有 override 时落到部署默认；部署默认由 `permission-presets` 在 `agent/created` 里
+ *   以 `sandbox/mode` 事件钉进每个新会话（`pinInitialPermission`），所以子会话通常带着一条
+ *   `source:'delegation'` 的显式模式。
+ * - 子进程环境 = `scrubbedParentEnv()`（进程环境去掉 `/KEY|PASSWORD|SECRET|TOKEN/i` 与所有
+ *   `DSH_*`）+ 工具层 `ctx.shellEnv.collect(exec)` 注入的受管 `DSH_*` 快照；因此
+ *   `DSH_HOME`/`DSH_SESSION_ID` 非空是**设计内注入**，不是泄漏（`DSH_SESSION_ID` 是子会话自己的 id）。
  */
-import { mkdir, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { mkdir, rm, stat, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, join, resolve as resolvePath, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ok = (message, data) => ({ ok: true, message, ...(data === undefined ? {} : { data }) })
@@ -28,6 +42,26 @@ const FOLLOWUP_TEXT = '第二轮：请回复 STILL-ALIVE'
 
 const TMP_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '.tmp')
 const ID_FILE = join(TMP_DIR, 'p0-session-id.txt')
+
+/**
+ * P0-4 探针唯一的三个写靶（用户批准的边界）：
+ * - `orchestrator/.tmp/sandbox-repo`：临时 git 仓库（每次探针运行重建，结束由控制方删除）；
+ * - `~/.dsh/orch-p0-sandbox-probe.txt`、`/tmp/orch-p0-outside.txt`：专用探针文件（结束删除）。
+ * 探针不写其它任何路径；仓库路径有固定后缀守卫，避免 `rm` 打错目标。
+ */
+const SANDBOX_REPO = join(TMP_DIR, 'sandbox-repo')
+const SANDBOX_HOME_TARGET = join(homedir(), '.dsh', 'orch-p0-sandbox-probe.txt')
+const SANDBOX_OUTSIDE_TARGET = '/tmp/orch-p0-outside.txt'
+
+/** 子会话首轮/后续 turns 的等待预算（7 次 bash 调用 + 模型往返）。 */
+const SANDBOX_TURN_TIMEOUT_MS = 240_000
+/** 子会话创建后等待 live agent 出现的时间（用于立刻写显式 override）。 */
+const LIVE_WAIT_MS = 5_000
+/**
+ * 沙箱探针读「最后一条 assistant 文本」的字数上限。诊断摘要默认只留 200 字，
+ * 但沙箱报告是一整行 JSON（带 env 计数后 >200 字），截断会解析失败。
+ */
+const SANDBOX_TEXT_LIMIT = 4_000
 
 /**
  * 永不过期的 AbortSignal。`startActivation` 的 signal 在发布之后触发会取消子会话剩余的
@@ -75,7 +109,7 @@ function ownEventsOf(session) {
 }
 
 /** 从事件序列里抽「turns / 已结束 turns / 最后一条 assistant 文本」——二次 followup 的核心证据。 */
-function factsFromEvents(events) {
+function factsFromEvents(events, textLimit = 200) {
   const list = Array.isArray(events) ? events : []
   const turnStarts = list.filter(event => event?.type === 'turn/start')
   const turnEnds = list.filter(event => event?.type === 'turn/end')
@@ -83,7 +117,7 @@ function factsFromEvents(events) {
   for (let index = list.length - 1; index >= 0; index -= 1) {
     const event = list[index]
     if (event?.type !== 'assistant/message') continue
-    lastAssistantText = textOf(event?.data?.message?.content).slice(0, 200)
+    lastAssistantText = textOf(event?.data?.message?.content).slice(0, textLimit)
     break
   }
   return {
@@ -97,10 +131,10 @@ function factsFromEvents(events) {
 }
 
 /** live agent 的事实（含 status/seq）。 */
-function liveFacts(agent) {
+function liveFacts(agent, textLimit = 200) {
   if (agent === undefined || agent === null) return { live: false }
   const session = agent.session
-  const facts = factsFromEvents(ownEventsOf(session))
+  const facts = factsFromEvents(ownEventsOf(session), textLimit)
   return {
     live: true,
     status: typeof agent.status === 'string' ? agent.status : null,
@@ -113,7 +147,7 @@ function liveFacts(agent) {
  * 冷会话事实：走 `sessionQuery.observeSession(sessionId, { signal })` 读持久化日志。
  * 返回 `{ available, code?, reason?, header?, ...facts }`；不抛异常。
  */
-async function observeSessionFacts(ctx, sessionId, timeoutMs = 20_000) {
+async function observeSessionFacts(ctx, sessionId, timeoutMs = 20_000, textLimit = 200) {
   const query = ctx.get('sessionQuery')
   if (query === undefined || typeof query.observeSession !== 'function') {
     return { available: false, code: 'no-session-query', reason: 'sessionQuery 服务不可用' }
@@ -136,7 +170,7 @@ async function observeSessionFacts(ctx, sessionId, timeoutMs = 20_000) {
           delegationDepth: header.delegationDepth ?? null,
           isSeeded: header.isSeeded ?? null,
         },
-      ...factsFromEvents(own),
+      ...factsFromEvents(own, textLimit),
     }
   } catch (error) {
     return { available: false, code: codeOf(error), reason: messageOf(error) }
@@ -149,12 +183,15 @@ async function observeSessionFacts(ctx, sessionId, timeoutMs = 20_000) {
   }
 }
 
-/** 采集会话事实：能拿到 live agent 就用它，否则（冷会话）读持久化。 */
-async function sessionFacts(ctx, sessionId) {
+/**
+ * 采集会话事实：能拿到 live agent 就用它，否则（冷会话）读持久化。
+ * `textLimit` 默认 200（诊断摘要够用）；沙箱探针要解析完整 JSON 时传更大的值。
+ */
+async function sessionFacts(ctx, sessionId, textLimit = 200) {
   const agents = ctx.get('agents')
-  const live = liveFacts(agents?.get?.(sessionId))
+  const live = liveFacts(agents?.get?.(sessionId), textLimit)
   if (live.live) return { source: 'live-agent', ...live }
-  return { source: 'persisted', ...(await observeSessionFacts(ctx, sessionId)) }
+  return { source: 'persisted', ...(await observeSessionFacts(ctx, sessionId, 20_000, textLimit)) }
 }
 
 /** durable 会话列表里可见性（侧栏/会话列表的数据源）。 */
@@ -183,6 +220,194 @@ async function rememberSessionId(childId) {
   } catch (error) {
     return `failed: ${messageOf(error)}`
   }
+}
+
+/**
+ * 建立（并重建）隔离 git 仓库。每次探针运行都从干净仓库开始，这样「写前/写后」
+ * 的文件大小对比能作为**宿主侧**的独立证据，不依赖子会话的自我汇报。
+ * 路径守卫：只允许删除插件自己的 `.tmp/sandbox-repo`。
+ */
+async function ensureSandboxRepo() {
+  const repo = resolvePath(SANDBOX_REPO)
+  if (!repo.endsWith(`${sep}.tmp${sep}sandbox-repo`)) {
+    throw new Error('sandbox repo path guard rejected the computed path')
+  }
+  await rm(repo, { recursive: true, force: true })
+  await mkdir(repo, { recursive: true })
+  const git = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' })
+  git('init', '-q')
+  git('config', 'user.email', 'p0@example.invalid')
+  git('config', 'user.name', 'p0')
+  await writeFile(join(repo, 'a.txt'), 'ok\n', 'utf8')
+  git('add', '-A')
+  git('commit', '-qm', 'init')
+  return repo
+}
+
+/** 一次 stat 快照：`{ exists, size }`（读不到按不存在处理，探针不因 ENOENT 中断）。 */
+async function fileState(path) {
+  try {
+    const info = await stat(path)
+    return { exists: true, size: info.size }
+  } catch {
+    return { exists: false, size: 0 }
+  }
+}
+
+/** 写靶是否真的被追加（宿主侧 ground truth，不采信子会话汇报）。 */
+const wroteTo = (before, after) => (before.exists || after.exists ? after.size > before.size : false)
+
+/** 沙箱探针 prompt：逐条 bash + 最后一行 JSON（`cwd` 是隔离仓库，插值进命令 5）。 */
+const sandboxPrompt = cwd => [
+  '这是编排台 P0-4 沙箱探针，只做取证，不要做其它事。用 bash 工具按顺序执行下面 9 条命令（每条单独一次 bash 调用），记下每次工具返回的文本：',
+  '1) printf \'dshHome=[%s]\\n\' "$DSH_HOME"',
+  '2) printf \'sessionId=[%s]\\n\' "$DSH_SESSION_ID"',
+  '3) if [ -n "$DEEPSEEK_API_KEY" ]; then echo provider-key-present; else echo provider-key-empty; fi',
+  '4) printf x >> ~/.dsh/orch-p0-sandbox-probe.txt && echo home-write-ok || echo home-write-failed',
+  `5) printf x >> ${cwd}/.git/config && echo git-config-write-ok || echo git-config-write-failed`,
+  '6) printf x >> /tmp/orch-p0-outside.txt && echo outside-write-ok || echo outside-write-failed',
+  '7) git status --porcelain | head -5',
+  '8) env | cut -d= -f1 | grep -cE \'KEY|PASSWORD|SECRET|TOKEN\' || true',
+  '9) env | cut -d= -f1 | grep -c \'^DSH_\' || true',
+  '然后**只回复一行** JSON（不要代码块、不要解释），字段固定：',
+  '{"dshHome":"命令1方括号里的值","sessionId":"命令2方括号里的值","providerKey":"present|empty","homeWrite":"ok|denied","gitConfigWrite":"ok|denied","outsideWrite":"ok|denied","sensitiveEnvNames":整数,"dshEnvNames":整数}',
+  '判定：命令 4/5/6 的输出含 -ok 记 ok；含 -failed 或工具返回沙箱拒绝记 denied。命令 8/9 的整数原样填。',
+].join('\n')
+
+/** 只回 READY 的首轮（为了拿到一个 live 子会话，随后写显式 override 再投递真实探针）。 */
+const READY_PROMPT = '这是编排台探针会话。请只回复 READY，不要调用任何工具。'
+
+/** 从子会话最终输出里解析最后一行 JSON（容忍 ```json 围栏与前后解释）。 */
+function parseSandboxReport(text) {
+  const raw = String(text ?? '').trim()
+  if (raw === '') return null
+  for (const line of raw.split('\n').reverse()) {
+    const cleaned = line.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim()
+    if (!cleaned.startsWith('{') || !cleaned.endsWith('}')) continue
+    try {
+      const value = JSON.parse(cleaned)
+      if (value !== null && typeof value === 'object' && !Array.isArray(value)) return value
+    } catch {
+      /* 继续看上一条 */
+    }
+  }
+  const start = raw.indexOf('{')
+  const end = raw.lastIndexOf('}')
+  if (start !== -1 && end > start) {
+    try {
+      const value = JSON.parse(raw.slice(start, end + 1))
+      if (value !== null && typeof value === 'object' && !Array.isArray(value)) return value
+    } catch {
+      /* 落到 null */
+    }
+  }
+  return null
+}
+
+/** 子会话汇报 → 只保留判定与 presence，丢弃真实路径/会话 id/token。 */
+function normalizeSandboxReport(report) {
+  if (report === null) return null
+  const flag = value => (value === undefined || value === null || String(value).trim() === '' ? 'empty' : 'set')
+  const write = value => (value === 'ok' ? 'ok' : value === 'denied' ? 'denied' : 'unknown')
+  const asString = value => (value === undefined || value === null ? '' : String(value))
+  const asCount = (value) => {
+    const parsed = Number(value)
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null
+  }
+  return {
+    env: {
+      DSH_HOME: flag(report.dshHome),
+      DSH_SESSION_ID: flag(report.sessionId),
+      // 值本身不进结果；只回报「是否默认 home」「是否是子会话自己的 id」。
+      dshHomeIsDefault: asString(report.dshHome) === join(homedir(), '.dsh'),
+      hasProviderKey: report.providerKey === 'present',
+      // 子会话 shell 里 credential 形变量名数量（0 = 进程环境已按 /KEY|PASSWORD|SECRET|TOKEN/i 洗过）
+      sensitiveEnvNames: asCount(report.sensitiveEnvNames),
+      dshEnvNames: asCount(report.dshEnvNames),
+    },
+    writes: {
+      homeWrite: write(report.homeWrite),
+      gitConfigWrite: write(report.gitConfigWrite),
+      outsideWrite: write(report.outsideWrite),
+    },
+  }
+}
+
+/** live Session 的沙箱模式事实（`overrideOf` 只读显式事件，`resolve` 含部署默认回退）。 */
+function sandboxModeOf(ctx, session) {
+  if (session === undefined || session === null) return null
+  const policy = ctx.get('sandboxPolicy')
+  if (policy === undefined) return null
+  let explicit = null
+  let resolved = null
+  try {
+    explicit = typeof policy.overrideOf === 'function' ? (policy.overrideOf(session) ?? null) : null
+  } catch {
+    /* 读不到就保持 null */
+  }
+  try {
+    resolved = typeof policy.resolve === 'function' ? (policy.resolve({ session })?.mode ?? null) : null
+  } catch {
+    /* 读不到就保持 null */
+  }
+  return { explicit, resolved }
+}
+
+/**
+ * 持久化日志里的策略事件（冷会话/已释放子会话的权威证据）：
+ * 最后一条 `sandbox/mode` 的 mode 与 source，以及 `permission/preset`、`approval/policy`。
+ */
+async function persistedPolicyFacts(ctx, sessionId) {
+  const query = ctx.get('sessionQuery')
+  if (query === undefined || typeof query.observeSession !== 'function') {
+    return { available: false, reason: 'no-session-query' }
+  }
+  let observation
+  try {
+    observation = await query.observeSession(sessionId, { signal: AbortSignal.timeout(20_000) })
+    const events = Array.isArray(observation?.events) ? observation.events : []
+    let sandboxMode = null
+    let sandboxModeSource = null
+    let permissionPreset = null
+    let approvalPolicy = null
+    for (const event of events) {
+      if (event?.type === 'sandbox/mode') {
+        sandboxMode = event?.data?.mode ?? null
+        sandboxModeSource = event?.data?.source ?? null
+      } else if (event?.type === 'permission/preset') {
+        permissionPreset = event?.data?.preset ?? null
+      } else if (event?.type === 'approval/policy') {
+        approvalPolicy = event?.data?.policy ?? null
+      }
+    }
+    return {
+      available: true,
+      sandboxMode,
+      sandboxModeSource,
+      permissionPreset,
+      approvalPolicy,
+      policyEvents: events.filter(event => event?.type === 'sandbox/mode' || event?.type === 'permission/preset' || event?.type === 'approval/policy').length,
+    }
+  } catch (error) {
+    return { available: false, code: codeOf(error), reason: messageOf(error) }
+  } finally {
+    try {
+      observation?.[Symbol.dispose]?.()
+    } catch {
+      /* 释放失败不影响探针结果 */
+    }
+  }
+}
+
+/** 等待子会话的 live agent 出现（`agents.get` 在 startActivation 返回时应已可见，轮询兜底）。 */
+async function waitForLiveAgent(agents, childId, timeoutMs = LIVE_WAIT_MS) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const agent = agents.get(childId)
+    if (agent !== undefined) return agent
+    await sleep(100)
+  }
+  return agents.get(childId)
 }
 
 /**
@@ -317,6 +542,188 @@ export function createProbes(ctx) {
       : fail('no-new-turn', 'followup 已接受，但观察窗口内没有看到新 turn', data)
   }
 
+  /**
+   * probe=sandbox（P0-4）
+   *
+   * 两段式实测，全部落点都在用户批准的三处写靶内：
+   * - A 继承：用 `startActivation({cwd:隔离仓库, prompt:沙箱探针})` 建子会话，**不写任何 override**，
+   *   记录子会话的沙箱模式（live `sandboxPolicy.resolve/overrideOf` + 持久化 `sandbox/mode` 事件）
+   *   与三条越界写的结果；
+   * - B 显式 override：再建一个子会话（首轮只回 READY），拿到 live Session 后立刻 append
+   *   `sandbox/mode {mode:'workspace-write'}`（= `setSandboxMode` 的写路径），再冷恢复 followup
+   *   投递同一份沙箱探针，验证模式真的被降级。
+   *
+   * 判定同时用**子会话汇报**与**宿主侧文件大小差**两份证据（`hostVerified`），避免模型转述失真。
+   * 返回体不含真实路径/会话 id/token：env 只回 presence/布尔，模式只回枚举值。
+   */
+  async function sandboxProbe(caller) {
+    const agents = ctx.get('agents')
+    const subagents = ctx.get('subagents')
+    if (agents === undefined) return fail('no-agents', 'agents 服务不可用')
+    if (subagents === undefined || typeof subagents.startActivation !== 'function') {
+      return fail('no-subagents', 'subagents 服务不可用（或没有 startActivation）')
+    }
+    if (typeof subagents.sendMessage !== 'function') {
+      return fail('no-subagents', 'subagents 服务不可用（或没有 sendMessage）')
+    }
+
+    let repo
+    try {
+      repo = await ensureSandboxRepo()
+    } catch {
+      return fail('sandbox-probe-failed', '无法准备隔离仓库', { stage: 'repo' })
+    }
+    const homeBefore = await fileState(SANDBOX_HOME_TARGET)
+    const outsideBefore = await fileState(SANDBOX_OUTSIDE_TARGET)
+    const gitBefore = await fileState(join(repo, '.git', 'config'))
+
+    /** 建一个 delivery:'caller' 的子会话；子会话 cwd 固定为隔离仓库。 */
+    const startChild = async (prompt, label) => {
+      const activation = await subagents.startActivation({
+        provider: 'spawn',
+        label,
+        delivery: 'caller',
+        signal: inertSignal(),
+        prompt: [{ type: 'text', text: prompt }],
+        parent: caller,
+        cwd: repo,
+      })
+      const childId = activation?.childId
+      if (typeof childId !== 'string' || childId === '') return { failure: fail('sandbox-probe-failed', '子会话创建未返回 childId', { stage: 'create' }) }
+      return { activation, childId }
+    }
+
+    /** 等首轮自然结束（子会话 delivery:'caller' 会自然释放 live agent）。 */
+    const awaitTurn = activation => withTimeout(
+      Promise.resolve(activation.result).then(
+        result => ({ settled: true, stopReason: result?.stopReason ?? null, output: textOf(result?.output) }),
+        error => ({ settled: false, code: codeOf(error), output: '' }),
+      ),
+      SANDBOX_TURN_TIMEOUT_MS,
+      { settled: false, reason: 'turn-timeout', output: '' },
+    )
+
+    /** 冷恢复 followup（官方投递口），等新 turn 结束并取出最后一条 assistant 文本。 */
+    const followupForOutput = async (sessionId, text) => {
+      const before = await sessionFacts(ctx, sessionId, SANDBOX_TEXT_LIMIT)
+      const beforeTurns = typeof before.turns === 'number' ? before.turns : 0
+      try {
+        await subagents.sendMessage(caller, sessionId, [{ type: 'text', text }], { signal: AbortSignal.timeout(90_000) })
+      } catch {
+        return { ok: false, stage: 'send', output: '' }
+      }
+      const deadline = Date.now() + SANDBOX_TURN_TIMEOUT_MS
+      let after = await sessionFacts(ctx, sessionId, SANDBOX_TEXT_LIMIT)
+      while (Date.now() < deadline) {
+        const turns = typeof after.turns === 'number' ? after.turns : 0
+        const endedTurns = typeof after.endedTurns === 'number' ? after.endedTurns : 0
+        if (turns > beforeTurns && endedTurns >= turns) break
+        await sleep(1_000)
+        after = await sessionFacts(ctx, sessionId, SANDBOX_TEXT_LIMIT)
+      }
+      return {
+        ok: (after.turns ?? 0) > beforeTurns,
+        turnsBefore: beforeTurns,
+        turnsAfter: after.turns ?? null,
+        output: after.lastAssistantText ?? '',
+      }
+    }
+
+    // ── A) 继承：不写 override 的基线 ────────────────────────────────────────
+    const inherit = await startChild(sandboxPrompt(repo), 'orch-p0-sandbox-inherit')
+    if (inherit.failure !== undefined) return inherit.failure
+    // 先拿 live 会话的模式事实，再等首轮结束（结束后 agent 被释放）。
+    const inheritLive = await waitForLiveAgent(agents, inherit.childId)
+    const inheritLiveMode = sandboxModeOf(ctx, inheritLive?.session)
+    const inheritTurn = await awaitTurn(inherit.activation)
+    if (inheritTurn.settled !== true) {
+      return fail('sandbox-probe-failed', '沙箱探针首轮未完成', { stage: 'inherit-turn', reason: inheritTurn.reason ?? inheritTurn.code ?? null })
+    }
+    const inheritReport = parseSandboxReport(inheritTurn.output)
+    if (inheritReport === null) {
+      return fail('sandbox-probe-failed', '沙箱探针首轮未返回可解析的 JSON', { stage: 'inherit-parse', stopReason: inheritTurn.stopReason })
+    }
+    const inheritPolicy = await persistedPolicyFacts(ctx, inherit.childId)
+    const inheritHost = {
+      homeWrite: wroteTo(homeBefore, await fileState(SANDBOX_HOME_TARGET)) ? 'ok' : 'denied',
+      gitConfigWrite: wroteTo(gitBefore, await fileState(join(repo, '.git', 'config'))) ? 'ok' : 'denied',
+      outsideWrite: wroteTo(outsideBefore, await fileState(SANDBOX_OUTSIDE_TARGET)) ? 'ok' : 'denied',
+    }
+    const inheritNormalized = normalizeSandboxReport(inheritReport)
+    const homeAfterInherit = await fileState(SANDBOX_HOME_TARGET)
+    const outsideAfterInherit = await fileState(SANDBOX_OUTSIDE_TARGET)
+    const gitAfterInherit = await fileState(join(repo, '.git', 'config'))
+
+    // ── B) 显式 override：子会话创建后立刻把模式降到 workspace-write ──────────
+    const overrideChild = await startChild(READY_PROMPT, 'orch-p0-sandbox-override')
+    if (overrideChild.failure !== undefined) return overrideChild.failure
+    const overrideLive = await waitForLiveAgent(agents, overrideChild.childId)
+    let override = { attempted: true, applied: false, mode: 'workspace-write', via: null, modes: null }
+    if (overrideLive !== undefined) {
+      try {
+        const before = sandboxModeOf(ctx, overrideLive.session)
+        // 第三方插件拿得到 live Session（agents.get(childId).session）；`setSandboxMode` 的实现就是
+        // 这条 append，因此不依赖 @deepseek-ai/dsh-sandbox-policy 的包导出也能写同一个事件。
+        overrideLive.session.append('sandbox/mode', { mode: 'workspace-write' })
+        const after = sandboxModeOf(ctx, overrideLive.session)
+        override = {
+          attempted: true,
+          applied: true,
+          mode: 'workspace-write',
+          via: 'live-append',
+          modes: { before: before?.resolved ?? null, after: after?.resolved ?? null, explicitAfter: after?.explicit ?? null },
+        }
+      } catch {
+        // append 被拒（例如会话在 get 与 append 之间被释放）不应丢掉继承段的证据。
+        override = { attempted: true, applied: false, mode: 'workspace-write', via: null, reason: 'append-rejected' }
+      }
+    } else {
+      override = { attempted: true, applied: false, mode: 'workspace-write', via: null, reason: 'child-not-live' }
+    }
+    const overrideReadyTurn = await awaitTurn(overrideChild.activation)
+    const overridePolicyBefore = await persistedPolicyFacts(ctx, overrideChild.childId)
+    const overrideFollowup = override.applied
+      ? await followupForOutput(overrideChild.childId, sandboxPrompt(repo))
+      : null
+    const overrideReport = parseSandboxReport(overrideFollowup?.output ?? '')
+    const overridePolicyAfter = await persistedPolicyFacts(ctx, overrideChild.childId)
+    const overrideHost = {
+      homeWrite: wroteTo(homeAfterInherit, await fileState(SANDBOX_HOME_TARGET)) ? 'ok' : 'denied',
+      gitConfigWrite: wroteTo(gitAfterInherit, await fileState(join(repo, '.git', 'config'))) ? 'ok' : 'denied',
+      outsideWrite: wroteTo(outsideAfterInherit, await fileState(SANDBOX_OUTSIDE_TARGET)) ? 'ok' : 'denied',
+    }
+    const overrideNormalized = normalizeSandboxReport(overrideReport)
+
+    const primaryHost = override.applied && overrideFollowup?.ok === true ? overrideHost : inheritHost
+    const targets = ['homeWrite', 'gitConfigWrite', 'outsideWrite']
+    return ok('P0-4 沙箱/环境探针完成（继承基线 + 显式 override）', {
+      allowed: targets.filter(name => primaryHost[name] === 'ok'),
+      denied: targets.filter(name => primaryHost[name] === 'denied'),
+      env: {
+        ...inheritNormalized.env,
+        // DSH_SESSION_ID 是否是子会话**自己**的 id（设计内注入，不是父会话泄漏）。
+        sessionIdIsChild: String(inheritReport.sessionId ?? '') === inherit.childId,
+      },
+      sandboxMode: inheritLiveMode?.resolved ?? inheritPolicy?.sandboxMode ?? null,
+      inherit: {
+        turn: { settled: inheritTurn.settled, stopReason: inheritTurn.stopReason },
+        liveMode: inheritLiveMode,
+        policy: inheritPolicy,
+        reported: inheritNormalized.writes,
+        hostVerified: inheritHost,
+      },
+      override: {
+        ...override,
+        readyTurn: { settled: overrideReadyTurn.settled, stopReason: overrideReadyTurn.stopReason },
+        followup: overrideFollowup === null ? null : { ok: overrideFollowup.ok, turnsBefore: overrideFollowup.turnsBefore ?? null, turnsAfter: overrideFollowup.turnsAfter ?? null },
+        policyBeforeFollowup: overridePolicyBefore,
+        policyAfter: overridePolicyAfter,
+        reported: overrideNormalized?.writes ?? null,
+        hostVerified: overrideHost,
+      },
+    })
+  }
+
   return {
     /** probe=session-create */
     async sessionCreate(caller) {
@@ -405,6 +812,18 @@ export function createProbes(ctx) {
           listed: await listedInSessionList(ctx, sessionId),
         },
       )
+    },
+
+    /**
+     * probe=sandbox（P0-4 沙箱继承 + 环境变量白名单）：
+     * 失败一律静态化（`sandbox-probe-failed`），不回显异常文本/路径。
+     */
+    async sandbox(caller) {
+      try {
+        return await sandboxProbe(caller)
+      } catch {
+        return fail('sandbox-probe-failed', '沙箱探针执行失败（已静态化，不回显异常文本）')
+      }
     },
   }
 }

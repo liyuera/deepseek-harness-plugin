@@ -9,6 +9,9 @@
  *
  * P0-3 另加 `spike/channel.js`：注册官方 `connection.fetch` ping 与自建 webServer
  * ping 各一条（只读对照），用来实测两条通道的鉴权边界；同样在 P1 删除。
+ *
+ * P0-4 在 `spike/probes.js` 增加 `probe:'sandbox'`：验证子会话的沙箱模式继承与
+ * 环境变量白名单（写靶只有临时隔离仓库 + 两个专用探针文件，P1 删除）。
  */
 import { createProbes } from './spike/probes.js'
 import { registerDevRoutes } from './spike/routes.js'
@@ -46,12 +49,12 @@ export function apply(ctx) {
 
   const probe = {
     name: 'orch_p0_probe',
-    description: '编排台 P0 探针（临时工具）：验证节点会话创建 / 二次 followup / 冷恢复。参数 probe=session-create|session-chat|session-resume。',
+    description: '编排台 P0 探针（临时工具）：验证节点会话创建 / 二次 followup / 冷恢复 / 沙箱继承与环境白名单。参数 probe=session-create|session-chat|session-resume|channel-dispatch|sandbox。',
     parameters: objectSchema({
       probe: {
         type: 'string',
-        enum: ['session-create', 'session-chat', 'session-resume', 'channel-dispatch'],
-        description: '探针类型：session-create 建 continuable 子会话；session-chat 二次 followup；session-resume 冷恢复取证；channel-dispatch P0-3 进程内自证 /api/orchestrator/ping 已注册（不经 HTTP）',
+        enum: ['session-create', 'session-chat', 'session-resume', 'channel-dispatch', 'sandbox'],
+        description: '探针类型：session-create 建 continuable 子会话；session-chat 二次 followup；session-resume 冷恢复取证；channel-dispatch P0-3 进程内自证 /api/orchestrator/ping 已注册（不经 HTTP）；sandbox P0-4 子会话沙箱继承 + 环境变量白名单（隔离仓库取证，含一次显式 workspace-write override）',
       },
       sessionId: { type: 'string', description: 'session-chat / session-resume 必填：session-create 返回的 sessionId' },
       text: { type: 'string', description: '可选：followup 文本（默认「第二轮：请回复 STILL-ALIVE」）' },
@@ -70,6 +73,8 @@ export function apply(ctx) {
       // P0-3：进程内用官方共享 fetch handler 以 owner peer 派发一次 exact route，
       // 证明路由真的注册成功（curl 401 只证明鉴权在派发之前，不证明路由存在）。
       if (args?.probe === 'channel-dispatch') return probeConnectionDispatch(ctx)
+      // P0-4：子会话沙箱继承 + env 白名单（写靶只有临时仓库/两个专用探针文件）。
+      if (args?.probe === 'sandbox') return probes.sandbox(caller)
       return { ok: false, code: 'invalid-arguments', message: `未知 probe：${String(args?.probe)}` }
     },
   }

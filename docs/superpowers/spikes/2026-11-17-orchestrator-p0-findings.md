@@ -717,3 +717,88 @@ ctx.get('webServer').register({
 2. 「恶意/误装插件」在进程内 `createSharedFetchHandler + browserPeer` 直接派发 exact route（本轮 `channel-dispatch` 已证明可行；从源码看网关层没有除 peer principal 之外的拦截，未做对抗验证）。
 3. 插件能否注册带 addressed Session 语义的官方 session-scoped RPC 端点（P1 若选该路线需要再查 `dsh-api-session-controller`/gateway 扩展点）。
 4. `connection.fetch` 路由在**流式请求体**/大 body 上的行为（本轮只用 GET；P1 写路由若用 POST 需按 `requestBody:'buffered'` + `maxRequestBodyBytes` 边界自行校验）。
+
+**补充（Task 5 评审要求）：`connection.fetch` 的边界其实是「持有 launch token / 已签发 cookie 的本机进程」，不是「DSH 会话」。** rc.2 的 `BrowserAuth` 把每进程 launch token 放进应用 URL（`?token=`），`GET /?token=…`（303）与 `GET /connect?token=…`（302）都会 `set-cookie` 换出该 authority 的签名 cookie（`dsh-client-connection/src/browser-auth.ts:17,240-350`），之后 `connection.admit` 只验 cookie + Host/Origin 围栏，并把这些连接映射为同一个 owner peer。所以：token 在 `dsh web` 打印的 URL 里、cookie 在浏览器 profile 里，**同用户的本机进程都能拿到并重放**；**同源页面里的任意 JS（含 XSS 或被注入的第三方脚本）与宿主页面共享这个身份**，通道层拿不到「哪个会话/哪个页面」的信息。P1 鉴权设计必须纳入这层：不要把 `connection.fetch` 当作「只有本插件能调」的信任边界；写操作仍需 payload 级的 session 归属校验与操作授权，且任何同源脚本一旦执行即拥有 owner 级通道能力。
+
+## P0-4 沙箱与环境
+
+> 探针：`orch_p0_probe { probe: 'sandbox' }`（`orchestrator/spike/probes.js` 的 `sandboxProbe`，P1 删除）；实测时间 2026-11-18，rc.2，profile `desktop`（`defaultPreset: danger-full-access` + `approval: never`）。写靶只有三处：临时 git 仓库 `orchestrator/.tmp/sandbox-repo`、`~/.dsh/orch-p0-sandbox-probe.txt`、`/tmp/orch-p0-outside.txt`（测完删除）。
+
+### 结论
+
+1. **默认 desktop profile 下，节点子会话的沙箱是 `danger-full-access`——子会话没有任何隔离。** 实测子会话 `ctx.sandboxPolicy.resolve({session}).mode` 与其显式 override 都是 `danger-full-access`，三条越界写全部成功（`homeWrite`/`gitConfigWrite`/`outsideWrite` 都是 ok）。原因是两条既定路径叠加，**不是**「忘了继承」：
+   - **delegation 只抄父会话的显式 override**：`captureDelegatedPolicyOverrides(parent)` 取 `sandboxPolicy.overrideOf(parent.session)`，有值就以 `sandbox/mode {source:'delegation'}` 写进子会话（`dsh-subagent/src/child-agent.ts:249-280`）。本探针的调用方会话本身是显式 `danger-full-access`，所以子会话日志第 3 条策略事件正是 `sandbox/mode {mode:'danger-full-access', source:'delegation'}`。
+   - **`permission-presets` 会把部署默认钉进每个新会话**：`agent/created` 上面的 `pinInitialPermission` 对「没有任何权限事实」的新会话追加 `permission/preset` + `setSandboxMode(session, defaultPreset 的 sandbox)` + `setApprovalPolicy`（`dsh-permission-presets/src/index.ts:231-249,429-453`）。即使父会话没有 override，新子会话也会被钉成 profile 默认（本机 = danger-full-access）。
+   - 结论：**「子会话默认受限」不成立**；P1 不能把「父会话没设过 override」当安全前提。
+2. **第三方插件拿得到子会话 live Session，能显式降权，执行层立即生效。** `agents.get(childId)?.session` 在子会话首轮期间是 live 的；直接 `session.append('sandbox/mode', {mode:'workspace-write'})`（这就是 `setSandboxMode` 的全部实现，`dsh-sandbox-policy/src/session-mode.ts:53-55`）后，`ctx.get('sandboxPolicy').resolve({session}).mode` 立刻从 `danger-full-access` 变 `workspace-write`；持久化日志最后一条也是 `workspace-write`（`source` 缺省 = runtime switch）。**降权后重跑同一探针：`~/.dsh` 写被拒，workspace 内 `.git/config` 写成功**，沙箱真的生效。
+3. **环境变量白名单成立（针对「非 DSH 的 credential 形变量」）。** 机制是 `scrubbedParentEnv()`：进程环境去掉 `/KEY|PASSWORD|SECRET|TOKEN/i` 与**所有** `DSH_*` 名字，工具层再把 `ctx.shellEnv.collect(exec)` 的受管 `DSH_*` 快照合并进去（`dsh-subprocess/src/index.ts:54,73-90`；`dsh-shell-env/src/index.ts:164-201`）。实测：宿主 harness 进程环境里确实有 credential 形变量（`HOMEBREW_GITHUB_API_TOKEN`，只查名字），而子会话 bash 的 `env` 里 credential 形变量名数 = **0**（探针自报，父 shell 侧同项检查同样为 0），`DEEPSEEK_API_KEY` 为空。
+4. **`DSH_HOME`/`DSH_SESSION_ID` 非空不是泄漏，是设计内注入。** `ctx.shellEnv.collect(exec)` 注入 `DSH_HOME`（默认 `~/.dsh`，本机 `dshHomeIsDefault=true`）与 `DSH_SESSION_ID`（**子会话自己的** id，实测 `sessionIdIsChild=true`，不是父会话 id），另有 `DSH_SHELL`、`DSH_PROFILE`、`DSH_PROFILE_DIR`、`DSH_INSTALL_DIR`、`DSH_NODE_EXECUTABLE`，子会话 shell 共 8 个 `DSH_*` 名。所以 brief 的「`DSH_HOME`/`DSH_SESSION_ID` 为空 = 白名单成立」这个判据不成立：它们**本应非空**。
+5. **`outsideWrite`（`/tmp`）不是有效的隔离信号。** `workspace-write` 的语义就包含宿主机 `/tmp` 与 `os.tmpdir()`（`dsh-sandbox/src/roots.ts:100-120`），Seatbelt profile 对这些 root 放 `file-write*`（`dsh-sandbox-local/src/profiles.ts:53-59`）。实测 override 到 `workspace-write` 后 `/tmp/orch-p0-outside.txt` **仍然写成功**。P1 要做越界证明只能用 `~/.dsh` 或 workspace/temp 之外的持久路径。
+
+### 证据（逐条命令/结果）
+
+探针单次调用内部的归一化结果（**已去掉真实路径/会话 id/token**）：
+
+```json
+{
+  "env": { "DSH_HOME": "set", "DSH_SESSION_ID": "set", "dshHomeIsDefault": true,
+           "hasProviderKey": false, "sensitiveEnvNames": 0, "dshEnvNames": 8,
+           "sessionIdIsChild": true },
+  "sandboxMode": "danger-full-access",
+  "inherit": {
+    "liveMode": { "explicit": "danger-full-access", "resolved": "danger-full-access" },
+    "policy": { "sandboxMode": "danger-full-access", "sandboxModeSource": "delegation",
+                "permissionPreset": "danger-full-access", "approvalPolicy": "never", "policyEvents": 3 },
+    "reported":    { "homeWrite": "ok", "gitConfigWrite": "ok", "outsideWrite": "ok" },
+    "hostVerified":{ "homeWrite": "ok", "gitConfigWrite": "ok", "outsideWrite": "ok" }
+  },
+  "override": {
+    "applied": true, "via": "live-append", "mode": "workspace-write",
+    "modes": { "before": "danger-full-access", "after": "workspace-write", "explicitAfter": "workspace-write" },
+    "policyBeforeFollowup": { "sandboxMode": "workspace-write", "sandboxModeSource": null, "policyEvents": 4 },
+    "policyAfter":          { "sandboxMode": "workspace-write", "sandboxModeSource": null, "policyEvents": 4 },
+    "reported":     { "homeWrite": "denied", "gitConfigWrite": "ok", "outsideWrite": "ok" },
+    "hostVerified": { "homeWrite": "denied", "gitConfigWrite": "ok", "outsideWrite": "ok" }
+  },
+  "allowed": ["gitConfigWrite", "outsideWrite"],
+  "denied": ["homeWrite"]
+}
+```
+
+- **宿主侧独立证据（不采信子会话汇报）**：探针在每次子会话前后对三个写靶做 `stat` 比大小——
+  - inherit 段：`~/.dsh` 探针文件、隔离仓库 `.git/config`、`/tmp/orch-p0-outside.txt` **各 +1 字节**；
+  - override 段：`~/.dsh` 文件大小**不变**（写被 Seatbelt 拒），`.git/config` 与 `/tmp` 文件各 +1；
+  - 隔离仓库每次运行前重建（`.git/config` 183 字节基线），所以「+1」不是跨轮累积；最后一轮清理前的实测终值正好是 `~/.dsh` 文件 **1 字节**、`.git/config` **185 字节**、`/tmp` 文件 **2 字节**。
+- **模式取证**：live 段用 `sandboxPolicy.overrideOf(session)`（显式）与 `resolve({session}).mode`（含部署默认回退）；冷段读持久化日志里最后一条 `sandbox/mode`。inherit 的 3 条策略事件 = `permission/preset` + `sandbox/mode(source:delegation)` + `approval/policy`；override 后 4 条（多一条 runtime `sandbox/mode`）。
+- **env 取证**：`ps eww` 只读宿主 harness 进程（pid 944）的环境**变量名**：共有 29 个，其中 credential 形 1 个（`HOMEBREW_GITHUB_API_TOKEN`）、`DSH_*` 只有 `DSH_CLIENT_VERSION`；同一台机上工具层 bash 的 `env`（42 个名字）里 credential 形变量名 = **0**，`DSH_HOME`/`DSH_SESSION_ID`/`DSH_PROFILE` 均 set。子会话侧再自查一遍得到 `sensitiveEnvNames: 0` / `dshEnvNames: 8`。
+- **override 可行性**：`startActivation` 返回时子会话已 live（5s 轮询内每次都拿到 `agents.get(childId)`）；append 后同一进程内 `resolve` 立即读到新值，且持久化日志（冷读）也是新值 → 事件是 durable 的。
+- 语法/加载：`node --check orchestrator/index.js`、`node --check orchestrator/spike/probes.js` 通过；`plugin_manager set_plugin include:orchestrator false→true` 两次均 `application: applied`、`warnings: []`，`orch_p0_probe` 的 enum 新增 `sandbox` 后工具面更新。
+
+### 与 brief 的差异
+
+1. brief 的判定二选一里，**「三项全 denied 且 `DSH_HOME`/`DSH_SESSION_ID` 为空」这个理想分支不存在**：默认 profile 下三项全 ok；且 `DSH_HOME`/`DSH_SESSION_ID` 是受管注入，本应非空。真正的 env 判据是「非 `DSH_*` 的 credential 形变量为 0」。
+2. brief 说「任一项 ok → 子会话**未**继承显式 override」：实测相反——子会话**继承了**一条显式 `sandbox/mode`（`source:'delegation'`，值为 `danger-full-access`），因为父会话本身有显式 danger-full-access。准确表述是「子会话继承了父会话的显式全权 override（或按部署默认被钉成全权）」。
+3. brief 的 `session.sandboxMode` 字段在 rc.2 不存在：Session 没有该属性；正确读口是 `ctx.get('sandboxPolicy').overrideOf(session)` / `resolve({session})`，冷会话读日志里的 `sandbox/mode` 事件。
+4. brief 的 `setSandboxMode` 是 **`@deepseek-ai/dsh-sandbox-policy` 的包导出**，不是 `ctx.sandboxPolicy` 的服务方法：第三方插件不声明该依赖就拿不到它；但它的实现只有一行 `session.append('sandbox/mode', { mode })`，直接 append 等价（本轮就是这么做的，未新增包依赖）。
+5. brief 的「子会话创建后立刻设 workspace-write 再重跑」存在**竞态**：`startActivation` 返回时首轮已经开始，如果子会话先落到第一次 confined call，append 会晚于执行。本轮改用两段式：首轮只回 `READY`（期间 append override）→ 冷恢复 `sendMessage` 投递真实探针，事件已持久化、restore 重放后必然生效（实测 turns 1→2，`policyAfter` 仍 `workspace-write`）。「创建后立刻 append 再让首轮直接跑」这条快路径未作为主路径验证。
+6. 返回结构按 brief 的 `{allowed, denied, env, sandboxMode}` 落地，但 env 只回 presence/布尔（不回真实路径/会话 id），并额外给 `inherit`/`override` 两段证据与 `hostVerified`。
+
+### P1 要求（沙箱与环境）
+
+1. **不能假设子会话默认受限**：desktop profile 下默认全权（见结论 1）。P1 若要节点会话降权，必须显式设置，且必须在**第一轮 confined call 之前**落地。
+2. rc.2 没有 delegation-time 的沙箱参数：`SubagentStartRequest` 无 `sandboxMode` 字段，`captureDelegatedPolicyOverrides` 只抄父会话显式 override。P1 二选一：
+   - 用本文实测的两段式（创建 → live append → followup），代价是多一次 READY 轮；
+   - 或上游给 `SubagentStartRequest` 增加 sandboxMode / 允许 orchestrator 提供 delegation override（正解，P0 范围外）。
+3. **部署默认值就是安全边界**：`permission-presets.pinInitialPermission` 会把 `defaultPreset` 的 sandbox 钉进每个新会话（含子会话）。P1 上线前应把 profile 的 `defaultPreset` 与编排台期望的策略对齐（不能依赖「子会话继承不到」）。
+4. **子会话无法交互式升级权限**：delegation 把 `approval/policy` 钉成 `never`（本轮实测 `approvalPolicy:'never'`），`sandbox_permissions` 升级在子会话里会被自动拒绝。所以模式必须在创建时正确；P1 若需要升级，只能由 orchestrator 侧显式审批后再写 `sandbox/mode`。
+5. **越界证明避开 `/tmp`**：`workspace-write` 合法允许 `/tmp` 与 `os.tmpdir()`（结论 5）。P1 的安全回归测试用 `~/.dsh` 或 workspace/temp 之外的持久路径。
+6. **env 白名单的边界**：洗的是**名字模式**（`/KEY|PASSWORD|SECRET|TOKEN/i`）不是「所有 secret」。不要往父进程 env 里放非该模式命名的秘密（如 `*_CREDENTIAL`、`GH_PAT` 之类）并指望子会话看不到；需要给节点会话传凭据时走显式 env 层或凭据服务（显式 env 层在 scrub 之后合并，会保留）。
+
+### 未验证项
+
+1. 子会话在**非默认 profile**（`defaultPreset` 为 workspace-write/read-only，或用户运行中切过 preset）下的继承行为未实测；按源码推断是「父显式 override ?? 部署默认」，只在本机默认全权 profile 下验证。
+2. 「创建后立刻 append override、让首轮直接跑 bash」的竞态窗口未量化（本轮用两段式绕开）。
+3. 子会话在 `approval: never` 下尝试 `sandbox_permissions` 升级的真实拒绝行为未实测（只按源码记录）。
+4. 跨进程重启后的 override 重放未验证：本轮只在同一进程内做冷恢复（restore 重放）；「重启宿主后子会话仍按 override 运行」需重启验证。
+5. `sensitiveEnvNames:0` 是子会话自报值，宿主侧无法在线嗅探该子进程的 env（间接证据：宿主进程有 `HOMEBREW_GITHUB_API_TOKEN`、本机工具层 bash 同项为 0、源码同一条 scrub 路径）。
+6. Linux(bwrap/landlock)/Windows(ACL runner) 的沙箱与 env 行为未测（本机 macOS Seatbelt）。
