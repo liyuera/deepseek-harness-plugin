@@ -12,7 +12,7 @@
 | 探针 | 结论（实测） | P1 采用路线 | 失败退路 | 证据（findings 小节） |
 | --- | --- | --- | --- | --- |
 | **P0-1 节点会话（含 D2 对话）** | D1 主线可行：创建返回 `activation.childId`；二次 followup 走 `subagents.sendMessage` 冷恢复（`turns 1→2`、`wasLive=false`），子会话 turn 结束即自然释放 live agent。**D2「内嵌宿主 Chat」不可行**：`conversation.view` 内渲染 `conversation.content` 抛 `recursive render of factory 'conversation.content'`（整屏错误）；改为 **E**：画布主视图 + 右栏宿主 Chat（`sidebar.right.pane.tab` + `SessionProvider` + `retain`），用户真机已验可用。 | 节点会话按 `childId` 持久化；对话在右栏 tab 内复用宿主 Chat（消息/流式/工具/composer/停止）；画布只留创建/打开与选中联动；create 的临时 dev 路由 P1 换官方通道。 | D1 退「每 attempt 新会话 + 对话只读回看」（D1 改 b）；E 退「只读回看 + 跳转对话视图」（或拆视图 tab，需决策层确认）。 | [节点会话](#p0-1-节点会话)、[D2 阻断](#d2-阻断conversationcontent-不能在-view-内递归渲染)、[E 方案](#e-方案右栏宿主-chat用户选择) |
-| **P0-2 composer chain** | chain 合法形状是 `select` + `priority`（rc.2 不接受 `key`）；chain 必须在视图 mount/unmount 时注册/注销，`select` 必须按 `owner.sessionId` 路由（否则抢同页其它 Session 的 composer）；全幅靠视图根 `data-conversation-composer-overlay`；宿主重载后用户目视「全幅 / composer 隐藏 / 切回恢复」三项通过。 | 保留 chain + `activeSessions` Session 路由 + overlay 约定；删除 CSS 兜底与 `window.__orchP0` 调试入口（或收敛成正式能力）；label 改走 locale 字典。 | 保留宿主 composer 但禁用 + 画布下移（§11.1 原退路）。 | [P0-2 视图全幅与 chain](#p0-2-视图全幅--composer-chain) |
+| **P0-2 composer chain** | chain 合法形状是 `select` + `priority`（**chain 缺 `select` 才失败；`key` 本身是合法注册字段，只是 chain 选举不用它**）；chain 必须在视图 mount/unmount 时注册/注销，`select` 必须按 `owner.sessionId` 路由（否则抢同页其它 Session 的 composer）；全幅靠视图根 `data-conversation-composer-overlay`；宿主重载后用户目视「全幅 / composer 隐藏 / 切回恢复」三项通过。 | 保留 chain + `activeSessions` Session 路由 + overlay 约定；删除 CSS 兜底与 `window.__orchP0` 调试入口（或收敛成正式能力）；label 改走 locale 字典。 | 保留宿主 composer 但禁用 + 画布下移（§11.1 原退路）。 | [P0-2 视图全幅与 chain](#p0-2-视图全幅--composer-chain) |
 | **P0-3 通道鉴权** | 官方 `connection.fetch` 挡裸 curl（401）与跨站/Host（403），鉴权先于路由派发；自建 `webServer` exact 路由无任何鉴权（裸 curl 200）；`connection.fetch` 的 exact route 拿不到 peer/session，所有浏览器连接同属 owner；cookie 边界 = 持有 launch token 的本机进程/同源脚本。 | 写面一律放 `connection.fetch`（路径在 `/api` 下）+ payload 级 session 归属校验（P0 `assertDirectChild` 逻辑可搬）；删除 `/orchestrator-p0/*` 与 `webServer` 路由；创建等需要 host 能力的动作走正式 IPC/connection。 | 自建 `webServer` + 全量自校验（安全项自实现，必须在 UI 明示风险）；不推荐。 | [P0-3 通道鉴权](#p0-3-通道鉴权) |
 | **P0-4 沙箱与环境** | 默认 desktop profile 下子会话是 `danger-full-access`（`~/.dsh`、workspace `.git/config` 越界写成功；继承父显式 override / 部署 `defaultPreset`）；显式 `session.append('sandbox/mode', {mode:'workspace-write'})` 立即生效（需「首轮 READY + 冷恢复 followup」两段式避开竞态）；env 洗的是名字模式（`/KEY\|PASSWORD\|SECRET\|TOKEN/i`），`DSH_*` 是受管注入、本应非空。 | 创建后（首轮 READY 前后）显式 pin `workspace-write`，并与 profile `defaultPreset` 对齐（不硬编码）；越界回归避开 `/tmp`；升级权限只能 orchestrator 侧显式审批。 | 上游给 `SubagentStartRequest` 增加 sandboxMode / delegation override（P0 范围外）；否则降级并 UI 明示风险。 | [P0-4 沙箱与环境](#p0-4-沙箱与环境) |
 | **P0-5 容量与成本** | `maxActiveSubagents=20`（runtime 读数，整棵 subagent tree 共享）；21 并发 → 19 成功 + 2 `ACTIVATION_LIMIT_REACHED`（推断同树已占 1 槽）；`tokenMeter.measure(session)` 可用（turn 结束后持创建期 Session 引用读整轮 usage）；code-review 对 `origin:'subagent'` 节点会话在 `shouldReview` 首步跳过；rc.2 下 reviewer/verify 因嵌套 `request` 与 spec 不一致起不来（静态推断，fail-open 成 `provider-error`）；24 个探针子会话 rc.2 无删除 API、删不掉。 | 动态读上限 − 安全余量（不写死 20）；错误码拆 `retry-later` / `fatal`（`subagent/delivery-unavailable` 无法区分）；token 按 attempt 结束结算；节点会话保持 `origin:'subagent'`；P1 先修/复验 code-review 再评估触发面。 | token 预算降软上限 + 提示；容量降级为排队/退避（退避后能否成功本轮未验证）。 | [P0-5 容量与成本](#p0-5-容量与成本) |
@@ -84,7 +84,7 @@ Done in 286ms using pnpm v11.28.5
 
 ### 结论
 
-- **待宿主重载后验证**。本 task 只交付注册代码、安装与静态证据；三条目视结论（全幅无滚动条 / 宿主 composer 不可见且不占位 / 切回「对话」tab 恢复 composer）都还没有 live 证据。
+- **宿主重载后已由用户目视验收通过（2026-11-18 00:00）**：全幅无滚动条 / 宿主 composer 不可见且不占位 / 切回「对话」tab 恢复 composer 三项通过（live 证据由用户复测提供，本 agent 不代拍截图）。跨会话隔离、切换会话、console 干净、切换闪动仍未验证（见未验证项 4–7）。
 - 实际注册字段（与 brief 不一致处已按 rc.2 真实契约改，依据见「证据」）：
   - `conversation.view`（`list`，`scope: session`）：`{ name: 'conversation.view', id: 'orchestrator', order: 20, label: () => '编排台', children: { 'orchestrator.panel': { kind: 'single', scope: 'session' } } }`，组件 `OrchestratorView`。声明 `children` 的作用是让渲染器给视图注入 `renderSlot` 与 `SessionProvider`（Task 3 用）。
   - `conversation.composer`（`chain`，`scope: session`）：`{ name: 'conversation.composer', priority: -100, select: selectComposer }`，组件 `ComposerTakeover`（`return null`）。**没有 `key`/`id`**：chain 条目既不是 keyed 也不是 list cell。`selectComposer` 只对「正在显示编排台的 Session」返回非 null，其余 Session 一律返回 null（decline）。
@@ -109,7 +109,7 @@ Done in 286ms using pnpm v11.28.5
 
 ### 与 brief 的差异
 
-1. **chain 注册没有 `key`，改成 `select` + `priority`**：brief 的 `{ name: 'conversation.composer', key: ID }` 在 rc.2 下不是合法 chain 注册——chain 在 register 时校验 `select` 存在（`registry.ts:93-95`、`scoped-slots.tsx:1461-1462`），`key` 是 keyed slot 的字段（本仓库 `bug-workflow/client.js:6413-6416` 的 `sidebar.right.pane.tab` 就是 keyed）。没有 `select` 的 chain 条目注册即失败。
+1. **chain 注册不用 `key`，改用 `select` + `priority`**：brief 的 `{ name: 'conversation.composer', key: ID }` 缺少 chain 必需的 `select`——chain 在 register 时校验 `select` 存在（`registry.ts:93-95`、`scoped-slots.tsx:1461-1462`），没有 `select` 的 chain 条目注册即失败；`key` 本身是合法注册字段，只是 chain 选举不使用它（`key` 用于 keyed slot，例如本仓库 `bug-workflow/client.js:6413-6416` 的 `sidebar.right.pane.tab`）。
 2. **接管体不是「注册字段为空、渲染返回 null」的自由 overlay**：chain 的当选者就是一个渲染进 overlay 位置的组件，收到 `matched`；它返回 null 时 overlay fallback 被隐藏，于是 composer 不可见。`ComposerTakeover` 因此是 `function ComposerTakeover() { return null }`，并靠 `select` 当选。
 3. **接管不再常驻注册**：brief 在 `apply` 里静态注册 chain。但 chain 的 owner 只有 Session（`slots.ts:652-659`），静态注册会连同一会话「对话」tab 的 composer 一起隐藏，与 brief Step 6 第 3 条验证项冲突。改为编排台视图 mount/unmount 时注册/注销（注册的 `conversation.view` 只会在主对话里渲染——内嵌会话用固定 `views`，`sidebar-chat/index.tsx:130-144`——所以同一时刻只有一份 view 挂载，引用计数是防御性写法）。
 4. **chain 必须按 Session 路由（跨会话边界，评审后修复）**：chain 是「当前 Session 的 composer」的 chain，owner 带 `sessionId`；`select` 若无条件返回非 null，编排台视图挂载期间会把**同一个页面上其它 Session 的 composer** 一起抢掉（例如侧栏子会话的只读 composer、或另一个 Session 的 composer 出口）。这是 `ConversationContent`（`ConversationContent.tsx:174-178`）里按 Session 渲染的唯一 chain 出口，不区分 View 也不区分页面上的哪个会话。修复：`activeSessions` 记录正在显示编排台的 Session，`select(owner)` 仅当 `owner.sessionId` 命中时返回 `{ owner: 'orchestrator' }`，否则返回 null（decline）；因此「编排台开着 + 打开侧栏子会话」时子会话的 composer 不受影响。**已知限制**：`select` 语义上是「纯函数」，这里读取的是本插件自己的 mount 注册表（只读、无副作用）；视图 Session 变化时靠 layout effect 的 cleanup/re-claim 触发 chain 重注册，保证选举结果与当前挂载 Session 一致。
@@ -120,16 +120,15 @@ Done in 286ms using pnpm v11.28.5
 
 ### 后续动作
 
-- 宿主重载后按 Step 6 验证三项，截图存 `orchestrator/.tmp/p0-view-*.png`（该目录已被 `.gitignore` 忽略）；同时验证跨会话边界（见未验证项 4/5）。
+- 三项目视验收已由用户完成（2026-11-18 00:00，见结论）；剩余跨会话边界 / 切换会话 / console / 闪动（未验证项 4–7）待补。截图由用户侧留存，本 agent 不代拍、不入库。
 - 若 composerSeat 在接管态仍留下可点击的空壳或渐隐带，Task 2 再决定是否给接管体一个显式高度 0 / pointer-events:none 的占位。
 - Task 3 起用 `renderSlot('orchestrator.panel', …)`（视图已声明该 child，渲染器会注入 `renderSlot` + `SessionProvider`）。
 - P1 正式画布替换 `CanvasP0`，并把硬编码 label 换成 locale 字典；`activeSessions` + `selectComposer` 的 Session 路由必须保留（不要退回无条件 `select`）。
 
-### 未验证项（需宿主重载，全部未验收）
+### 未验证项（宿主重载后剩余；编号保留原清单）
 
-1. **全幅**：打开任意会话 → 顶栏出现「编排台」tab → 点击后内容区被画布占位铺满（不是半屏、`scrollBody` 不出现滚动条）。验收点：`[data-orch-p0="canvas"]` 的 bounding box 应覆盖内容区（约等于 `[data-conversation-region="chat"]` 的区域），`[data-conversation-scroll]` 无滚动条。
-2. **composer 被接管**：编排台 tab 激活时宿主原生 composer 不可见且不占位。验收点：`[data-slot="conversation.composer"]` 内 fallback 锚点（`[data-chain-overlay-fallback="conversation.composer"]`）`display:none`，`.composerSeat` 高度为 0；`window.__orchP0.composerOwned() === true`。
-3. **切回「对话」恢复**：切回「对话」tab 后 composer 恢复原样、视图回到 transcript。验收点：`window.__orchP0.composerOwned() === false`，fallback 锚点回到 `display:contents`。
+**已验证（2026-11-18 00:00 用户目视）**：原 1 全幅（内容区被画布铺满、无滚动条）、原 2 composer 被接管（宿主 composer 不可见且不占位）、原 3 切回「对话」恢复。
+
 4. **跨会话隔离（评审 Important，重载后必测）**：在会话 A 打开「编排台」后，于侧栏打开同一/其它会话的子会话 chat（embedded conversation）：子会话 composer 必须不被编排台接管（只读 composer / 正常 composer 按它自己的 chain 规则显示），不得出现 composer 空白或被隐藏。验收点：子会话的 `conversation.composer` 出口里 fallback/只读接管正常，`select` 对非编排台 Session 返回 null。
 5. **切换会话**：编排台激活时切到另一个 Session，再切回；各 Session 的 composer 只在「该 Session 正显示编排台」时被接管，其余时候恢复。验收点：`window.__orchP0.composerOwned()` 与当前主对话 Session 的视图状态一致。
 6. （附带）console 无插件报错：client 模块加载错误、`select` 校验错误、`conversation.composer` 注册错误。
@@ -278,22 +277,26 @@ recursive render of factory 'conversation.content'
 - `plugin_manager` 重载 `include:orchestrator`（false→true）：`applied`、warnings 空；host 探针 `orch_p0_probe` 重新出现。
 - `POST /orchestrator-p0/create`（curl，`x-orch-session` = 本会话）→ **200 `{ok:true,data:{sessionId}}`**（本机秒级返回）。
 
-**真机未验证项（需用户复测；本 agent 不能操作 DSH GUI）**：
+### 用户真机验收记录（2026-11-18 00:48）
 
-1. 页面刷新后打开「编排台」：画布 + 左上诊断出现，**没有** `recursive render of factory 'conversation.content'` 整屏错误；
-   诊断块新增 `selected node session: 无`、`右栏 tab 已开: 否`。
-2. 点「创建节点会话」→ create 返回后右侧栏**自动出现并聚焦**标题「节点对话」的 tab；诊断变成
-   `selected node session: 有`、`右栏 tab 已开: 是`。
-3. tab 体渲染**宿主 Chat**（`[data-orch-p0="chat-tab"]` 内有 conversation content：子会话持久化历史消息 + 宿主 composer），
-   不是占位/错误；失败时是 `[data-orch-p0="chat-placeholder"]` 或 `[data-orch-p0="chat-error"]`（错误静态化，不白屏）。
-4. 在右栏宿主 composer 发一句 → 子会话有回复（走宿主既有 subagent 通道；Network 里**没有** `/orchestrator-p0/chat`）；
-   停止按钮可用（无 `/orchestrator-p0/abort` 请求）。
+用户复测（真实 GUI，页面刷新后）：**E 方案可用——右栏宿主 Chat 正常**。创建节点会话后右侧栏出现「节点对话」tab，tab 内是宿主 Chat（子会话持久化历史 + 宿主 composer），不是占位/错误；在宿主 composer 发消息能收到回复；画布侧没有 `recursive render of factory 'conversation.content'` 整屏错误。
+
+**已验证（原 1–4，不再列为未验证）**：
+
+1. 页面刷新后打开「编排台」：画布 + 左上诊断出现，无 factory 递归整屏错误。
+2. 点「创建节点会话」→ 右侧栏自动出现并聚焦「节点对话」tab。
+3. tab 体渲染宿主 Chat（子会话历史 + 宿主 composer），不是占位/错误。
+4. 右栏宿主 composer 可发送且有回复（宿主既有 subagent 通道）——「宿主 Chat 正常」覆盖基本收发。
+
+**仍未验证项（保留原编号，供 P1 / 后续复测）**：
+
+4b.（原 4 附带）停止按钮真实中断，以及 Network 里无 `/orchestrator-p0/chat`、`/orchestrator-p0/abort` 请求——未单独取证。
 5. 关掉「节点对话」tab → 点画布「打开节点对话」→ tab 重新出现，历史与输入仍在（重新 retain、重读历史）。
 6. 切走「对话」再切回「编排台」：画布/诊断保留；右栏 tab 若仍开着，重新挂载时重新 retain，无
    `Session reference is not active in this Controller` 报错。
 7. console 无 client 报错：`SlotOwnershipError` / `recursive render` / `Session reference is not active` /
    `sidebarRight: no tab type is registered` 均不应出现。
-8. 回归 P0-2：编排台激活时主会话宿主 composer 仍不可见；切回「对话」恢复；其它 Session 的 composer 不被抢。
+8. 回归 P0-2：编排台激活时主会话宿主 composer 仍不可见、切回「对话」恢复（2026-11-18 00:00 已验）；**其它 Session 的 composer 不被抢**未验。
 9. 右栏窄宽 / 分栏 / 浮动面板下宿主 Chat 是否铺满 tab 体（`chat-tab` 根是 `width/height:100%` 的 flex）。
 10. 页面刷新后（模块级选择丢失）：若右栏 tab 因页面恢复仍在，应显示「还没有节点会话」占位而不是报错；
     重新点「创建节点会话」可再建一个。
@@ -1305,7 +1308,7 @@ v0.3.0 不一致（复审发现）。P0 不修（基准页只验证画布契约�
 - [ ] **右栏宿主 Chat（E）**：节点对话在 `sidebar.right.pane.tab` 的 `kind:'orchchat'` tab；tab 体注册 `key = tab 类型 id` + children（非 root scope），内部 `SessionProvider` + `renderFactorySlot('conversation.content', {variant:'embedded'})`；用 `sessions.retain(SubagentAddress)` 持有子会话。**绝不在 `conversation.view` 内渲染 `conversation.content`**（factory 递归）→ 来源 D2 阻断 / E 方案。
 - [ ] **无浮动面板**：不实现 404 浮动面板、收起 FAB、淡出下沉动画、面板自绘 composer/输入框；原 §11.9 的对话外壳冻结项按 spec v0.3.1 移除或降级 v1.5 → 来源 spec v0.3.1 + E。
 - [ ] **会话选择持久化**：P0 的选中节点只在内存（刷新即丢）；P1 把 `{projectId,nodeId,childSessionId}` 落到项目状态（storageDomain），右栏 tab 恢复时按持久化选择重新 retain → 来源 E 未验证项 10。
-- [ ] **选中联动**：画布选中节点 → 打开/切到「节点对话」tab 并 retain 该节点；关闭 tab 释放；切回不报 `Session reference is not active` → 来源 E 未验证项 2/5/6。
+- [ ] **选中联动**：画布选中节点 → 打开/切到「节点对话」tab 并 retain 该节点；关闭 tab 释放；切回不报 `Session reference is not active` → 来源 E 未验证项 5/6。
 - [ ] **composer 接管收尾**：保留 chain + Session 路由，删除 P0 的 `:has()` CSS 兜底与 `window.__orchP0` 调试入口；label 改 locale 字典 → 来源 P0-2。
 
 ### 执行与安全

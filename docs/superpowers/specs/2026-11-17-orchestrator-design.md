@@ -4,7 +4,7 @@
 > **日期**：2026-11-17
 > **评审依据**：[2026-11-17-orchestrator-review.md](docs/superpowers/specs/2026-11-17-orchestrator-review.md)（105 条原始发现 → 45 条去重结论）
 > **冻结的 UI 契约**：`docs/superpowers/mocks/orchestrator-ui.html`（原型 v0.3.0，含 `window.orchestratorUI` 0.3.0 契约）+ 截图 `shot-orchestrator-v03-focus.jpg`（选中/关系/动作行）、`shot-orchestrator-v03-deselected.jpg`（空白取消）、`shot-orchestrator-v03-lowzoom.jpg`（低缩放降级）、`shot-orchestrator-v03-states.jpg`（六态/快捷键）、`shot-orchestrator-v03-light.jpg`（浅色对比度）、`shot-orchestrator-v03-downstream.jpg`（下游双线）、`shot-orchestrator-v03-container-actions.jpg`（容器动作行/胶囊）。§11 是原型的文字转写，冲突以原型为准并回写本节
-> **目标运行环境**：DeepSeek Harness 0.2.2-rc.1（desktop profile）；事实依据为本机 `app.asar` 解包源码与运行实例实测
+> **目标运行环境**：DeepSeek Harness 0.2.2-rc.2（desktop profile）；事实依据为本机 `app.asar` 解包源码与运行实例实测
 > **插件位置**：`deepseek-harness-plugin/orchestrator/`；npm 包名 `@liyuera/dsh-orchestrator`；界面名「编排台」
 > **参考实现**：`bug-workflow/`（子代理 + storageDomain + 路由）、`code-review/`（preset 只读子代理 + tools.guard + 结构化输出）、`mr-loop/`（宿主只读聚合 + 轮询）、官方 `dsh-client-ui-subagent/`（子会话聊天参照）、`dsh-client-ui-trajectory/`（composer overlay 参照）
 >
@@ -104,7 +104,7 @@
 | 节点 Node | 树上的一个任务/产物/检查/门禁；分容器节点与叶子节点 |
 | 节点会话 Node session | 每个节点自己的 DSH 子会话（`activeSessionId`）；只创建一次、持久存在；承载该节点的执行、对话与证据 |
 | Attempt | 节点会话上的**一个 turn**（一次执行尝试），记录触发方式、规格版本、session/turn 区间、结果与证据 |
-| 基线快照 Baseline | 派发前用私有 git index 生成的树快照 + 路径 hash，用于判定越界与归属 |
+| 基线快照 Baseline | 派发前用**纯 Node 遍历 + 逐文件内容 hash** 生成的排序清单快照（`baselineId = sha256(sort([path\0hash]))`；无 git index/tree/子进程），用于判定越界与归属；`.git` 只 hash `config`、`hooks/` 清单、`info/exclude` |
 | 画布 Canvas | 编排台的全幅无限画布：从左到右的拆解树 + 关系高亮 + 小地图/图例，取代传统会话区域 |
 | 面板 Panel | 节点对话承载：v0.3.1 起为**右栏宿主 Chat pane**（原 404px 悬浮面板/FAB 在 P0 证伪后移除或降级 v1.5）；pane 内消息流与 composer 全由宿主渲染 |
 | 计划审批节点 | 计划校验通过后自动生成在根下的 `gate` 节点（`system=true`），详情 tab 内批准/驳回 |
@@ -288,14 +288,16 @@ Attempt = {
   failure?,                                // { code, message } 静态文案
   cost: { tokensIn, tokensOut, ms },
   evidence: {
-    baselineId,                            // 私有 index 快照 id
+    baselineId,                            // 排序清单 hash（纯 Node；无 git index/tree）
     files: string[], diffStat,
     deleted: string[], renamed: [{from,to}],
     outOfScope: string[],                  // scope 之外的改动（foreign change 也可能属于并发 worker）
     foreignChanges: string[],              // 无法归属给本 attempt 的改动 → 事件 + 门禁，不直接判违规
     checks: [{ name, command, exitCode, outputTail }],
     violations: string[],                  // 明确归属本节点且越界的路径
-    gitConfigHash,                         // .git/config|hooks 基线 hash
+    gitConfigHash,                         // .git/config 全文 hash
+    gitHooksHash,                          // .git/hooks/ 清单 hash（name/内容/链接，≤200 项）
+    gitInfoExcludeHash,                    // .git/info/exclude 全文 hash
     redacted: number                       // 脱敏命中数
   }
 }
@@ -307,7 +309,9 @@ Attempt = {
   - `attemptsBudgetCounted`：消耗预算的执行（录制且占用 worker/checks 资源；容量等待与驱动离线不计）。
   - 卡片「尝试 x/y」= `attemptsRetryCounted / maxAttempts`；`budgetUsed` 用 budgetCounted。
 - 证据只保留有界内容（diffStat、文件清单、命令末 200 行、结果摘要 ≤4000 字、token 计数）；完整 diff 不落库。
-- 基线快照：派发前 `git add -A`（私有 `GIT_INDEX_FILE`）+ `write-tree`，结束后 `diff-tree`；路径逐个 hash（realpath 后）；工作区外哨兵 hash；`.git/config|hooks` hash。宿主 git 固定 `GIT_CONFIG_COUNT=0 / GIT_CONFIG_GLOBAL=/dev/null / GIT_TERMINAL_PROMPT=0 / core.fsmonitor=false / core.hooksPath=`。
+- 基线快照（P0-6 实测形态）：纯 Node 遍历工作区生成排序清单 + 每文件内容 sha256，`baselineId = sha256(sort([path\0hash]))`；**无 git 子进程、无 index/tree、无 `git add -A`/`write-tree`/`diff-tree`**。普通文件记内容 hash + size；symlink 按目标记 `link:<linkText>:<目标内容 hash>` 或 `linkdir:<linkText>:<有界清单>`；`.git` 只 hash `config` 全文、`hooks/` 清单、`info/exclude`；默认不读 `.gitignore` 且跳过 `node_modules`（`includeIgnoredDirs:true` 才纳入）；scope glob 支持 `**`（跨目录）、`*`（不跨 `/`）、`?`。
+- attempt 结束：重新全量遍历并按路径内容差算「新增 / 内容变 / 删除」（不是 `git diff-tree`）；与 `scope` 比对：scope 内 → `files`；scope 外 → `outOfScope`。**P0 阶段不做归属**：`outOfScope = violations = foreignChanges`；P1 再按时间窗 / scope 租约 / `mtime` + `realpath` 工作区边界检查拆成 `violations`（明确本节点越界 → `blocked(scope-violation)` + 门禁）与 `foreignChanges`（无法归属 → 事件 + 门禁提示，不直接判违规）。
+- P0 实现**不调用任何 git**；git 环境净化（`GIT_CONFIG_COUNT=0` 等）只在测试 setup 建仓库时使用。P1 若改为只读 `git ls-files --cached --others --exclude-standard` 枚举，再按只读方式固定 git 环境（见 P0-6 未验证项）。
 - 每个节点保留最近 5 次 attempt 的完整证据；更早的只保留摘要；入库前按密钥模式脱敏。
 
 ### 5.6 节点会话、焦点与线程
@@ -591,8 +595,8 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 
 **节点会话**（§10.3）：首次需要时创建一次，之后每个 attempt 都是该会话上的一个 turn：
 
-- 热路径：会话 agent 仍 live → `agent.followup({role:'user', content})`；
-- 冷路径：会话已卸载 → `ctx.agents.resume({sessionId, ...})` 后再 followup；
+- 热路径：会话 agent 仍 live → `subagents.sendMessage(sender, sessionId, content, {signal})`（manager 内部转 `agent.followup`）；
+- 冷路径：会话已释放 → 仍用 `subagents.sendMessage(...)`（manager 内部 `restoreTarget()` 冷恢复后投递）；**确需裸 resume 时**字段是 `agents.resume({resumeSessionId, ...})`，但 subagent-owned session 不要裸 resume（session-controller 抛 `ApiSessionSubagentOwnership`，P0-1）；
 - 会话创建后**首轮 READY 前后**显式写 `session.append('sandbox/mode', {mode:'workspace-write'})`（`setSandboxMode` 的等价实现；cwd = 项目工作区；两段式见 P0-4），审批策略保持 `never`（子会话固定策略）；
 - 每次 attempt 记录 `sessionId + turnStart..turnEnd`。
 
@@ -620,13 +624,13 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 }
 ```
 
-**基线证据**（不依赖模型自述）：
+**基线证据**（不依赖模型自述；P0-6 实测形态，细节见 §5.5）：
 
-- 派发前：私有 `GIT_INDEX_FILE` 执行 `git add -A` + `write-tree` 生成基线；逐路径 hash；工作区外哨兵 hash；`.git/config|hooks` hash。
-- attempt 结束：`diff-tree` 得出文件清单/删除/重命名/diffStat；与 `scope` 比对：
-  - `scope` 内改动 → 归属本 attempt；
-  - `scope` 外改动 → 归入 `outOfScope`，再按时间/文件 hash 判断能否归属：能 → `violations`（`blocked(scope-violation)` + 人工门禁，不自动修复）；不能（并发 worker 或 checks 写入）→ `foreignChanges`（事件 + 门禁提示，不直接判违规）。
-- 宿主只读 git，不执行任何写操作；GIT 环境变量固定净化（见 5.5）。
+- 派发前：纯 Node 遍历工作区，记排序清单 + 每文件内容 sha256（`baselineId = sha256(sort([path\0hash]))`）；**不调用 git**（无 `git add -A`、私有 `GIT_INDEX_FILE`、`write-tree`）；`.git` 只 hash `config` 全文、`hooks/` 清单、`info/exclude`；symlink 与 ignored 目录口径见 §5.5。
+- attempt 结束：重新全量遍历后按路径内容差算「新增 / 内容变 / 删除」；与 `scope` 比对：
+  - `scope` 内改动 → 归属本 attempt（`files`）；
+  - `scope` 外改动 → `outOfScope`；**P0 阶段不做归属**：`outOfScope = violations = foreignChanges`；P1 再按时间窗 / scope 租约 / `mtime` + `realpath` 工作区边界拆 `violations`（`blocked(scope-violation)` + 人工门禁，不自动修复）与 `foreignChanges`（事件 + 门禁提示，不直接判违规）。
+- P0 实现无任何 git 调用；git 环境净化只在测试 setup 建仓库时使用。P1 改为只读 `git ls-files` 枚举时再按只读方式固定 git 环境。
 
 ### 8.4 验收
 
@@ -701,7 +705,7 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 
 - 驱动租约：驱动会话在宿主注册时心跳（30s），90s 过期；人工动作要求 `sessionId === lease.sessionId`，否则返回 `not-driver`。
 - 派发前 `agents.get(driverSessionId)` 校验；离线 → 不派发、不耗预算、提示打开驱动会话。
-- 节点会话是独立 agent：驱动会话关闭后仍可查看历史；冷会话通过 `agents.resume` 唤醒（P0 验证 preset 重挂）；不能唤醒时面板显示「会话已休眠，重新唤醒」。
+- 节点会话是独立 agent：驱动会话关闭后仍可查看历史；冷会话通过 `subagents.sendMessage` 冷恢复唤醒（P0-1；确需裸 resume 时用 `resumeSessionId`）；不能唤醒时 pane 显示「会话已休眠，重新唤醒」。
 - v1 不做后台 agent（v1.5 研究无人值守方案）。
 
 ## 9. 影响传播
@@ -761,7 +765,7 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 `startActivation` 的真实语义是**新建一个 continuable 子会话并跑它的首个 turn**（`dsh-subagent/src/types.ts:29-46`、`manager.ts:330-395`），不能用来"在已有节点会话里跑一个 turn"。因此 v0.3 改为：
 
 - **节点会话只创建一次**，统一经 `ensure-session`（§10.2）：默认 `startActivation` continuable；P0 若失败改 `agents.create` + `agentPresets.mount`；preset 与沙箱在创建时一次完成；
-- **每个 attempt = 该会话上的一个 turn**：热路径 `agent.followup`，冷路径 `agents.resume` → followup；
+- **每个 attempt = 该会话上的一个 turn**：统一用 `subagents.sendMessage(sender, sessionId, content, {signal})` 投递（live 内部 followup、已释放内部冷恢复）；确需裸 resume 时 `agents.resume({resumeSessionId, ...})`，subagent-owned session 不要裸 resume；
 - 结构化结果用常驻工具 `orch_submit_result`，宿主从 tool result 事件绑定当前 attempt（不再依赖 `outputSchema`）；
 - 会话是持久的：关面板、切节点、插件重载都不销毁；重试默认复用同一会话。
 
@@ -785,14 +789,16 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 
 ### 10.3 Attempt 生命周期
 
-1. 调度器选中节点 → `ensure-session`（唯一创建路径：默认 continuable 子会话 `origin:'subagent'`、cwd=工作区；同一调用内 `agentPresets.mount` + 显式 pin `workspace-write`（`session.append('sandbox/mode')`，P0-4 要求首轮 READY 前后两段式），P0 失败改 `agents.create` 路线）。
+1. 调度器选中节点 → `ensure-session`（唯一创建路径：`subagents.startActivation(...)` 创建 continuable 子会话 `origin:'subagent'`、cwd=工作区，创建返回 **`activation.childId`**（`SessionId`；rc.2 没有 `childSessionId`/`sessionId` 字段，P0-1）；同一调用内 `agentPresets.mount` + 显式 pin `workspace-write`（`session.append('sandbox/mode')`，P0-4 要求首轮 READY 前后两段式），P0 失败改 `agents.create` 路线）。
 2. 生成基线快照 → 组装 prompt → 开 turn：
-   - 热：`agent.followup`；
-   - 冷：`agents.resume({sessionId, setup})` 后 followup；
+   - 热（live）：`subagents.sendMessage(sender, childId, content, {signal})`（manager 内部转 `agent.followup`）；
+   - 冷（turn 结束已自然释放）：优先同一 `subagents.sendMessage(...)` 冷恢复；确需裸 resume 时 `agents.resume({resumeSessionId: childId, ...})`，subagent-owned session 不要裸 resume（P0-1）；
    - 记录 `turnStart`。
 3. 模型调用 `orch_submit_result` → 宿主捕获结构化结果；turn 结束记录 `turnEnd`。
 4. 跑 checks（沙箱）→ after 证据 → 归属判定 → 状态迁移（CAS）。
 5. 写 `attempts`（含 token 成本）；失败走 8.5。
+
+- **`delivery:'caller'` 的 continuable 子会话会在 turn 结束且 inbox 为空时自然释放 live agent/manager residency**；因此第二次及以后的 followup 实际都走冷恢复（P0-1 实测 `wasLive=false`、`turns 1→2`），这是既定行为而不是异常。
 
 - **重试默认同会话**：把上次失败证据作为新 user 消息注入；`retry-new-session` 则新建会话并切换 `activeSessionId`。
 - **用户中止**：面板停止 → abort 当前 turn，`stopReason='user-abort'`，节点置 `blocked(user-abort)`（可重新派发，不消耗 `maxAttempts`）。
@@ -858,7 +864,7 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 ### 11.1 注册与占位
 
 - `conversation.view` 列表槽，id `orchestrator`，label「编排台」，order 20（对话 0 / 轨迹 10 / 编排台 20）。
-- 全幅接管：视图根使用 composer overlay 约定（`data-conversation-composer-overlay`）铺满内容区；编排台**不使用**宿主 composer，通过注册 **`conversation.composer` chain** 在 active view === `orchestrator` 时返回 `null` 接管（**不要挂载时改宿主 DOM**）。
+- 全幅接管：视图根使用 composer overlay 约定（`data-conversation-composer-overlay`）铺满内容区；编排台**不使用**宿主 composer，通过注册 **`conversation.composer` chain**（合法形状 `select` + `priority`；**在视图 mount 时注册、unmount 时注销**；`select` 按 `owner.sessionId` 过滤，只接管正在显示编排台的 Session）在编排台视图激活时返回 `null` 接管 composer（**不要挂载时改宿主 DOM**）。
 - 侧栏会话历史与顶栏 view tabs 保持宿主原样。
 - 退化路径：`conversation.view` 不可用 → 右栏 tab；composer chain 不可用 → 保留宿主 composer 但禁用并下移画布（布局另算）。
 
@@ -1224,12 +1230,12 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 | `GET /scan?sessionId=` | 空态工作区画像 |
 | `POST /project` | create/open/attach/detach |
 | `POST /focus` | 记录会话选中节点（面板开合是客户端状态） |
-| `POST /node-chat` | `{sessionId,nodeId,text,expectedVersion}` → 宿主 followup（冷则 resume） |
-| `POST /node-abort` | 中止当前 turn |
+| `POST /node-chat`（**不实现**） | P0 临时 dev 路由（实际路径 `/orchestrator-p0/chat`，P1 删除）；E 方案下节点对话走右栏宿主 Chat，**不需要**此路由 |
+| `POST /node-abort`（**不实现**） | P0 临时 dev 路由（实际路径 `/orchestrator-p0/abort`，P1 删除）；E 方案下中止由右栏宿主 composer 直接处理，**不需要**此路由 |
 | `POST /action` | `{sessionId, action, payload, actionId, expectedVersion}`：start/pause/resume/stop/continue/retry/retry-new-session/cancel/approve-plan/reject-plan/approve-gate/reject-gate/approve-proposal/reject-proposal/snooze-proposal/apply-impact/reject-impact/patch-node/reorder |
 | `GET /health` | 版本与时间 |
 
-- **鉴权**：通道自带 Host/Origin 围栏与客户端认证；额外要求启动期随机 bearer（经客户端 bootstrap 注入，不进 shell env）；每个 handler 校验 `sessionId` 所属会话 `header.cwd` realpath === `project.workspacePath`，否则 404。
+- **鉴权（P0-3 实测）**：官方通道认证（carrier 层签名 cookie；裸 curl 401、跨站 Origin/Host 403）即 bearer，**不再自造启动期 bearer**（进程级 secret 无法区分调用者）；每个 handler 另做 payload 级 session 归属校验：`sessionId` 所属会话 `header.cwd` realpath === `project.workspacePath`，且目标子会话与调用会话的父子关系成立，否则 403/404。
 - 写动作必须带 `expectedVersion`（快照版本）与 `actionId`；`actionId` 账本 ≥5000 且效果幂等。
 - 错误静态化；body 上限 48KiB（快照响应 ≤200KB）。
 
@@ -1241,7 +1247,8 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 | `session/event`（`{global:true}`） | `turn/start`/`user/message`/`assistant/message` → 按 `sessionIndex` 绑定 nodeId、写线程摘要、绑 attempt |
 | `agent/disposed` / 插件卸载 | 清理会话级注册；running attempt 标 `interrupted`；`ctx.effect` 里注册的监听器双路径清理 |
 | `systemPrompt.section` / `.context` | 驱动会话：playbook + 项目摘要/待办提议（≤1500 字）；节点会话：节点 intent/验收/scope/上游产物摘录（随版本刷新） |
-| `agent.followup` | 通知并唤醒主 agent / 节点会话 |
+| `subagents.startActivation` | 创建节点会话；返回 **`activation.childId`**（`SessionId`；rc.2 没有 `childSessionId`/`sessionId` 字段，P0-1） |
+| `subagents.sendMessage` / `agent.followup` | 节点会话投递/唤醒用 `subagents.sendMessage(sender, sessionId, content, {signal})`（live 内部 followup、已释放内部冷恢复，P0-1）；驱动会话通知唤醒用 `agent.followup` |
 | `agent.ctx.tools.restrict({allow})` | preset 白名单（宿主强制） |
 | `tools.guard` | 仅拒绝已知危险工具与结构化参数（`run_in_background`）；不当安全边界 |
 | `sandbox` / `setSandboxMode` | 节点会话显式 pin `workspace-write`（`session.append('sandbox/mode')`）；checks 同沙箱 |
@@ -1284,16 +1291,16 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 
 ## 15. 分期与验收
 
-### 15.1 P0 探针（先验证，再开工；全过才进 P1）
+### 15.1 P0 探针（结论回写后进 P1）
 
 | 顺序 | 探针 | 验什么 | 失败退路 |
 | --- | --- | --- | --- |
-| P0-1 | **节点会话全链路** | 创建一次（`startActivation` continuable 或 `agents.create`+preset mount）→ 面板内嵌 → 发消息 → 中止 → 二次 followup（热）→ 冷 `resume` 后 followup → 会话列表可见 | 退化为"每 attempt 新建会话 + 对话只读回看"，D1 改 b |
-| P0-2 | **composer chain** | active view=orchestrator 时接管 composer 返回 null；切回对话恢复 | 保留宿主 composer 但禁用+画布下移 |
+| P0-1 | **节点会话全链路** | 创建一次（`startActivation`，返回 `activation.childId`）→ 节点对话（E：右栏宿主 Chat）→ 发消息 → 中止 → 二次 followup（`subagents.sendMessage`，实测为冷恢复）→ 会话列表可见 | 退化为"每 attempt 新建会话 + 对话只读回看"，D1 改 b |
+| P0-2 | **composer chain** | 视图 mount 时注册 chain、按 `owner.sessionId` 拦截；编排台激活时 composer 被接管，切回对话恢复 | 保留宿主 composer 但禁用+画布下移 |
 | P0-3 | **connection.fetch 鉴权边界** | 本机 `curl` 无 bearer/无客户端认证必须被拒；`/api/orchestrator/*` 可达；body 限额生效 | 自建 webServer + 全量自校验（安全项自实现） |
-| P0-4 | **沙箱、env 与守卫** | 节点会话 `setSandboxMode('workspace-write')` 后写 `~/.dsh`、`.git/config`、工作区外文件被拒；`env \| grep DSH_` 为空；`run_in_background` 被 guard 拒绝 | env 机制不可行则降级「仅 checks 净化」+ UI 明示；沙箱不可行则独立 OS 用户/容器（或降级并明示风险） |
+| P0-4 | **沙箱、env 与守卫** | 节点会话显式 pin `workspace-write` 后写 `~/.dsh` 被拒、workspace 内写成功；非 `DSH_*` 的 credential 形变量为 0（`DSH_*` 为受管注入、应非空）；`run_in_background` 被 guard 拒绝 | env 机制不可行则降级「仅 checks 净化」+ UI 明示；沙箱不可行则独立 OS 用户/容器（或降级并明示风险） |
 | P0-5 | **容量与成本** | 读运行实例 `maxActiveSubagents`（20）；`TokenMeter` 能按 attempt 读数；code-review 是否对子会话触发 | token 预算降级为软上限 + 提示 |
-| P0-6 | **基线证据** | 私有 index 快照 + 5 种绕过（symlink/已脏/ignore/.git config/工作区外）各有回归；并发 worker 下 foreignChange 可识别 | 退化为 scope 交集 + 人工抽查，UI 明示证据可信度 |
+| P0-6 | **基线证据** | 纯 Node 清单 hash（`baselineId = sha256(sorted path\0hash)`，无 git index/tree）+ 5 种绕过（symlink/已脏/ignore/.git config/工作区外）各有回归；并发 worker 下 foreignChange 可识别 | 退化为 scope 交集 + 人工抽查，UI 明示证据可信度 |
 | P0-7 | **画布性能与契约** | 200 卡片全量渲染 + 自适应量高收敛；平移缩放 60fps；`data-*` 三轴可断言；theme token 映射 | 视口裁剪；节点上限 100 |
 
 > 探针合并执行（P0-1 与 P0-2/P0-3 同一会话内串起来），产出 `docs/superpowers/spikes/…` 报告；任一失败必须在实施计划里改路线。
