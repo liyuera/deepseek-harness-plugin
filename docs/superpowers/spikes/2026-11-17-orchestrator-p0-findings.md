@@ -341,9 +341,9 @@ Done in 286ms using pnpm v11.28.5
    细节只写宿主 logger 且只到 **code 级**（`orchestrator/spike/routes.js:logProbeFailure`，不写 message / sessionId / 文本）。
    成功响应也只白名单字段：`create → {ok,data:{sessionId}}`、`chat → {ok,data:{sessionId,messageId,newTurn}}`，
    不透传探针 data（session facts / lastAssistantText 等）。
-4. **client M1**：`requestJson` 加 `AbortController` + 超时（create/abort 10s；**chat 95s**，必须覆盖探针自身 90s 的
-   「等新 turn 结束」窗口，否则长回复会被客户端提前 abort 而误报失败）；发送按钮在「发送中/中止中」禁用，
-   停止按钮只在「中止中」禁用（发送中必须可点，否则长 turn 无法中止）。
+4. **client M1**：`requestJson` 加 `AbortController` + 超时（**这里的 10s/95s 在用户实测修复轮被推翻，最终值见下节**：
+   create 150s / chat 150s / abort 30s）；发送按钮在「发送中/中止中」禁用，停止按钮只在「中止中」禁用
+   （发送中必须可点，否则长 turn 无法中止）。
 5. **client M3**：删掉死代码（模块级 `setPhase`、retain 效果里重复的 `panelDebug.nodeSessionId` 赋值）；unmount 时把
    `panelDebug.nodeSessionId` 一并复位。
 6. **M7 DNS rebinding**：浏览器要写这些路由必须先过 CORS preflight——`x-orch-session` 是自定义头、
@@ -362,6 +362,44 @@ Done in 286ms using pnpm v11.28.5
 - 响应形状：`/create` 成功只有 `{ok,data:{sessionId}}`；`/chat` 成功只有 `{ok,data:{sessionId,messageId,newTurn}}`（无探针 facts）；
 - client 离线 harness 复跑仍 **38 项全 PASS**。
 
+### 用户实测修复轮（可观测 + 健壮性）
+
+**用户实测反馈**：刷新后打开「编排台」看不到面板/子会话/消息/停止按钮；在编排台输入的消息出现在**主会话**中；
+create 失败时界面没有任何显眼反馈（踩中评审 N1：client create 超时 10s < 宿主首轮预算 90s）。
+
+**修复**（`orchestrator/client.js` + `orchestrator/spike/routes.js`）：
+
+1. **面板常驻**：视图一挂载就渲染 440px 面板外壳（right 16 / top 70 / bottom 16），header 显示「节点会话 / 未创建 / phase」；
+   没有节点会话时面板内是占位 + 「创建节点会话」按钮（`data-orch-p0="panel-placeholder"` / `panel-create`），
+   不再只靠画布中央按钮；retain 成功后同一面板内换成 `EmbeddedChat` + 自绘 composer。创建失败/retain 失败直接显示在
+   面板错误条（`data-orch-p0="panel-error"`）里。
+2. **composer 接管兜底**：保留 `conversation.composer` chain；同时在视图根渲染 `<style>`（随 mount/unmount 生效），
+   用 `[data-conversation-scroll]:has([data-orch-p0="view"]) [data-composer-seat]` 只隐藏「包含编排台视图的主对话」的宿主
+   composer（属性已核对源码 `ConversationContent.tsx:185/202`：`data-composer-seat=""` / `data-conversation-region="composer"`）。
+   chain 失效/注册失败时宿主 composer 也看不见、点不到；侧栏/内嵌会话的 composer 不受影响（它们的 scrollBody 不含本视图）。
+3. **超时事实（N1/N2 修正）**：`create 150_000ms`、`chat 150_000ms`、`abort 30_000ms`。依据：
+   - create 的 host 探针等首轮最多 90s，随后还要读 2~3 次 `sessionQuery`（每次最长 20s），所以 120s 只是下限；
+   - chat 的 host 探针等「新 turn 结束」最多 90s + 同样的 session 读取；
+   - abort 是 `manager.interrupt` 的 fire-and-return 信号，30s 足够。
+   **不再写「10s 足够」**：10s < 90s 首轮预算，必然在真实模型延迟下超时（用户实测踩中）。
+4. **可见诊断**：左上角常驻 `[data-orch-p0="debug"]`（pointerEvents:none）实时显示
+   `sessionId 有/无 · sessions 服务 有/无 · chain 接管 开/关 · phase · error · reference 有/无`；
+   渲染异常用 `P0ErrorBoundary`（class component）兜住，显示 `[data-orch-p0="fatal"]` + 错误 message + 「重试渲染」按钮，
+   不白屏。诊断/兜底均为 P0 临时物，P1 删除。
+5. **abort 对根会话假成功（N4）**：`/abort` 在 `interrupt` 前先做 `assertDirectChild`（持久化 `header.parentSession === caller.id`）。
+   根会话没有 `parentSession` → `403 not-descendant`；不再出现 manager 对非 resident 目标的 200 no-op 假成功。
+
+**用户实测修复轮验证**（fiber 重载后；不记录会话 id）：
+
+- `node --check` 三文件通过；client 离线 harness 扩到 **49 项全 PASS**（新增：面板常驻/占位、debug 六项、chain 兜底 CSS、
+  慢 create 12s 回归、unmount/remount）。
+- `POST /orchestrator-p0/create` → `200 {ok:true,data:{sessionId}}`（本机实测 ~0.9s；本环境模型快，curl 无法自然造出 >10s，
+  **>10s 等待由 harness 的 12s 延迟 create 响应验证**：旧 10s 超时会 abort，新 150s 下成功且 error=null）。
+- `/abort` 授权矩阵（含 N4）：无 caller / 错 caller / unknown target → `409 agent-offline`；自中止 → `403 cannot-cancel-self`；
+  **caller=子会话 A 中止根会话（本会话）→ `403 not-descendant`**（旧实现会 200 no-op）；caller=A 中止兄弟 B → `403 not-descendant`；
+  caller=编排台会话中止 A/B → `200 {ok:true}`（宿主通知「was stopped before it finished」，真实生效）。
+- `/chat` 成功响应仍只 `{sessionId,messageId,newTurn}`。
+
 ### 后续动作（P1）
 
 - **发送/中止的正式路线**：P1 用 `connection.fetch` + 远端授权（Task 4），走宿主官方的 addressed-subagent 通道
@@ -372,20 +410,24 @@ Done in 286ms using pnpm v11.28.5
   并把内嵌 composer 从「CSS 隐藏」升级为「注册子会话自己的 composer chain 接管」（这样能复用宿主的输入态/键盘/附件能力）。
 - 不要把 `activeSessions`/`selectComposer` 的 Session 路由退回无条件 `select`（P0-2 的评审结论仍然成立）。
 
-### 未验证项（需宿主重载 / 页面刷新后验收，全部未验收）
+### 未验证项（需宿主重载 / 页面硬刷新后验收，全部未验收）
 
-1. 浏览器 client 模块是否加载了本次新代码（`window.__orchP0.panelState` 存在、`version:'0.0.0-p0'`）。
-2. 点「创建节点会话（P0 探针）」→ 面板出现（`[data-orch-p0="panel"]`，440px/右侧），且**能看到子会话的历史对话**（不是空白）；
-   验收辅助：`[data-orch-p0="panel"] [data-conversation-region="chat"]` 存在且高度 > 0。
-3. 面板输入框发一条 → 面板里出现用户消息 + assistant 回复（宿主渲染）；`window.__orchP0.panelState()` 的 `lastSend.ok === true`。
-4. 子会话回复中/长回复时点「停止」→ turn 中止且不崩；无 live agent 时显示 `agent-offline` 静态错误（预期）。
+1. **面板常驻**：刷新页面 → 打开「编排台」→ 无需任何点击就应看到右侧 440px 面板（`[data-orch-p0="panel"]`），
+   面板内有占位文案 + 「创建节点会话」（`[data-orch-p0="panel-placeholder"]` / `panel-create`）。
+2. **诊断块**：左上角 `[data-orch-p0="debug"]` 出现，显示 `sessionId 有 · sessions 服务 有 · chain 接管 开/关 · phase · error · reference 有/无`；
+   `chain 接管` 若显示「关」而 composer 仍被隐藏，说明 CSS 兜底生效（记录 console 是否有 chain 注册错误）。
+3. **点面板内「创建节点会话」** → 面板进入「创建中…」最终 `phase: ready` + `reference: 有`，内嵌聊天出现（不是空白）；
+   验收辅助：`[data-orch-p0="panel"] [data-conversation-region="chat"]` 存在且高度 > 0。创建慢（>10s）时不再报超时。
+4. **主会话 composer 不可见**：编排台激活时页面底部宿主 composer 不可见、点不到；输入只出现在面板自绘 composer 里，
+   发一条后消息出现在面板内（不是主会话）；`panelState().lastSend.ok === true`。
+5. **停止**：子会话回复中/长回复时点「停止」→ turn 中止且不崩；无 live agent 时面板显示 `agent-offline` 静态错误（预期）。
    验收辅助：`panelState().lastAbort`。
-5. 切走「对话」tab 再切回「编排台」→ 面板与消息仍在（重新 retain 重读历史）；`panelState().referenceHeld === true`。
-6. 内嵌内容自带的 composer 被隐藏（面板里只有自绘 input + 发送 + 停止，没有第二个输入框/模型选择器）。
-7. 回归 P0-2：编排台激活时宿主 composer 仍被接管、切回「对话」恢复、其它 Session 的 composer 不被抢。
-8. console 无 client 报错（`renderFactorySlot` / `SessionProvider` 装配错误、retain 失败、SlotOwnershipError）。
-9. 浏览器侧 `sessions.retain` 是否真实成功（离线 harness 只覆盖调用形状）：失败时面板不出现、左下角显示 `retain 失败：…`；
-   需要确认 addressed 会话在真实 client 端 open 不会因授权/迁移失败。
+6. **切 tab**：切走「对话」再切回「编排台」→ 面板与消息仍在（重新 retain 重读历史）；`panelState().referenceHeld === true`。
+7. **内嵌自带 composer 被隐藏**（面板里只有自绘 input + 发送 + 停止，没有第二个输入框/模型选择器）。
+8. **回归 P0-2**：切回「对话」后宿主 composer 恢复；其它 Session（侧栏子会话等）的 composer 不被本插件隐藏/抢占。
+9. **错误不白屏**：人为让渲染出错（P0 不易触发）时画布显示 `[data-orch-p0="fatal"]` + 「重试渲染」，不是白屏。
+10. console 无 client 报错（`renderFactorySlot` / `SessionProvider` 装配错误、retain 失败、SlotOwnershipError）。
+11. 浏览器侧 `sessions.retain` 是否真实成功（离线 harness 只覆盖调用形状）：失败时面板不消失、错误条显示 `retain 失败：…`。
 
 ## 复用结论
 

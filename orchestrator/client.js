@@ -1,14 +1,18 @@
 /**
- * 编排台 client 半边 —— P0 spike（Task 1 视图 + composer chain；Task 3 内嵌子会话面板）。
+ * 编排台 client 半边 —— P0 spike（Task 1 视图 + composer chain；Task 3 内嵌子会话面板；
+ * 用户实测修复轮：面板常驻 + composer CSS 兜底 + 可见诊断 + 超时修正）。
  *
- * 本模块只做四件事（探针/路由的生命周期证据见 findings）：
+ * 本模块只做五件事（探针/路由的生命周期证据见 findings）：
  *   1. 注册全幅 `conversation.view`（id `orchestrator`，顶栏「编排台」tab）；
  *   2. 通过 `conversation.composer` chain 在编排台视图挂载期间接管宿主 composer；
- *   3. **D2 面板内嵌**：拿到 host 建好的节点子会话 id 后，用 `sessions.retain()`
- *      持有它，再套 `SessionProvider` + `renderFactorySlot('conversation.content')`
- *      渲染「该子会话的宿主聊天」；自绘 composer 经 host 的临时 dev 路由
- *      （`/orchestrator-p0/{create,chat,abort}`）把发消息/中止交给 Task 2 探针。
- *   4. 暴露 `window.__orchP0`（含 `panelState()`）作为调试入口。
+ *      并用视图内 `<style>` 做**兜底隐藏**（chain 失效也不让用户误在主会话里输入）；
+ *   3. **常驻面板**：视图一挂载就显示右侧面板外壳；没有节点会话时面板里显示占位 +
+ *      「创建节点会话」，拿到 host 建好的子会话后用 `sessions.retain()` + `SessionProvider`
+ *      + `renderFactorySlot('conversation.content')` 内嵌该子会话的宿主聊天；
+ *   4. 自绘 composer 经 host 的临时 dev 路由（`/orchestrator-p0/{create,chat,abort}`）
+ *      把发消息/中止交给 Task 2 探针；
+ *   5. 暴露 `window.__orchP0`（含 `panelState()`）与左上角 `data-orch-p0="debug"` 诊断块，
+ *      并用 error boundary 把渲染异常显示到画布上（不白屏）。诊断是 P0 临时物，P1 删除。
  *
  * 与 brief 的差异（按 0.2.2-rc.2 实际契约实现，依据见 findings 文档）：
  *   - `sessions.retain(target, options)` 的 target 既可以是 SessionId，也可以是
@@ -23,8 +27,7 @@
  *     （本视图声明的 `orchestrator.panel` 是 session 作用域，因此三件套成立。
  *     若把 children 删掉，SessionProvider 会变成 undefined）。
  *   - 内嵌 `conversation.content`（`variant:'embedded'`）会连带渲染**子会话自己的
- *     composer**；P0 用一段 scoped CSS 把 `[data-composer-seat]` 隐藏，让输入只走
- *     自绘 composer（P1 可改为注册子会话自己的 chain 接管）。
+ *     composer**；P0 用 scoped CSS 把 `[data-composer-seat]` 隐藏，让输入只走自绘 composer。
  *   - chain 注册字段是 `select` + `priority`，不是 `key`；chain 条目没有 `key`/`id`。
  *   - chain 选举只看 Session、不看当前 View，所以本模块在编排台视图 mount/unmount
  *     上注册/注销 chain 条目；`select` 还必须按 Session 过滤，避免抢同一页面里
@@ -52,13 +55,15 @@ window.__ModuleLoader__.load({
     }
 
     // ───────────────────────── panel state / debug ─────────────────────────
-    // `window.__orchP0.panelState()` 读的值。只记调试用的阶段/结果，不写任何日志；
-    // 节点会话 id 只在 window 调试对象里出现（不进 findings / commit / 控制台日志）。
+    // `window.__orchP0.panelState()` 与左上角诊断块读的值。只记调试用的状态，
+    // 不写任何日志；节点会话 id 只出现在 window 调试对象里（不进 findings / commit）。
     const panelDebug = {
       phase: 'idle',
       nodeSessionId: null,
       referenceHeld: false,
+      chainActive: false,
       error: null,
+      fatal: null,
       lastSend: null,
       lastAbort: null,
     }
@@ -87,21 +92,25 @@ window.__ModuleLoader__.load({
       return `${code}: ${message}`
     }
 
-    /** dev 路由默认超时：create/abort 都是纯宿主操作，10s 足够（避免 in-flight 永久锁死）。 */
-    const REQUEST_TIMEOUT_MS = 10_000
     /**
-     * chat 的超时要覆盖探针自身的等待窗口（探针等「新 turn 结束」最多 90s，
-     * `orchestrator/spike/probes.js` 的 90_000ms）。这里留 5s 余量；不能用 10s，
-     * 否则长回复会被客户端提前 abort（消息其实已送达，但面板会误报失败）。
+     * 超时必须覆盖 host 探针自己的预算，不能只看本地网络：
+     * - create：探针等子会话**首轮**最多 90s（`probes.js` 的 first-turn 90_000），随后还要读
+     *   2~3 次 sessionQuery（每次最长 20s），所以 120s 只是下限；这里给 150s。
+     * - chat：探针等「新 turn 结束」最多 90s + 同样的 session 读取，给 150s。
+     * - abort：纯 cancel 信号（manager.interrupt 是 fire-and-return），30s 足够。
+     * 之前 create 用 10s 会必然超时（用户实测踩中 N1），不要回退。
      */
-    const CHAT_TIMEOUT_MS = 95_000
+    const DEFAULT_TIMEOUT_MS = 30_000
+    const CREATE_TIMEOUT_MS = 150_000
+    const CHAT_TIMEOUT_MS = 150_000
+    const ABORT_TIMEOUT_MS = 30_000
 
     /**
      * 打 host dev 路由并返回解析后的 JSON body（形状 `{ok, code?, message?, data?}`）。
      * 网络失败、超时、非 JSON、非对象一律转成同形的静态失败对象，调用方只判断 `ok`。
      * 每次请求都有 AbortController + 超时，响应回来后清掉 timer。
      */
-    async function requestJson(url, init, timeoutMs = REQUEST_TIMEOUT_MS) {
+    async function requestJson(url, init, timeoutMs = DEFAULT_TIMEOUT_MS) {
       const controller = typeof AbortController === 'function' ? new AbortController() : undefined
       const timer = controller === undefined ? undefined : setTimeout(() => controller.abort(), timeoutMs)
       let response
@@ -130,7 +139,7 @@ window.__ModuleLoader__.load({
       return body
     }
 
-    // ───────────────────────── 代码块：内嵌聊天 ─────────────────────────
+    // ───────────────────────── 内嵌聊天 ─────────────────────────
 
     /**
      * `conversation.content` factory 的 `views` 局部组件：固定渲染该子会话的
@@ -164,22 +173,62 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** 隐藏内嵌内容自带的 composer（P0 只用自绘 composer；P1 可换成 chain 接管）。 */
-    const PANEL_CSS = [
+    /**
+     * 视图级 CSS（P0 临时）：
+     *   - **composer CSS 兜底**：只要编排台视图在 DOM 里，就隐藏「包含该视图的
+     *     conversation scrollBody」里的宿主 composer seat（`data-composer-seat` /
+     *     `data-conversation-region="composer"`，源码 ConversationContent.tsx:185/202 已核对）。
+     *     `:has()` 只命中主对话（内嵌会话/侧栏子会话的 scrollBody 不含本视图），
+     *     chain 失效时宿主 composer 也看不见、点不到。
+     *   - 同时隐藏面板内嵌内容自带的子会话 composer（P0 只用自绘 composer）。
+     */
+    const VIEW_CSS = [
+      '[data-conversation-scroll]:has([data-orch-p0="view"]) [data-composer-seat]{display:none !important}',
+      '[data-conversation-scroll]:has([data-orch-p0="view"]) [data-conversation-region="composer"]{display:none !important}',
       '[data-orch-p0="panel"] [data-composer-seat]{display:none !important}',
+      '[data-orch-p0="panel"] [data-conversation-region="composer"]{display:none !important}',
       '[data-orch-p0="panel"] [data-conversation-region="chat"]{min-height:0;}',
     ].join('\n')
 
     const PANEL_BORDER = '1px solid var(--dsw-alias-border, #e7e7e2)'
+    const MUTED = 'var(--dsw-alias-label-secondary, #5f6368)'
+    const DANGER = 'var(--dsw-alias-label-danger, #c0392b)'
 
-    /** 面板本体（只在 retain 成功后才渲染；SessionProvider 由调用方套上）。 */
+    // ───────────────────────── 常驻面板 ─────────────────────────
+
+    /** 没有可用的节点会话时，面板内的占位（含「创建节点会话」按钮）。 */
+    function PanelPlaceholder({ creating, pending, onCreate }) {
+      return h('div', {
+        'data-orch-p0': 'panel-placeholder',
+        style: {
+          flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
+          alignItems: 'center', justifyContent: 'center', gap: 10, padding: 16,
+          textAlign: 'center', color: MUTED, font: '13px/1.6 system-ui, sans-serif',
+        },
+      },
+      h('div', null, pending ? '节点会话已创建，正在打开…' : '还没有节点会话'),
+      h('div', { style: { fontSize: 12 } },
+        pending ? '若长时间没有内容，请看左上角诊断与下方错误。' : '创建后这里会显示子会话的宿主聊天；输入走自绘 composer。'),
+      h('button', {
+        'data-orch-p0': 'panel-create',
+        type: 'button',
+        onClick: () => { void onCreate() },
+        disabled: creating === true,
+        style: { padding: '6px 14px', borderRadius: 8, cursor: creating === true ? 'default' : 'pointer' },
+      }, creating === true ? '创建中…' : '创建节点会话'))
+    }
+
+    /** 面板本体：**永远渲染**；reference 就绪后才把占位换成内嵌聊天 + 自绘 composer。 */
     function Panel(props) {
       const {
-        nodeSessionId, draft, onDraft, onSend, onStop, sending, phase, error, renderFactorySlot,
+        nodeSessionId, reference, SessionProvider, renderFactorySlot,
+        draft, onDraft, onSend, onStop, sending, phase, error, onCreate,
       } = props
       // in-flight 时禁用：发送按钮在「发送中/中止中」都不可再点（防连点）；
       // 停止按钮只在「中止中」禁用——发送中必须可点，否则长 turn 无法中止。
       const busy = sending === true || phase === 'aborting'
+      const open = reference !== null && reference !== undefined && typeof SessionProvider === 'function'
+      const pending = typeof nodeSessionId === 'string' && nodeSessionId !== ''
       return h('div', {
         'data-orch-p0': 'panel',
         style: {
@@ -192,9 +241,9 @@ window.__ModuleLoader__.load({
           boxShadow: '0 10px 30px rgba(0, 0, 0, 0.14)',
           color: 'var(--dsw-alias-label-primary, #1f1f1f)',
           font: '13px/1.5 system-ui, sans-serif',
+          zIndex: 5,
         },
       },
-      h('style', null, PANEL_CSS),
       h('div', {
         style: {
           flex: 'none', display: 'flex', alignItems: 'center', gap: 8,
@@ -202,10 +251,10 @@ window.__ModuleLoader__.load({
         },
       },
       h('strong', { style: { fontWeight: 600 } }, '节点会话'),
-      h('code', { style: { fontSize: 11, opacity: 0.65 } }, String(nodeSessionId).slice(0, 8)),
+      h('code', { style: { fontSize: 11, opacity: 0.65 } }, pending ? String(nodeSessionId).slice(0, 8) : '未创建'),
       h('span', {
         'data-orch-p0': 'panel-phase',
-        style: { marginLeft: 'auto', fontSize: 11, color: 'var(--dsw-alias-label-secondary, #5f6368)' },
+        style: { marginLeft: 'auto', fontSize: 11, color: MUTED },
       }, PHASE_TEXT[phase] ?? phase)),
       h('div', {
         'data-orch-p0': 'embedded',
@@ -214,54 +263,124 @@ window.__ModuleLoader__.load({
           display: 'flex', flexDirection: 'column',
           background: 'var(--dsw-alias-bg-base, #ffffff)',
         },
-      }, h(EmbeddedChat, { renderFactorySlot })),
+      }, open
+        ? h(SessionProvider, { session: reference }, h(EmbeddedChat, { renderFactorySlot }))
+        : h(PanelPlaceholder, { creating: phase === 'creating', pending, onCreate })),
       error === null ? null : h('div', {
         'data-orch-p0': 'panel-error',
         style: {
           flex: 'none', padding: '6px 12px', fontSize: 12,
-          color: 'var(--dsw-alias-label-danger, #c0392b)',
-          borderTop: PANEL_BORDER,
-          overflowWrap: 'anywhere',
+          color: DANGER, borderTop: PANEL_BORDER, overflowWrap: 'anywhere',
         },
       }, error),
-      h('div', {
+      open
+        ? h('div', {
+          style: {
+            flex: 'none', display: 'flex', gap: 8, padding: 8,
+            borderTop: PANEL_BORDER, background: 'var(--dsw-alias-bg-card, #ffffff)',
+          },
+        },
+        h('input', {
+          'data-orch-p0': 'composer-input',
+          value: draft,
+          onChange: (event) => onDraft(event.target.value),
+          onKeyDown: (event) => {
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault()
+              void onSend()
+            }
+          },
+          placeholder: 'P0：经宿主 followup 发一条消息',
+          style: {
+            flex: 1, minWidth: 0, padding: '6px 8px', borderRadius: 8,
+            border: PANEL_BORDER, background: 'var(--dsw-alias-bg-base, #ffffff)',
+            color: 'inherit', font: 'inherit', outline: 'none',
+          },
+        }),
+        h('button', {
+          'data-orch-p0': 'composer-send',
+          type: 'button',
+          onClick: () => { void onSend() },
+          disabled: busy,
+          style: { padding: '6px 12px', borderRadius: 8, cursor: busy ? 'default' : 'pointer' },
+        }, sending === true ? '发送中…' : '发送'),
+        h('button', {
+          'data-orch-p0': 'composer-stop',
+          type: 'button',
+          onClick: () => { void onStop() },
+          disabled: phase === 'aborting',
+          style: { padding: '6px 10px', borderRadius: 8, cursor: 'pointer' },
+        }, '停止'))
+        : null)
+    }
+
+    // ───────────────────────── 诊断 / 错误边界 ─────────────────────────
+
+    /** 左上角常驻诊断块（P0 临时；pointerEvents:none 不挡交互）。 */
+    function DebugBadge({ sessionId, sessions, chainActive, phase, error, reference, fatal }) {
+      const yes = (value) => (value === true ? '有' : '无')
+      const lines = [
+        'P0 诊断',
+        `sessionId: ${yes(typeof sessionId === 'string' && sessionId !== '')}`,
+        `sessions 服务: ${yes(sessions !== undefined && sessions !== null)}`,
+        `chain 接管: ${chainActive === true ? '开' : '关'}`,
+        `phase: ${phase}`,
+        `reference: ${yes(reference !== null && reference !== undefined)}`,
+        `error: ${error === null ? '无' : error}`,
+      ]
+      if (typeof fatal === 'string' && fatal !== '') lines.push(`fatal: ${fatal}`)
+      return h('div', {
+        'data-orch-p0': 'debug',
         style: {
-          flex: 'none', display: 'flex', gap: 8, padding: 8,
-          borderTop: PANEL_BORDER,
-          background: 'var(--dsw-alias-bg-card, #ffffff)',
+          position: 'absolute', left: 12, top: 12, zIndex: 6, maxWidth: '46%',
+          padding: '8px 10px', borderRadius: 10, border: PANEL_BORDER,
+          background: 'var(--dsw-alias-bg-card, #ffffff)', color: MUTED,
+          font: '11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace',
+          whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', pointerEvents: 'none',
         },
-      },
-      h('input', {
-        'data-orch-p0': 'composer-input',
-        value: draft,
-        onChange: (event) => onDraft(event.target.value),
-        onKeyDown: (event) => {
-          if (event.key === 'Enter' && !event.shiftKey) {
-            event.preventDefault()
-            void onSend()
-          }
-        },
-        placeholder: 'P0：经宿主 followup 发一条消息',
-        style: {
-          flex: 1, minWidth: 0, padding: '6px 8px', borderRadius: 8,
-          border: PANEL_BORDER, background: 'var(--dsw-alias-bg-base, #ffffff)',
-          color: 'inherit', font: 'inherit', outline: 'none',
-        },
-      }),
-      h('button', {
-        'data-orch-p0': 'composer-send',
-        type: 'button',
-        onClick: () => { void onSend() },
-        disabled: busy,
-        style: { padding: '6px 12px', borderRadius: 8, cursor: busy ? 'default' : 'pointer' },
-      }, sending === true ? '发送中…' : '发送'),
-      h('button', {
-        'data-orch-p0': 'composer-stop',
-        type: 'button',
-        onClick: () => { void onStop() },
-        disabled: phase === 'aborting',
-        style: { padding: '6px 10px', borderRadius: 8, cursor: 'pointer' },
-      }, '停止')))
+      }, lines.join('\n'))
+    }
+
+    /** React error boundary：渲染异常显示到画布上，不白屏；可点「重试渲染」。 */
+    class P0ErrorBoundary extends React.Component {
+      constructor(props) {
+        super(props)
+        this.state = { error: null }
+      }
+
+      static getDerivedStateFromError(error) {
+        return { error }
+      }
+
+      componentDidCatch(error) {
+        panelDebug.fatal = String(error?.message ?? error).slice(0, 300)
+      }
+
+      render() {
+        if (this.state.error !== null) {
+          const message = String(this.state.error?.message ?? this.state.error)
+          return h('div', {
+            'data-orch-p0': 'fatal',
+            style: {
+              position: 'absolute', inset: 0, zIndex: 8, display: 'flex', flexDirection: 'column',
+              alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24,
+              background: 'var(--dsw-alias-bg-base, #ffffff)', color: DANGER,
+              font: '13px/1.6 system-ui, sans-serif', textAlign: 'center', overflowWrap: 'anywhere',
+            },
+          },
+          h('strong', null, '编排台渲染出错（P0）'),
+          h('div', null, message),
+          h('button', {
+            type: 'button',
+            onClick: () => {
+              panelDebug.fatal = null
+              this.setState({ error: null })
+            },
+            style: { padding: '6px 12px', borderRadius: 8, cursor: 'pointer' },
+          }, '重试渲染'))
+        }
+        return this.props.children
+      }
     }
 
     // ───────────────────────── 编排台视图 ─────────────────────────
@@ -274,7 +393,7 @@ window.__ModuleLoader__.load({
           background: 'var(--dsw-alias-bg-base, #ffffff)',
           display: 'flex', flexDirection: 'column', gap: 12,
           alignItems: 'center', justifyContent: 'center',
-          color: 'var(--dsw-alias-label-secondary, #5f6368)', font: '13px/1.6 system-ui, sans-serif',
+          color: MUTED, font: '13px/1.6 system-ui, sans-serif',
         },
       },
       h('div', null, '编排台 P0 画布占位'),
@@ -298,8 +417,10 @@ window.__ModuleLoader__.load({
     // 会把它们一起抢掉。视图（session 作用域）的 standard props 里带 `sessionId`。
     const activeSessions = new Set()
 
-    // 视图 mount 期间接管 composer 的 claim/release 由 apply 里安装。
+    // 视图 mount 期间接管 composer 的 claim/release 由 apply 里安装；`composerChainInstalled`
+    // 是诊断用（chain 注册是否真的成功，失败时主要靠 VIEW_CSS 兜底）。
     let claimComposer = () => () => {}
+    let composerChainInstalled = false
 
     // chain 路由：只对「正在显示编排台的 Session」当选，其余 Session 一律 decline
     // （返回 null = 不参与选举，fallback/其它 chain 条目照常生效）。这里只做只读判断，
@@ -316,7 +437,7 @@ window.__ModuleLoader__.load({
     const useMountEffect = React.useLayoutEffect ?? React.useEffect
 
     /**
-     * 编排台视图：画布占位 + 内嵌节点子会话面板（D2）。
+     * 编排台视图：画布占位 + 左上诊断 + **常驻**内嵌节点子会话面板（D2）。
      * @param {object} props slot 注入的 standard props + apply 闭包注入的 `sessions`
      */
     function OrchestratorView(props) {
@@ -335,8 +456,16 @@ window.__ModuleLoader__.load({
       const [phase, setPhase] = React.useState('idle')
       const [error, setError] = React.useState(null)
       const [sending, setSending] = React.useState(false)
+      const [chainActive, setChainActive] = React.useState(false)
 
-      useMountEffect(() => claimComposer(sessionId), [sessionId])
+      useMountEffect(() => {
+        const release = claimComposer(sessionId)
+        setChainActive(composerChainInstalled)
+        return () => {
+          release()
+          setChainActive(false)
+        }
+      }, [sessionId])
 
       const applyError = (text) => {
         setError(text)
@@ -386,7 +515,8 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         panelDebug.phase = phase
         panelDebug.error = error
-      }, [phase, error])
+        panelDebug.chainActive = chainActive
+      }, [phase, error, chainActive])
       React.useEffect(() => {
         panelDebug.nodeSessionId = nodeSessionId
         panelDebug.referenceHeld = reference !== null
@@ -394,6 +524,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => () => {
         panelDebug.phase = 'idle'
         panelDebug.error = null
+        panelDebug.chainActive = false
         panelDebug.referenceHeld = false
         panelDebug.nodeSessionId = null
       }, [])
@@ -405,7 +536,7 @@ window.__ModuleLoader__.load({
         const body = await requestJson(DEV.create, {
           method: 'POST',
           headers: typeof sessionId === 'string' && sessionId !== '' ? { 'x-orch-session': sessionId } : {},
-        })
+        }, CREATE_TIMEOUT_MS)
         if (body.ok !== true) {
           applyError(errorText(body))
           setPhase('error')
@@ -465,7 +596,7 @@ window.__ModuleLoader__.load({
             ...(typeof sessionId === 'string' && sessionId !== '' ? { 'x-orch-session': sessionId } : {}),
           },
           body: JSON.stringify({ sessionId: nodeSessionId }),
-        })
+        }, ABORT_TIMEOUT_MS)
         if (body.ok !== true) {
           applyError(errorText(body))
           setPhase('error')
@@ -476,9 +607,6 @@ window.__ModuleLoader__.load({
         setPhase('ready')
       }
 
-      const showPanel = typeof nodeSessionId === 'string' && nodeSessionId !== ''
-        && reference !== null && SessionProvider !== undefined
-
       return h('div', {
         'data-orch-p0': 'view',
         'data-conversation-composer-overlay': '',
@@ -487,32 +615,31 @@ window.__ModuleLoader__.load({
           display: 'flex', overflow: 'hidden',
         },
       },
+      h('style', null, VIEW_CSS),
       h(CanvasP0, { onCreate: create, phase }),
-      showPanel
-        ? h(SessionProvider, { session: reference },
-          h(Panel, {
-            nodeSessionId,
-            draft,
-            onDraft: setDraft,
-            onSend: send,
-            onStop: stop,
-            sending,
-            phase,
-            error,
-            renderFactorySlot,
-          }))
-        : null,
-      // 面板出现前的失败（create / retain）收在左下角；面板出现后错误进面板。
-      showPanel === false && error !== null
-        ? h('div', {
-          'data-orch-p0': 'error',
-          style: {
-            position: 'absolute', left: 16, bottom: 16, maxWidth: '60%',
-            color: 'var(--dsw-alias-label-danger, #c0392b)', font: '12px/1.5 system-ui, sans-serif',
-            overflowWrap: 'anywhere',
-          },
-        }, error)
-        : null)
+      h(DebugBadge, {
+        sessionId,
+        sessions,
+        chainActive,
+        phase,
+        error,
+        reference,
+        fatal: panelDebug.fatal,
+      }),
+      h(Panel, {
+        nodeSessionId,
+        reference,
+        SessionProvider,
+        renderFactorySlot,
+        draft,
+        onDraft: setDraft,
+        onSend: send,
+        onStop: stop,
+        sending,
+        phase,
+        error,
+        onCreate: create,
+      }))
     }
 
     return {
@@ -538,7 +665,16 @@ window.__ModuleLoader__.load({
         claimComposer = (sessionId) => {
           if (typeof sessionId !== 'string' || sessionId === '') return () => {}
           activeSessions.add(sessionId)
-          if (activeSessions.size === 1) uninstallChain = installComposerChain()
+          if (activeSessions.size === 1) {
+            try {
+              uninstallChain = installComposerChain()
+              composerChainInstalled = true
+            } catch {
+              // chain 注册失败也不能白屏：VIEW_CSS 仍会隐藏宿主 composer；诊断块显示「关」。
+              uninstallChain = null
+              composerChainInstalled = false
+            }
+          }
           let released = false
           return () => {
             if (released) return
@@ -547,9 +683,12 @@ window.__ModuleLoader__.load({
             if (activeSessions.size > 0) return
             const uninstall = uninstallChain
             uninstallChain = null
+            composerChainInstalled = false
             if (uninstall !== null) uninstall()
           }
         }
+
+        // 注册视图时套一层 error boundary：任何渲染异常都显示到画布上（不白屏）。
         ctx.effect(() => ctx.slots.inject('conversation.view', () => ctx.slots.register({
           name: 'conversation.view',
           id: VIEW_ID,
@@ -560,13 +699,16 @@ window.__ModuleLoader__.load({
           // renderFactorySlot 则总是注入。Task 1 声明 `orchestrator.panel` 时就已
           // 为 Task 3 铺好，本 task 不实际渲染这个 child。
           children: { 'orchestrator.panel': { kind: 'single', scope: 'session' } },
-        }, (viewProps) => h(OrchestratorView, { ...viewProps, sessions }))), 'orchestrator: conversation.view')
+        }, (viewProps) => h(P0ErrorBoundary, null,
+          h(OrchestratorView, { ...viewProps, sessions })))), 'orchestrator: conversation.view')
 
         window.__orchP0 = {
           version: '0.0.0-p0',
           view: VIEW_ID,
           // 后续探针挂载点：报告当前是否处于「编排台视图接管 composer」状态。
           composerOwned: () => activeSessions.size > 0,
+          // chain 是否真的注册成功（与 composerOwned 区分；失败时靠 CSS 兜底）。
+          composerRegistered: () => composerChainInstalled,
           // D2 探针：面板阶段 / 是否 retain 成功 / 最近一次发送与中止的结果。
           panelState: () => ({ ...panelDebug }),
         }

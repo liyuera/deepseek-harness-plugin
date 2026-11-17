@@ -322,6 +322,11 @@ function createHandlers(ctx, probes) {
         // 节点会话轮次结束后会被自然结算释放；没有 live agent 时没有可中止的 turn。
         return fail(res, 409, 'agent-offline', '当前没有运行中的节点会话')
       }
+      // N4：目标必须是调用方的直接子会话（持久化 header.parentSession === caller.id）。
+      // 顶层会话没有 parentSession，manager.interrupt 对非 resident 目标是 200 no-op，
+      // 所以必须在这里静态拒绝，不能对根会话「假成功」。
+      const relation = await assertDirectChild(ctx, caller, sessionId)
+      if (relation.ok === false) return fail(res, relation.status, relation.code, relation.message)
       const subagents = ctx.get('subagents')
       if (subagents === undefined || typeof subagents.interrupt !== 'function') return probeUnavailable(res)
       try {
