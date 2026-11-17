@@ -1077,3 +1077,185 @@ ctx.get('webServer').register({
    `join(cwd,'.git',...)` 读不到（静默为空）。P0 节点假定普通仓库内跑。
 10. **`.git` 元数据覆盖范围**：只 hash config/hooks/info-exclude；`objects/`、`refs/`、`packed-refs` 变化不检出
     （P0 判断不需要；P1 若要防「git 层篡改」需补）。
+
+## P0-7 画布契约与性能
+
+> 实现：`docs/superpowers/mocks/orchestrator-perf.html` —— 单文件、自包含、无构建、无网络、系统字体、无第三方库。
+> **这是 P0 基准页，不是产品画布**；插件占位画布 `orchestrator/client.js` 本 task 未改（E 方案，产品画布留到 P1）。
+> 视觉值全部复刻冻结原型 `docs/superpowers/mocks/orchestrator-ui.html` v0.3.0（卡片 CSS / 尺寸 / 六态 / 关系类 /
+> 状态点 / 徽章 / metrics / 动作行 / 折叠胶囊逐条照抄，没有另发明视觉值）。
+> 实测环境（implementer 本机，2026-11-18）：macOS + Chrome 157.0.0.0 / DPR 2 / 视口 1800×1008 CSS px /
+> 120Hz 屏（静置 rAF 中位间隔 8.3ms）；`file://` 直接打开，**零网络请求**（无字体/图片/脚本外链，SVG 图标内联）。
+> 控制方须在目标机复跑，**表 B 是控制方填写位**；表 A 只代表本机。
+
+### 基准页用法
+
+1. 打开（不需要宿主、不需要构建、不联网）：
+   - 直接 `open docs/superpowers/mocks/orchestrator-perf.html`（`file://` 已实测可用）；
+   - 或 `python3 -m http.server` 后访问同路径。
+   - 打开即**自动跑一次 200 节点基准**（渲染 → 关系重绘 → 2s 平移），右下角 `<pre id="result">` 实时显示
+     `JSON.stringify(state(), null, 2)`。
+   - 参数：`?autorun=0` 只渲染不测（人工看卡片）；`?count=N` 改节点数（默认 200，上限 2000）；
+     `?theme=dark|light` 固定主题。
+2. DevTools Console / automation：
+   ```js
+   await window.__orchPerf.ready;            // 等自动基准跑完
+   await window.__orchPerf.run(200);         // 清空重建并测一轮；返回完整读数
+   window.__orchPerf.state();                // {count, renderMs, relUpdateMs, panFps, themeTokens, dataAttrs, ...}
+   window.__orchPerf.theme('dark');          // 切主题并返回 5 个 token 的 computed 值
+   window.__orchPerf.select('stream-1');     // 选中并打关系类（额外 API，便于断言四类关系）
+   window.__orchPerf.node('task-5');         // 单节点 fixture 快照（含 acceptance，额外 API）
+   window.__orchPerf.clearSelection();
+   ```
+3. 读数口径（全部在页面内 `performance.now()` 量，`#result` 逐阶段刷新；平移期间不写 DOM 以免污染测量）：
+   - `renderMs`：清空节点 / 边 / 参考线 → 清高度缓存 → **一次** `innerHTML` 建 200 张卡 + 逐卡量
+     `.body.scrollHeight` 自适应高（必要时二次定位）+ 重画 480 条边 / 200 个锚点 + 4 列参考线（4 虚线 + 4 标签）→
+     强制 reflow 收尾。**不含** fixture 生成（单独 `fixtureMs`），**不含**下一帧调度。
+   - `firstPaintMs`：同一 `t0` 起算，跨两次 `requestAnimationFrame`（至少经过一个绘制帧），作为首屏上界参考。
+   - `relUpdateMs`：清空选中 + 选中子树最大的 `stream` 容器 + 对 200 张卡切换 5 个关系类 / 6 个 data 属性 +
+     全部父子边与依赖边重着色，循环 3 次取中位数。
+   - `panFps`：2s 内每帧**只改 `#world` 的 transform**（横向 ±620px 正弦 + 纵向 2400px），统计帧数、平均/最大
+     帧间隔、掉帧（帧间隔 > 1000/55 ≈ 18.18ms）。
+   - `cardHeights`：`offsetHeight`（不受 world scale 影响），按有无子节点分组 `{count,min,max,avg,contractMin}`。
+   - `dataAttrs`：遍历 200 张卡检查 `data-node-id/kind/status/state/selected/rel`，附首卡样本。
+
+### 结论
+
+1. **冻结卡片契约在 200 节点量级可实现，视觉值已复刻（不是简化占位块）**
+   - 尺寸：卡片 `offsetWidth` 全为 **268**；四列 x = **300 / 652 / 1004 / 1356**（步长 352 = 268 + 84）；
+     垂直间距 26；圆角 12；任意同列卡片 **overlaps = 0**。
+   - 高度：布局下限 叶子 136 / 容器 124，**实测叶子 136–144（avg 137.2）/ 容器 147–162（avg 148.9）**；
+     叶子因「标题 + 2 行意图 + metrics」偶尔溢到 144，容器固定多一行进度条所以稳定超过 124。
+     结论：**P1 不能把 124/136 当固定高**，必须保留「最小值 + 实测高参与布局」（§11.3）。
+   - 六态：`is-disabled` 8 张、`is-loading` 10 张、`s-draft` 27 张、选中 `.sel` 1 张；`:hover` / `:active`
+     是伪类（本页未做合成事件断言，CSS 与原型逐字一致）。
+   - 关系类（选中 `stream-1` 实测）：`sel 1 / rel-up 2（project+phase）/ rel-down 16（全部叶子）/
+     rel-sib 3（同父其它泳道）/ rel-dim 178`，五类互斥且合计 200，无遗漏；对应边
+     `edge.up 2 / edge.down 50 / edge.dim 213 / echo.on 25`（下游双线用同路径 +3.2px 的 echo 副本实现）。
+   - 徽章 68 个（契约冻结 / 门禁 / 人工 / 依赖未就绪）、metrics 598 个（叶子 `验收/文件/上游/尝试`，
+     容器 `子节点/完成/运行/下游`）、动作行仅在 `:hover` / `.sel` 出现、容器折叠胶囊 `right:-12px` 完整外挂（16 个）。
+   - `data-*` 三轴：200 张卡上 `data-node-id/kind/status/state/selected/rel` **全部存在，`missing=[]`**；
+     `data-state` 值域 `default|disabled|loading|focused`。边的 `data-edge/child/parent/from/to/rel` 同时实现。
+2. **性能达标（本机，naive 全量 DOM 方案，未做虚拟滚动 / 视口裁剪 / layer 提升）**
+
+   | 指标 | 最终构建 5 次（中位） | 早前同渲染路径 8 次（区间） | 判定线 | 结论 |
+   |---|---|---|---|---|
+   | `renderMs` | **18.4**（18.3–21.8） | 16.0–20.4 | < 300 | ✅ 约 16× 余量 |
+   | `firstPaintMs`（参考） | 21.4（21.1–25.6） | 18.5–30.5 | — | — |
+   | `relUpdateMs` | **0.3**（0.3–0.4） | 0.3–0.4 | < 50 | ✅ 约 160× 余量 |
+   | `panFps` | **81.3**（81.2–81.5） | 87.6–88.5 | ≥ 55 | ✅ |
+   | `panFps.avgFrameMs` | 12.3 | 11.3 | — | — |
+   | `panFps.maxFrameMs` | 25.1–25.5 | 25.0–41.7 | — | 偶发单帧毛刺 |
+   | `panFps.dropped` | 18–20 / 163–164（11–12%） | 6–10 / 176–178（3.4–5.7%） | — | 见结论 3 |
+
+   - 两个会话的差值（render 16→18.4ms、pan 88→81fps）来自机器负载，不是代码变化；**控制方复跑时以相对判定线为准，
+     不要以我的绝对值为基线**。
+   - 200 节点渲染成本主要是 innerHTML 建立 + 首轮量高（单次 reflow），JS 逻辑不是瓶颈（`relUpdateMs` 0.3ms 证明
+     200 卡的类切换几乎免费）。
+3. **平移是唯一有优化空间的一项**：120Hz 屏上静置 rAF 中位 8.3ms（≈120fps），平移时 81–88fps，说明瓶颈在
+   「整个 200 卡 world 随 transform 重绘/合成」而不是 JS。手测（临时给 `#world` 加 `will-change:transform`，
+   非页面默认）→ **99.5fps / avg 10.05ms / 掉帧 4/199**（单次），说明图层提升能吃掉约 12% 帧时间。
+   P1 可选「`will-change` + 图层」或按 §11.14「只渲染可见 + 一层邻居」；两者都要再按 §11.14 的「只改 world transform」
+   约束验证，不要引入每帧重排。
+4. **主题 token**：独立页没有宿主，`--dsw-alias-*` 全部走 fallback，`theme()` 实测得到原型冻结值（表 C）。
+   `--dsw-alias-bg-base` / `--dsw-alias-label-secondary` 两名已在 P0-2 取证；`bg-card` / `border` /
+   `label-primary` / `label-danger` 沿用插件占位代码里的名字（`orchestrator/client.js`），**在宿主里是否真存在本 task 未复验**。
+5. **低缩放与自适应高**：tier 切换（k<0.5）按原型行为**清高度缓存并重渲染**，实测卡片回到最小高
+   （small tier 下实测 distinct = {124, 136}，即容器 124 / 叶子 136），选中与关系类在重渲染后保留；
+   但每次跨阈值切换会多一次 ~20ms 量高重排，P1 需要防抖，防「滚轮抖动 → 反复重排」。
+
+### 与冻结契约的对应关系
+
+| 冻结契约（§11.2/11.3/11.5/11.6） | 基准页实现 | 实测证据 |
+|---|---|---|
+| 卡片宽 268 | `.node{width:268px}` | offsetWidth 全 268 |
+| 叶子最小 136 / 容器最小 124 | `LEAF_H/CONT_H` 仅作下限，`.body` 实测高回填 | `cardHeights.leaf 136–144`、`container 147–162` |
+| 水平 84 / 垂直 26 | `GAPX/GAPY` | 列 x 300/652/1004/1356；同列无重叠 |
+| 圆角 12、卡片阴影、1px 边框 | 原型 CSS 原样 | 目视 + 同值 CSS |
+| 六态 `:hover/:active/.is-disabled/.is-loading/.sel` | 原型 CSS 原样（`.sel` 由选中驱动） | disabled 8 / loading 10 / sel 1 |
+| 关系类：up amber 实线 2px / down 3px double accent / sib violet dashed / dim 只压底与边 | 原型 CSS 原样 | sel1 / up2 / down16 / sib3 / dim178 |
+| 下游双线（echo 平移 3.2px） | `.edge.echo` + `echo.on` | echoOn 25 |
+| 状态点六态形状、徽章、metrics、动作行 | 原型 CSS 原样 | badges 68 / metric 598 |
+| 折叠胶囊外挂 `right:-12px`、不裁切 | 原型 CSS 原样（`overflow:visible` + `.body` 裁剪） | 16 个胶囊完整可见 |
+| 低缩放降级（隐藏意图/meta/metrics/进度，留标题+图标+状态字形+徽章色点） | `data-zoom-tier="small"` CSS | k=0.40 时卡片回到 136/124 |
+| `data-node-id/kind/status/state/selected/rel` | 每卡输出 | `missing=[]` |
+| 颜色只用 token | `--dsw-alias-*` 优先 + 原型变量 fallback | 表 C（无宿主 → fallback） |
+
+**判定线（brief 指定，达标即可进 P1）：`renderMs < 300`、`panFps ≥ 55`、`relUpdateMs < 50`。本机三项分别为
+18.4 / 81.3 / 0.3，均达标。**
+
+### 待控制方填写的实测数值（表 B）
+
+| 指标（`window.__orchPerf.state()` 字段） | 目标机实测 | 判定线 / 约束 |
+|---|---|---|
+| `renderMs` | ____ ms | < 300 |
+| `firstPaintMs` | ____ ms（参考，非判定） | — |
+| `relUpdateMs` | ____ ms | < 50 |
+| `panFps.fps` | ____ | ≥ 55 |
+| `panFps.avgFrameMs` / `maxFrameMs` | ____ / ____ ms | — |
+| `panFps.dropped`（帧数 / 总帧） | ____ / ____ | — |
+| `cardHeights.leaf.min / max` | ____ / ____ px | min ≥ 136 |
+| `cardHeights.container.min / max` | ____ / ____ px | min ≥ 124 |
+| `dataAttrs.missing` | ____ | `[]` |
+| `themeTokens`（light / dark） | ____ | 与表 C 一致 |
+| 复跑环境（机型 / Chrome / DPR / 屏 Hz / OS 负载） | ____ | — |
+
+复跑命令：`await window.__orchPerf.run(200)` 连续 5 次，取中位；`theme('dark')` / `theme('light')` 各读一次 token。
+
+### 主题 token 实测值（表 C，`getComputedStyle(document.documentElement)`）
+
+| token | light（原型冻结值） | dark（原型冻结值） |
+|---|---|---|
+| `--text-3`（meta / 小字，对比度门槛 4.5:1） | `#6b7178` | `#9aa1a8` |
+| `--amber`（文字，up 关系 / 过期点） | `#8a4f08` | `#f0b873` |
+| `--amber-solid`（白字底） | `#a3630a` | `#8f5a12` |
+| `--bg-canvas`（画布底） | `#fafaf8` | `#151619` |
+| `--card`（卡片底） | `#ffffff` | `#1f2125` |
+
+> 表 C 是**独立页 fallback 值**，不是宿主 token 的实测值；宿主里 `--dsw-alias-*` 存在时页面会自动改用宿主值
+> （本页 CSS 的 alias 层已按此写）。P1 必须替换成宿主确证的 token 名后再测对比度。
+
+### 已知简化（基准页的范围，不是产品画布）
+
+1. **没有真实布局算法**：布局是原型 `computeLayout` 的移植（递归测量 + 父节点垂直居中 + 高度自适应 2 轮），
+   不含拖动节点 offsets、整理布局、容器宽度变化（`ResizeObserver`）重排，也不含折叠后的重排。
+2. **没有小地图 / 图例 / 菜单 / 搜索筛选 / 对话面板 / 项目卡 / 顶栏**：P0 只验证画布卡片契约与 200 节点性能，
+   这些像素契约与交互留到 P1 按原型实现。
+3. **折叠胶囊只渲染不交互**：胶囊样式与外挂位置按冻结契约渲染，但点击不折叠（否则渲染节点数与测量口径会变）。
+4. **低缩放只做 CSS 降级 + 一次量高重排**：不做视口裁剪 / 虚拟滚动 / 只渲染可见 + 一层邻居。
+5. **依赖边是固定稀疏规则生成**（41 条：阶段 1 消费数据库契约、阶段 2/3 消费接口契约），不是真实影响面计算，
+   也没有「跨泳道多依赖」压力；边总数 480（父子 199×2 + 依赖 41×2，含 echo）。
+6. **主题只有 dark / light**：无 auto 跟随、无 token 热更新；独立页没有宿主 `--dsw-alias-*`，全部走 fallback。
+7. **计时/进度是 fixture 造数**：running 的 elapsed 不是真实计时、不每秒刷新；进度条按叶子完成率计算。
+8. **平移只测 transform**：符合 §11.7「只改 world transform」，但不测拖节点、缩放锚定、小地图同步等交互成本。
+9. **首屏不含真实字体加载 / 宿主注入**：独立页无这些开销；`renderMs` 也不含 fixture 生成。
+
+### 后续动作（P1 直接可用的结论）
+
+1. 产品画布沿用本页的 DOM/CSS 契约与稳定选择器（`.node[data-node-id]`、`.node [data-act]`、`.node [data-collapse]`、
+   `.edge[data-child]`、`.edge[data-from]`），把颜色换成宿主确证的 `--dsw-alias-*`，再复跑一次表 B。
+2. 平移优先做「图层提升（will-change）或视口裁剪」；如果做裁剪，保持「只改 world transform、节点不重排」的约束，
+   并把「可见 + 一层邻居」的边界写进 e2e（§11.14）。
+3. 低缩放 tier 切换的重渲染要防抖（本页单次 ~20ms 重排），并避免在平移/缩放手势中同步触发。
+4. 高度自适应保留「2–3 轮收敛」上限；P1 若引入折叠，需要在折叠后重跑量高，否则 `.foot` 会被裁。
+5. 200 节点是冻结页的能力上限、不是性能上限；>200 时按 §11.14 裁剪，不要引虚拟滚动库。
+
+### 未验证项
+
+1. **宿主内真实 token 注入后的渲染与对比度**：本页无宿主，`--dsw-alias-*` 全部 fallback；`bg-card`/`border`/
+   `label-primary`/`label-danger` 四名是否真存在未复验。
+2. **200 节点 + 真实交互的帧率**：拖节点、折叠展开、搜索筛选、小地图同步、面板开合同时进行时的布局/绘制成本未测。
+3. **低缩放 tier 反复切换**：只验证单次切换后的最小高与选中保留，未验证连续抖动的重排成本与视觉抖动。
+4. **跨机器数值**：只有一台 120Hz / DPR 2 的 Mac；低端机、60Hz、Windows 字体回退下的数值未知。
+5. **掉帧归因**：只观测帧间隔，未做 performance profile（GC vs 光栅 vs 合成 vs 浏览器自身负载）。
+6. **依赖边规模**：41 条依赖边 / 480 条 path；数百条依赖边时 SVG 边成本未测（P1 若用 canvas/批量 path 需另测）。
+7. **`will-change` 优化**：只在 DevTools 里临时加过一次（99.5fps），未做成 P1 正式方案，也未验证长时间平移的显存占用。
+8. **真实数据的文本长度分布**：fixture 的标题/意图是造数，超长中英混排、长单词换行对高度自适应的压力未覆盖。
+
+### 验证记录
+
+- 内联脚本 `node --check`：页面 2 个 `<script>`（头部主题初始化 + 主脚本）均通过。
+- 网络：`grep -nE 'https?://|@import|src="'` 只命中 SVG 内部 `url(#arrow)`；`fetch/XHR/WebSocket` 均为 0，`file://` 打开无请求。
+- Console：Chrome 全量重载后 capture 0 条（无 error / warning / 失败请求）。
+- DOM 断言：200 卡、480 path、列 x 300/652/1004/1356、无重叠、`dataAttrs.missing=[]`、关系类合计 200。
+- 视口截图人工核对：200 卡在 light / dark / 低缩放下视觉与原型一致（暗色下 hex 实测见 `themeTokens`）。
