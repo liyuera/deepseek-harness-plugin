@@ -1,87 +1,72 @@
 /**
- * 编排台 client 半边 —— P1 Task 6：`shell.overlay` 覆盖层内的完整画布（布局 / 卡片 / 边 /
- * 自适应高度 / 六态 / 关系 / 折叠胶囊 / 小地图 / 图例 / 工具栏）+ Task 5 的悬浮原生 Chat
- * 面板（保留入口 / 404 面板 / 权限 chip / deselect / inert 逻辑）。
+ * 编排台 client 半边 —— P1 Task 6b：覆盖层内的画布**直接复用原型 v0.4**
+ * （`docs/superpowers/mocks/orchestrator-ui.html`）的 stage 标记 + CSS + 画布 JS，
+ * 装进 Shadow DOM；Task 5 的入口 / 权限 / 面板逻辑保持不变。
  *
- * 结构（照原型 v0.4 `docs/superpowers/mocks/orchestrator-ui.html` 的 `.node` / `.edge` /
- * `.minimap` / `.legend` / `.chatpanel` / `.chatfab`）：
+ * 为什么用 shadow root：原型 CSS 是一套完整 stage（`.stage/#world/.node/.edge/.float/
+ * .minimap/.legend`…），直接放进宿主页面会污染全局类名；shadow 隔离后可以**原样沿用**
+ * 原型样式，只把 `:root` 改成 `:host`、`html[data-theme="dark"]` 改成
+ * `:host([data-theme="dark"])`、token 换成 `--dsw-alias-*`（原型字面值作 fallback）。
+ * 画布 DOM 由 `createPrototypeCanvas` 直接操作（非 React），父层只做数据/回调桥接。
  *
+ * 结构：
  *   1. `sidebar.footer.action`（id `@liyuera/dsh-orchestrator.entry`）：侧栏底部「编排台」
  *      按钮，切换覆盖层；
- *   2. `shell.overlay`（id `@liyuera/dsh-orchestrator.overlay`，`kind:'list'`、root
- *      作用域）：全屏覆盖层 `data-orch-surface="shell.overlay"`，顶栏（标题 / 项目名 /
- *      搜索占位 / 缩放 / 适应画面 / 折叠全部 / 展开全部 / 返回对话）+ 画布舞台
- *      `data-orch-surface="canvas"`（`#world` / `#nodes` / SVG `#edges` / 小地图 / 图例 /
- *      空态）+ 悬浮面板 + FAB。注册时声明
+ *   2. `shell.overlay`（id `@liyuera/dsh-orchestrator.overlay`，`kind:'list'`、root 作用域）：
+ *      全屏覆盖层 `data-orch-surface="shell.overlay"`，内部是画布宿主
+ *      `<div data-orch-surface="canvas">`（shadow root 里是原型 stage：
+ *      `#viewport/#world/#edges/#nodes` + project-card + topbar-right + zoombar + minimap +
+ *      legend + hint）与 Task 5 的悬浮面板 / FAB。注册时声明
  *      `children: { 'orchestrator.anchor': { kind:'single', scope:'session' } }`
  *      **只为拿到 `SessionProvider` 注入**（渲染器对声明了非 root 子槽的 entry 才注入
  *      `SessionProvider`；`renderFactorySlot` 对所有 entry 都注入），该子槽不渲染；
- *   3. 悬浮面板（`data-orch-panel="chat"`、`data-native-chat="true"`）：头部（kind 图标 /
- *      标题 / kind·level·executor + 状态 chip / 收起 / 关闭）、「对话 / 详情」tabs、对话
- *      tab 体是**宿主原生 Chat**（`SessionProvider session={reference}` +
- *      `renderFactorySlot('conversation.content', { variant:'embedded', phase:'active',
- *      hero:false }, { slots:{ views: FixedChatView } })`），详情 tab 是 Task 7 的占位
+ *   3. 悬浮面板（`data-orch-panel="chat"`、`data-native-chat="true"`，React 渲染）：
+ *      头部（kind 图标 / 标题 / kind·level·executor + 状态 chip / 收起 / 关闭）、
+ *      「对话 / 详情」tabs、对话 tab 体是**宿主原生 Chat**（`SessionProvider` +
+ *      `renderFactorySlot('conversation.content', …)`），详情 tab 是占位
  *      （name/kind/status/acceptance/scope + 禁用的「批准计划（占位）」按钮）；
  *   4. FAB（`data-orch-panel="fab"`）：面板收起/关闭后出现，点击恢复。
  *
- * 为什么覆盖层里能渲染 `conversation.content`：覆盖层挂在 AppFrame 的 `shell.overlay`
- * 层（`dsh-client-ui-layout/src/client/index.ts:107`），不在主对话 `conversation.content`
- * factory 的祖先链里，`FactoryAncestryContext` 为空，因此不会触发 P0-D2 的
- * `recursive render of factory 'conversation.content'` 保护；这与官方右栏
- * sidebar-chat 的合法路径同源。证据见
- * `docs/superpowers/spikes/2026-11-18-orchestrator-u5-overlay-chat.md` §2。
- *
- * 数据层（全走 Task 4 已注册的 `connection.fetch` 路由，只读）：
- *   - driver session id = `ctx.uiSession.adapter.current.getSnapshot().key`
- *     （与 `dsh-client-ui-sidebar-right/src/client/index.ts:119` 同款）；
+ * 画布数据流：
  *   - `POST /api/orchestrator/project { sessionId, action:'list' }` → 取第一个项目；
  *     无项目时显示空态（提示让 agent 用 `orch_project` 创建）；
  *   - `GET  /api/orchestrator/state?sessionId=&projectId=` → project/nodes/edges；
- *   - 卡片「对话」→ `select` 节点 → 节点已有本 driver 的 `chatSessionId` 时直接 retain
- *     （跳过请求），否则 `POST /api/orchestrator/session/open { sessionId, projectId,
- *     nodeId }` → `{ parentSessionId, childSessionId }` →
- *     `sessions.retain({ parentSessionId, childSessionId, mode:'continuable' },
- *     { source:'orchestratorPanel' })`。
+ *   - `adaptCanvasGraph`（shared `src/shared/canvas-data.js` 的逐字内联副本）把 host
+ *     nodes/edges 映射成原型节点形状（title/kind/executor/status/intent/metrics/badges/
+ *     system/parent/deps…），`depends` 边 → 上游 `deps`（原型画虚线）；
+ *   - 原型布局 `computeLayout`（列 = 树深、横向 352、纵向 26）与自适应卡高都在引擎内部，
+ *     不再经过 React 布局。
+ *
+ * 画布回调桥接：点节点 → reducer `select`；「对话」/双击 → `openNodeChat`（Task 5 的
+ * `session/open` + `sessions.retain`）；「详情」→ 切 detail tab；点空白 → `deselect`；
+ * 「返回对话」→ 关闭覆盖层；「刷新」→ 重读数据；暂停/停止是禁用占位（P1 无执行引擎）。
+ *
+ * 放大模糊修复：自绘实现曾在 `#world` 上写 `will-change:transform`，浏览器按 100%
+ * 栅格化图层后整体 scale → 180% 时文字发虚。现在 `#world` 与原型一致：只有
+ * `transform-origin:0 0` + `translate/scale`，**全链路没有 will-change / translateZ /
+ * backface-visibility 图层提升**；任意缩放都由浏览器按当前 scale 重绘文字。
  *
  * 面板行为（状态机副本见 `src/shared/panel-state.js`，client 内联同款 reducer）：
  *   - 选中节点即打开面板（chat tab）；无选中时面板是 `no-selection` 空态（tabs 禁用）；
  *   - 收起（`collapse`）只加隐藏 class：**不** unmount、**不** release，滚动位置与
  *     原生 Chat 状态保留；关闭（`close-panel`）/ 换节点 / 退出覆盖层才 release；
- *   - `deselect`（画布点空白 / Task 6）清空选中并关闭面板，回到 no-selection 空态；
- *   - 隐藏面板（收起/关闭后仍 mounted）加 `inert`（React 18.2 下 `inert=""`；ref 兜底
- *     直接 setAttribute），收起时 focus FAB、展开时 focus 面板容器，避免 Tab 进隐藏面板；
+ *   - `deselect`（画布点空白）清空选中并关闭面板，回到 no-selection 空态；
+ *   - 隐藏面板加 `inert`；收起时 focus FAB、展开时 focus 面板容器；
  *   - `O` 切换面板（输入框内不触发）；`Esc` 先收起面板、再关闭覆盖层（原型级联）；
- *   - `返回对话` 按钮关闭覆盖层。
- *
- * 画布（Task 6，视觉照原型 v0.4；`docs/superpowers/mocks/shot-orchestrator-v04-open.jpg`）：
- *   - 纯布局在 `src/shared/layout.js`（`layoutGraph` / `relationsOf` / `tierForZoom`），
- *     client 运行在浏览器模块加载器里拿不到相对 import，所以在下方内联了一份同名实现
- *     （`layoutGraphInlined` / `relationsOfInlined` / `tierForZoomInlined`），测试跑 shared 模块；
- *   - 舞台 `data-orch-surface="canvas"` → `#world`（`transform` + `will-change:transform`）
- *     → SVG `#edges` + `#nodes`；工具栏、小地图、图例、空态都在舞台内；
- *   - 卡片 DOM 契约：`.node[data-node-id][data-state][data-selected][data-rel][data-kind]
- *     [data-status]`、`[data-act="chat"|"detail"|"collapse"]`；六态
- *     default/disabled/loading/focused/selected/draft 的映射见 `visualStateOf`；
- *   - 高度自适应：渲染后量 `.body.scrollHeight`（`#nodes.measuring` 期间强制动作行
- *     `display:flex`），回写 `cardHeights` 重排，最多 4 轮；叶子最小 136、容器最小 124，
- *     **不固定高**（P0-7 契约）；
- *   - 折叠胶囊是**本地状态**（P1 不调 host、不落库；`node.collapsed` 字段暂不参与渲染），
- *     点空白 → `deselect`；小地图按 bounds 缩放 + 视口矩形，图例只读；
- *   - 工具栏缩放/适应画面走 `transform`（不重排卡片）；低缩放 tier 隐藏正文并重测高度。
+ *   - 画布键盘快捷键（0/F/+/-//）只在焦点位于画布 shadow 内时生效，不抢面板输入。
  *
  * 权限 UI（Task 5 修复轮）：节点子会话的 `/permission` 在宿主里不生效——权限由编排台
  * 创建会话时 pin 成 `workspace-write`（`src/host/sessions.js`）。因此面板内隐藏原生
  * Chat composer 的权限选择器（`conversation.input.permission` → 宿主
- * `dsh-client-ui-permission-presets` 的 `PermissionSelect`，触发器是
- * `button[aria-label="访问模式，当前：…"]` 这类多语言文案），并在面板头部放一个**不可点**
+ * `dsh-client-ui-permission-presets` 的 `PermissionSelect`），并在面板头部放一个**不可点**
  * 的静态 chip「权限：工作区内修改（编排台固定）」（`data-orch-permission="pinned"`）。
  * 识别谓词见 `src/shared/permission-ui.js`（client 内联同款）。
  *
- * 诊断：`window.__orchP1 = { state(), panel(), dispatch(action), errors[] }`。只暴露
- * 布尔/名称/节点 id 前缀，不打印会话 id（不写 console、不落盘）。
+ * 诊断：`window.__orchP1 = { state(), panel(), canvas(), dispatch(action), errors[],
+ * perf(count) }`。只暴露布尔/名称/节点 id 前缀，不打印会话 id（不写 console、不落盘）。
  *
  * 约束：不 require 宿主 UI 包（只用 slot props + `react`）；颜色只用 `--dsw-alias-*`
- * 真 token（原型 CSS 变量仅作 fallback）；不改 host 文件；不重启 DSH。
+ * 真 token（原型 CSS 变量走 fallback）；不改 host 文件；不重启 DSH。
  */
 window.__ModuleLoader__.load({
   id: '@liyuera/dsh-orchestrator',
@@ -322,7 +307,7 @@ window.__ModuleLoader__.load({
       hasReference: false,
       permissionTriggersHidden: 0,
       /** 画布静态快照（卡数/依赖边数/tier/测量轮次），只给 `window.__orchP1.canvas()` 调试。 */
-      canvas: { nodes: 0, dependsEdges: 0, tier: 'large', cards: 0 },
+      canvas: { nodes: 0, dependsEdges: 0, tier: 'normal', cards: 0 },
       /** 最近一次「实测高收敛」的快照（tier + nodeId→卡片高），只给 `__orchP1.perf` 用。 */
       measuredCards: null,
     }
@@ -435,176 +420,196 @@ window.__ModuleLoader__.load({
       return level
     }
 
-    // ───────────────────────── 画布纯布局（内联 `src/shared/layout.js`）─────────────────────────
-    // client 运行在浏览器模块加载器里，拿不到仓库相对 import，所以布局/关系/缩放档位在这里
-    // 内联一份实现：**函数体与 `src/shared/layout.js` 逐字一致**（仅函数名加 Inlined 后缀），
-    // `orchestrator/test/client-drift.test.js` 会归一化空白后逐函数比对，防止两份实现漂移。
-    // 改规则时以 shared 为准，同步这里并跑漂移测试 + layout 测试。
-    const X_STEP = 352
-    const Y_GAP = 26
-    const CARD_W = 268
-    const LEAF_MIN_H = 136
-    const CONTAINER_MIN_H = 124
-
-    const CANVAS = Object.freeze({
-      cardW: CARD_W,
-      xStep: X_STEP,
-      yGap: Y_GAP,
-      guideOffset: 42, // 列参考线相对列左边缘的偏移（GAPX/2）
-      leafMinH: LEAF_MIN_H,
-      containerMinH: CONTAINER_MIN_H,
-      /** world 坐标左边距/上边距：给列标题（collabel）和卡片 outline 留空间。 */
-      marginX: 96,
-      marginY: 150,
-    })
-
-    function layoutGraphInlined({ nodes, edges, cardHeights }) {
-  const childrenOf = new Map(nodes.map(node => [node.id, []]))
-  const roots = []
-  for (const node of nodes) {
-    if (node.parentId === null || node.parentId === undefined) roots.push(node)
-    else childrenOf.get(node.parentId)?.push(node)
-  }
-  const heightOf = node => cardHeights?.[node.id]
-    ?? (childrenOf.get(node.id).length > 0 ? CONTAINER_MIN_H : LEAF_MIN_H)
-  const positions = new Map()
-  /** depth → 该列的节点 id（按出现顺序）。 */
-  const columns = new Map()
-
-  const place = (node, depth, top) => {
-    const height = heightOf(node)
-    const children = childrenOf.get(node.id).filter(() => node.collapsed !== true)
-    if (children.length === 0) {
-      positions.set(node.id, { x: depth * X_STEP, y: top, w: CARD_W, h: height })
-      if (!columns.has(depth)) columns.set(depth, [])
-      columns.get(depth).push(node.id)
-      return height
+    // ───────────────────────── 画布数据适配（内联 `src/shared/canvas-data.js`）─────────────────────────
+    // client 运行在浏览器模块加载器里，拿不到仓库相对 import，所以适配函数在这里**逐字内联**
+    //（仅缩进不同；`orchestrator/test/client-drift.test.js` 归一化空白后逐函数比对）。
+    // 改规则时先改 shared，再原样同步这里，然后跑 `node --test test/*.test.js`。
+    function canvasStatusOf(status) {
+      switch (status) {
+        case 'ready': return 'ready'
+        case 'running': return 'running'
+        case 'blocked': return 'blocked'
+        case 'failed': return 'blocked'
+        case 'awaiting-human': return 'stale'
+        case 'stale': return 'stale'
+        case 'done': return 'done'
+        case 'draft': return 'draft'
+        case 'cancelled': return 'draft'
+        default: return 'draft'
+      }
     }
-    let cursor = top
-    let first = null
-    let last = null
-    for (const child of children) {
-      const childHeight = place(child, depth + 1, cursor)
-      if (first === null) first = positions.get(child.id).y
-      last = positions.get(child.id).y + heightOf(child)
-      cursor += childHeight + Y_GAP
-    }
-    const span = cursor - Y_GAP - top
-    const subtreeHeight = Math.max(height, span)
-    const center = (first + last) / 2
-    const y = Math.max(top, center - height / 2)
-    positions.set(node.id, { x: depth * X_STEP, y, w: CARD_W, h: height })
-    if (!columns.has(depth)) columns.set(depth, [])
-    columns.get(depth).push(node.id)
-    return subtreeHeight
-  }
 
-  let cursor = 0
-  for (const root of roots) cursor += place(root, 0, cursor) + Y_GAP
-
-  const bounds = { w: 0, h: 0 }
-  for (const position of positions.values()) {
-    bounds.w = Math.max(bounds.w, position.x + position.w)
-    bounds.h = Math.max(bounds.h, position.y + position.h)
-  }
-  return {
-    positions,
-    bounds,
-    columns: [...columns.entries()]
-      .sort((a, b) => a[0] - b[0])
-      .map(([, ids]) => ids),
-  }
-}
-
-    function relationsOfInlined(selectedId, { nodes, edges }) {
-  const byId = new Map(nodes.map(node => [node.id, node]))
-  const selected = byId.get(selectedId)
-  const result = new Map()
-  if (selected === undefined) return result
-  const parentId = selected.parentId ?? null
-  const children = new Set(nodes.filter(node => node.parentId === selectedId).map(node => node.id))
-  const incoming = new Set(edges.filter(edge => edge.to === selectedId && edge.type === 'depends').map(edge => edge.from))
-  const outgoing = new Set(edges.filter(edge => edge.from === selectedId && edge.type === 'depends').map(edge => edge.to))
-  for (const node of nodes) {
-    if (node.id === selectedId) continue
-    if (node.id === parentId || incoming.has(node.id)) { result.set(node.id, 'up'); continue }
-    if (children.has(node.id) || outgoing.has(node.id)) { result.set(node.id, 'down'); continue }
-    if (parentId !== null && node.parentId === parentId) { result.set(node.id, 'sib'); continue }
-    result.set(node.id, 'dim')
-  }
-  return result
-}
-
-    function tierForZoomInlined(zoom) {
-  if (zoom >= 0.75) return 'large'
-  if (zoom >= 0.5) return 'medium'
-  return 'small'
-}
-
-    /** 六态视觉映射（`data-state`；冻结原型只有 disabled/loading/default/focused 四态，Task 6 扩到六态）。
+    /**
+     * host 状态的用户可读文案（画布卡片 meta / aria-label 用真实文案，不用视觉档位顶替）。
      *
-     * Task 1 `NODE_STATUSES` → 视觉六态的完整映射（优先级从上到下）：
-     *   - `cancelled`                → `disabled`（灰化、隐藏动作行；P1 仍可点开详情）
-     *   - 该卡片正在打开节点会话        → `loading`（转圈点；来自 `openingNodeId`）
-     *   - 当前选中节点                 → `selected`（accent 2.5px outline）
-     *   - 键盘聚焦的卡片（`:focus`）    → `focused`（accent 2px outline）
-     *   - `draft`                    → `draft`（虚线边框、透明底、空心点）
-     *   - `ready` / `running` / `awaiting-human` / `blocked` / `done` / `failed` / `stale`
-     *                                → `default`（圆点颜色仍由 `.s-<status>` 类表达）
-     * 卡片上同时保留 `s-<status>` 类，六态之外的深浅色/形状差异（运行中脉冲、受阻红点、
-     * 过期琥珀点、失败红点）由状态类与 `STATUS_META` 的 tone 表达。
+     * @param {string|null|undefined} status host `NODE_STATUSES` 之一
+     * @returns {string}
      */
-    function visualStateOf(node, { selected, focused, opening }) {
-      if (node.status === 'cancelled') return 'disabled'
-      if (opening === true) return 'loading'
-      if (selected === true) return 'selected'
-      if (focused === true) return 'focused'
-      if (node.status === 'draft') return 'draft'
-      return 'default'
-    }
-
-    /** nodeId → 直接子节点（父子关系、折叠、子树统计共用）。 */
-    function canvasChildrenMap(nodes) {
-      const map = new Map(nodes.map(node => [node.id, []]))
-      for (const node of nodes) {
-        if (node.parentId === null || node.parentId === undefined) continue
-        map.get(node.parentId)?.push(node)
+    function canvasStatusText(status) {
+      switch (status) {
+        case 'ready': return '就绪'
+        case 'running': return '运行中'
+        case 'blocked': return '受阻'
+        case 'failed': return '失败'
+        case 'awaiting-human': return '待审批'
+        case 'stale': return '过期'
+        case 'done': return '完成'
+        case 'draft': return '草稿'
+        case 'cancelled': return '已取消'
+        default: return '未知'
       }
-      return map
     }
 
-    /** 容器子树统计：子孙节点数 / 叶子完成数 / 叶子总数 / 运行中叶子数。 */
-    function canvasContainerStats(nodes, childrenOf, rootId) {
-      const byId = new Map(nodes.map(node => [node.id, node]))
-      const stats = { descendants: 0, doneLeaves: 0, totalLeaves: 0, runningLeaves: 0 }
-      const walk = (node) => {
-        const children = childrenOf.get(node.id) ?? []
-        if (children.length === 0) {
-          stats.totalLeaves += 1
-          if (node.status === 'done') stats.doneLeaves += 1
-          if (node.status === 'running') stats.runningLeaves += 1
-          return
+    /**
+     * 执行者展示文案：host `executor` 是自由文本，空字符串不伪造成 worker。
+     *
+     * @param {unknown} executor
+     * @returns {string}
+     */
+    function canvasExecutorLabel(executor) {
+      if (typeof executor !== 'string') return '未指定'
+      const trimmed = executor.trim()
+      return trimmed === '' ? '未指定' : trimmed
+    }
+
+    /**
+     * 原型卡片徽章，只由真实字段派生（顺序 = 渲染顺序）。
+     *
+     * @param {{kind?: string, status?: string}} node host 节点
+     * @param {string|undefined} statusCanvas 已映射的视觉档位
+     * @param {string[]} deps 该节点的上游依赖 id
+     * @param {Map<string, object>} byId nodeId → host 节点
+     * @returns {string[]} `frozen` / `gate` / `human` / `wait` 子集
+     */
+    function canvasBadgesFor(node, statusCanvas, deps, byId) {
+      const badges = []
+      const status = statusCanvas === undefined ? node.status : statusCanvas
+      if (node.kind === 'gate' || node.status === 'awaiting-human') badges.push('gate')
+      if (node.kind === 'human') badges.push('human')
+      if (node.kind === 'contract' && node.status === 'done') badges.push('frozen')
+      if (status === 'draft' && deps.length > 0) {
+        const waiting = deps.some((dep) => {
+          const target = byId.get(dep)
+          return target === undefined || target.status !== 'done'
+        })
+        if (waiting) badges.push('wait')
+      }
+      return badges
+    }
+
+    /**
+     * 把 host 节点/边适配成原型画布节点数组（保持 `order` 稳定排序，子节点顺序可复现）。
+     *
+     * @param {{nodes?: Array<object>, edges?: Array<object>}} graph host `state` 数据
+     * @returns {Array<object>} 原型节点形状
+     */
+    function adaptCanvasNodes({ nodes, edges } = {}) {
+      const list = Array.isArray(nodes) ? nodes : []
+      const edgeList = Array.isArray(edges) ? edges : []
+      const depsOf = new Map()
+      for (const edge of edgeList) {
+        if (edge === null || typeof edge !== 'object' || edge.type !== 'depends') continue
+        if (typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
+        if (!depsOf.has(edge.to)) depsOf.set(edge.to, [])
+        depsOf.get(edge.to).push(edge.from)
+      }
+      const sorted = list
+        .filter((node) => node !== null && typeof node === 'object' && typeof node.id === 'string' && node.id !== '')
+        .sort((a, b) => {
+          const orderA = Number.isFinite(a.order) ? a.order : 0
+          const orderB = Number.isFinite(b.order) ? b.order : 0
+          if (orderA !== orderB) return orderA - orderB
+          return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+        })
+      const byId = new Map(sorted.map((node) => [node.id, node]))
+      const ids = new Set(sorted.map((node) => node.id))
+      const levelOf = (id) => {
+        let level = 1
+        let current = byId.get(id)
+        const seen = new Set()
+        while (current !== undefined && current.parentId !== null && current.parentId !== undefined) {
+          if (seen.has(current.id)) break
+          seen.add(current.id)
+          const parent = byId.get(current.parentId)
+          if (parent === undefined) break
+          current = parent
+          level += 1
         }
-        for (const child of children) {
-          stats.descendants += 1
-          walk(child)
-        }
+        return level
       }
-      const root = byId.get(rootId)
-      if (root !== undefined) walk(root)
-      return stats
+      return sorted.map((node) => {
+        const deps = (depsOf.get(node.id) ?? [])
+          .filter((dep) => ids.has(dep) && dep !== node.id)
+          .sort()
+        const parent = typeof node.parentId === 'string' && ids.has(node.parentId) && node.parentId !== node.id
+          ? node.parentId
+          : null
+        return {
+          id: node.id,
+          parent,
+          kind: typeof node.kind === 'string' ? node.kind : 'api',
+          title: typeof node.name === 'string' ? node.name : node.id,
+          status: canvasStatusOf(node.status),
+          statusText: canvasStatusText(node.status),
+          intent: typeof node.intent === 'string' ? node.intent : '',
+          exec: canvasExecutorLabel(node.executor),
+          level: levelOf(node.id),
+          system: node.system === true,
+          collapsed: node.collapsed === true,
+          disabled: node.status === 'cancelled',
+          deps,
+          acc: Array.isArray(node.acceptance) ? node.acceptance.length : 0,
+          files: Array.isArray(node.scope) ? node.scope.length : 0,
+          badges: canvasBadgesFor(node, canvasStatusOf(node.status), deps, byId),
+        }
+      })
     }
 
-    /** 依赖边计数：上游（入边 depends）/ 下游（出边 depends）。 */
-    function canvasDependencyMaps(edges) {
-      const upstream = new Map()
-      const downstream = new Map()
-      for (const edge of edges) {
-        if (edge.type !== 'depends') continue
-        upstream.set(edge.to, (upstream.get(edge.to) ?? 0) + 1)
-        downstream.set(edge.from, (downstream.get(edge.from) ?? 0) + 1)
+    /**
+     * 项目卡统计（完成 / 运行中 / 待审批）：只统计叶子（无子节点的节点），
+     * 待审批 = 带 gate/human 徽章且仍在草稿/过期档的节点。
+     *
+     * @param {Array<object>} nodes 已适配的原型节点（也接受 host 节点，字段同名即可）
+     * @returns {{total: number, leaves: number, done: number, running: number, gates: number}}
+     */
+    function canvasProjectSummary(nodes) {
+      const list = Array.isArray(nodes) ? nodes : []
+      const parents = new Set()
+      for (const node of list) {
+        if (node !== null && typeof node === 'object' && node.parent !== null && node.parent !== undefined) parents.add(node.parent)
       }
-      return { upstream, downstream }
+      let leaves = 0
+      let done = 0
+      let running = 0
+      let gates = 0
+      for (const node of list) {
+        if (node === null || typeof node !== 'object') continue
+        if (!parents.has(node.id)) {
+          leaves += 1
+          if (node.status === 'done') done += 1
+          if (node.status === 'running') running += 1
+        }
+        const badges = Array.isArray(node.badges) ? node.badges : []
+        if ((badges.includes('gate') || badges.includes('human')) && (node.status === 'draft' || node.status === 'stale')) gates += 1
+      }
+      return { total: list.length, leaves, done, running, gates }
+    }
+
+    /**
+     * 一次性适配 project + 节点（画布引擎的 `data` 入参）。
+     *
+     * @param {{project?: {id?: string, name?: string}|null, nodes?: Array<object>, edges?: Array<object>}} graph
+     * @returns {{project: {id: string, name: string}|null, nodes: Array<object>, summary: object}}
+     */
+    function adaptCanvasGraph({ project, nodes, edges } = {}) {
+      const adaptedNodes = adaptCanvasNodes({ nodes, edges })
+      const adaptedProject = project === null || project === undefined
+        ? null
+        : {
+          id: typeof project.id === 'string' ? project.id : '',
+          name: typeof project.name === 'string' ? project.name : '',
+        }
+      return { project: adaptedProject, nodes: adaptedNodes, summary: canvasProjectSummary(adaptedNodes) }
     }
 
     // ───────────────────────── 原生 Chat（面板「对话」tab 体）─────────────────────────
@@ -1009,351 +1014,957 @@ window.__ModuleLoader__.load({
       h('span', { className: 'orch-fab-dot', 'aria-hidden': 'true' }))
     }
 
-    // ───────────────────────── 画布舞台（world / nodes / edges / 小地图 / 图例）─────────────────────────
+    /* ───────────────────────── Task 6b：原型画布（Shadow DOM 直接复用原型 stage/CSS/JS）───────────────────────── */
 
-    const MINIMAP_W = 184
-    const MINIMAP_H = 118
-    const MINIMAP_PAD = 10
-    const ZOOM_MIN = 0.2
-    const ZOOM_MAX = 1.8
+    /*
+     * 用户反馈：Task 6 自绘画布与原型差距大、180% 放大文字模糊。根因是自绘实现给 `#world`
+     * 加了 `will-change:transform`：浏览器把图层按 100% 栅格化后整体 scale，文字必然发虚。
+     * 这里改成**直接把原型 v0.4 的 stage 标记 + CSS + 画布脚本搬进 Shadow DOM**：
+     *   - CSS：`docs/superpowers/mocks/orchestrator-ui.html` 的 `<style>` 原样拷贝，只做
+     *     `:root → :host`、`html[data-theme="dark"] → :host([data-theme="dark"])` 与 token 映射；
+     *     删除 DSH 外壳（`.app/.side/.main/...`）与右侧对话面板（`.chatpanel/.chatfab/.cp-*`，
+     *     面板仍由 Task 5 的 React 层渲染）；**不含任何 will-change / translateZ**；
+     *   - 标记：`#viewport/#world/#worldInside/#edges/#guides/#nodes` + project-card +
+     *     topbar-right（搜索/筛选/返回对话/折叠展开/刷新/网格/关联线）+ zoombar + minimap +
+     *     legend + hint；
+     *   - JS：原型 `render/computeLayout/edges/select/relations/applyView/fitAll/minimap/
+     *     filter/search/collapse/zoom/pan` 搬进 `createPrototypeCanvas(shadowRoot, data)`，
+     *     数据换成 host `state` 适配后的原型节点形状，回调桥接父层（选中/对话/详情/空白/
+     *     返回对话/刷新）。
+     */
 
-    /** 收敛到 1 位小数，避免 SVG path 里出现超长浮点串。 */
-    function canvasRound(value) {
-      return Math.round(value * 10) / 10
+    const PROTOTYPE_CANVAS_CSS = `/* 原型 v0.4 画布 CSS（docs/superpowers/mocks/orchestrator-ui.html）原样搬入 shadow root：
+   :root → :host，html[data-theme="dark"] → :host([data-theme="dark"])，token 优先 --dsw-alias-*、
+   原型字面值兜底；已删除 DSH 外壳与右侧对话面板（面板由 Task 5 的 React 层渲染）。
+   刻意不写 will-change:transform：原型没有，加了会让 #world 按 100% 栅格化后整体放大 → 文字模糊。 */
+:host{
+  --bg:var(--dsw-alias-bg-base,#ffffff);
+  --bg-app:var(--dsw-alias-bg-base,#f6f6f4);
+  --bg-side:var(--dsw-alias-bg-layer-1,#f2f2ef);
+  --bg-canvas:color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 97%,var(--dsw-alias-label-primary,#1d1e20) 3%);
+  --card:var(--dsw-alias-bg-layer-1,#ffffff);
+  --card-hover:var(--dsw-alias-bg-layer-1,#ffffff);
+  --border:var(--dsw-alias-border-l1,#e7e7e2);
+  --border-strong:var(--dsw-alias-border-l2,#d9d9d3);
+  --text:var(--dsw-alias-label-primary,#1d1e20);
+  --text-2:var(--dsw-alias-label-secondary,#5f6368);
+  --text-3:var(--dsw-alias-label-tertiary,#6b7178);
+  --accent:var(--dsw-alias-brand-primary,#4d6bfe);
+  --accent-soft:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 12%,transparent);
+  --green:var(--dsw-alias-state-success-primary,#1f9d55);
+  --green-soft:color-mix(in srgb,var(--dsw-alias-state-success-primary,#1f9d55) 13%,transparent);
+  --amber:var(--dsw-alias-state-warn-primary,#8a4f08);
+  --amber-solid:var(--dsw-alias-state-warn-primary,#8a4f08);
+  --amber-soft:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#8a4f08) 14%,transparent);
+  --red:var(--dsw-alias-state-error-primary,#d64545);
+  --red-solid:var(--dsw-alias-state-error-primary,#d64545);
+  --red-soft:color-mix(in srgb,var(--dsw-alias-state-error-primary,#d64545) 12%,transparent);
+  --violet:var(--dsw-alias-state-business-primary,#7b61ff);
+  --violet-soft:color-mix(in srgb,var(--dsw-alias-state-business-primary,#7b61ff) 12%,transparent);
+  --slate:var(--dsw-alias-state-idle-primary,#64748b);
+  --slate-soft:color-mix(in srgb,var(--dsw-alias-state-idle-primary,#64748b) 14%,transparent);
+  --blue-soft:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 10%,transparent);
+  --shadow-card:0 1px 2px rgba(16,24,40,.06), 0 6px 16px rgba(16,24,40,.06);
+  --shadow-panel:0 8px 16px rgba(16,24,40,.06), 0 24px 48px rgba(16,24,40,.10);
+  --shadow-float:0 2px 6px rgba(16,24,40,.06), 0 12px 28px rgba(16,24,40,.10);
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  position:absolute;inset:0;display:flex;min-width:0;min-height:0;overflow:hidden;
+  color:var(--text);background:var(--bg-canvas);font-family:var(--font);font-size:13px;line-height:1.5;
+  -webkit-font-smoothing:antialiased;
+}
+:host([data-theme="dark"]){
+  --bg:var(--dsw-alias-bg-base,#141517);
+  --bg-app:var(--dsw-alias-bg-base,#141517);
+  --bg-side:var(--dsw-alias-bg-layer-1,#1a1c1f);
+  --bg-canvas:var(--dsw-alias-bg-base,#151619);
+  --card:var(--dsw-alias-bg-layer-1,#1f2125);
+  --card-hover:var(--dsw-alias-bg-layer-1,#23252a);
+  --border:var(--dsw-alias-border-l1,#2c2f35);
+  --border-strong:var(--dsw-alias-border-l2,#3a3e45);
+  --text:var(--dsw-alias-label-primary,#ececec);
+  --text-2:var(--dsw-alias-label-secondary,#a1a7ae);
+  --text-3:var(--dsw-alias-label-tertiary,#9aa1a8);
+  --accent:var(--dsw-alias-brand-primary,#7c92ff);
+  --green:var(--dsw-alias-state-success-primary,#59c98a);
+  --amber:var(--dsw-alias-state-warn-primary,#f0b873);
+  --amber-solid:var(--dsw-alias-state-warn-primary,#8f5a12);
+  --red:var(--dsw-alias-state-error-primary,#ef7d7d);
+  --red-solid:var(--dsw-alias-state-error-primary,#a93333);
+  --violet:var(--dsw-alias-state-business-primary,#a894ff);
+  --slate:var(--dsw-alias-state-idle-primary,#94a3b8);
+  --shadow-card:0 1px 2px rgba(0,0,0,.35), 0 6px 16px rgba(0,0,0,.3);
+  --shadow-panel:0 8px 16px rgba(0,0,0,.4), 0 24px 48px rgba(0,0,0,.5);
+  --shadow-float:0 2px 8px rgba(0,0,0,.4), 0 12px 28px rgba(0,0,0,.5);
+}
+*{box-sizing:border-box}
+button{font-family:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+svg{display:block;flex:none}
+.stage{position:relative;flex:1;min-height:0;overflow:hidden;background:var(--bg-canvas)}
+#viewport{position:absolute;inset:0;overflow:hidden;cursor:grab;touch-action:none}
+#viewport.dragging{cursor:grabbing}
+#world{position:absolute;left:0;top:0;width:24000px;height:18000px;transform-origin:0 0;
+  background-image:radial-gradient(circle at 1px 1px,rgba(30,34,45,.13) 1.1px,transparent 0);background-size:22px 22px}
+:host([data-theme="dark"]) #world{background-image:radial-gradient(circle at 1px 1px,rgba(255,255,255,.10) 1.1px,transparent 0)}
+#world.no-grid{background-image:none}
+#worldInside{position:absolute;left:0;top:0;width:0;height:0}
+#edges{position:absolute;overflow:visible;pointer-events:none}
+.edge{fill:none;stroke:var(--border-strong);stroke-width:1.7;transition:opacity .16s,stroke .16s}
+.edge.dep{stroke-dasharray:5 5;stroke-width:1.2;opacity:.42}
+.edge.dep.hidden{display:none}
+.edge.up{stroke:var(--amber);opacity:1;stroke-width:2.2}
+.edge.down{stroke:var(--accent);opacity:1;stroke-width:2.2}
+.edge.dep.up,.edge.dep.down{stroke-dasharray:6 4}
+.edge.dim{opacity:.1}
+.edge.echo{display:none;stroke-width:2.2}
+.edge.echo.on{display:block}
+.colguide{position:absolute;width:0;border-left:1px dashed var(--border);pointer-events:none}
+.collabel{position:absolute;font-size:11px;font-weight:600;letter-spacing:.1em;color:var(--text-3);pointer-events:none;
+  text-transform:uppercase;padding:3px 8px;border-radius:6px;background:color-mix(in srgb,var(--bg-canvas) 82%,transparent);backdrop-filter:blur(4px)}
+.node{position:absolute;width:268px;background:var(--card);border:1px solid var(--border);border-radius:12px;
+  box-shadow:var(--shadow-card);cursor:default;user-select:none;overflow:visible;
+  transition:box-shadow .16s,border-color .16s,opacity .18s,outline-color .16s}
+.node .body{position:absolute;inset:0;padding:10px 12px 10px;overflow:hidden;border-radius:11px}
+.node:hover{border-color:var(--border-strong);box-shadow:var(--shadow-float);transform:translateY(-1px)}
+.node:active{transform:translateY(0) scale(.994);box-shadow:0 1px 2px rgba(16,24,40,.06)}
+.node:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.node.is-disabled{opacity:.5;filter:grayscale(.35);cursor:not-allowed}
+.node.is-disabled:hover{border-color:var(--border);box-shadow:var(--shadow-card);transform:none}
+.node.s-loading .dot{background:transparent;border:2px solid color-mix(in srgb,var(--accent) 28%,transparent);border-top-color:var(--accent);animation:spin .8s linear infinite}
+.node.s-loading .metrics{opacity:.55}
+@keyframes spin{to{transform:rotate(360deg)}}
+.node .row1{display:flex;align-items:flex-start;gap:8px}
+.kindicon{width:22px;height:22px;flex:none;border-radius:6px;display:flex;align-items:center;justify-content:center;margin-top:1px}
+.kindicon svg{width:13px;height:13px}
+.node .tt{flex:1;min-width:0}
+.node .title{font-size:13.5px;line-height:18px;font-weight:650;color:var(--text);
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.node .intent{margin-top:3px;font-size:11px;line-height:15px;color:var(--text-2);
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.node .dot{width:8px;height:8px;border-radius:50%;flex:none;margin-top:5px;background:var(--text-3)}
+.node .meta{display:flex;align-items:center;gap:6px;margin-top:7px;font-size:10.5px;color:var(--text-3);white-space:nowrap}
+.node .meta .sp{color:var(--text-3);opacity:.6}
+.node .metrics{display:flex;align-items:center;gap:4px;margin-top:7px;flex-wrap:wrap}
+.metric{font-size:10px;line-height:17px;padding:0 6px;border-radius:5px;background:var(--slate-soft);color:var(--text-2);white-space:nowrap;font-variant-numeric:tabular-nums}
+.metric b{font-weight:650;color:var(--text)}
+.metric.ok{background:var(--green-soft);color:var(--green)}
+.metric.warn{background:var(--amber-soft);color:var(--amber)}
+.metric.err{background:var(--red-soft);color:var(--red)}
+.node .foot{display:flex;align-items:center;gap:4px;margin-top:7px;min-height:18px}
+.node .badges{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.badge{font-size:9.5px;line-height:16px;padding:0 6px;border-radius:4px;background:var(--slate-soft);color:var(--text-2);white-space:nowrap}
+.badge.lock{background:var(--violet-soft);color:var(--violet)}
+.badge.gate{background:var(--amber-soft);color:var(--amber)}
+.badge.human{background:var(--slate-soft);color:var(--text-2)}
+.badge.muted{background:var(--slate-soft);color:var(--text-2)}
+.node .progress{margin-top:6px;display:flex;align-items:center;gap:7px}
+.node .bar{flex:1;height:5px;border-radius:3px;background:var(--slate-soft);overflow:hidden}
+.node .bar i{display:block;height:100%;border-radius:3px;background:var(--green);transition:width .3s}
+.node .num{font-size:10px;color:var(--text-3);font-variant-numeric:tabular-nums}
+.node .actions{display:none;gap:3px;margin-left:auto;flex:none}
+.node:hover .actions,.node.sel .actions{display:flex}
+.act{font-size:10.5px;padding:2px 8px;border-radius:5px;color:var(--text-2);display:flex;align-items:center;gap:4px;white-space:nowrap}
+.act svg{width:11px;height:11px}
+.act:hover{background:var(--accent-soft);color:var(--accent)}
+.node.s-running .dot{background:var(--accent);animation:pulse 1.8s infinite}
+.node.s-running{border-color:color-mix(in srgb,var(--accent) 36%,var(--border))}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(77,107,254,.4)}70%{box-shadow:0 0 0 7px rgba(77,107,254,0)}100%{box-shadow:0 0 0 0 rgba(77,107,254,0)}}
+.node.s-done .dot{background:var(--green)}
+.node.s-ready .dot{background:transparent;box-shadow:inset 0 0 0 1.5px var(--text-3)}
+.node.s-blocked .dot{background:var(--red)}
+.node.s-stale .dot{background:var(--amber)}
+.node.s-draft{border-style:dashed;background:transparent}
+.node.s-draft .dot{background:transparent;box-shadow:inset 0 0 0 1.5px var(--text-3)}
+.node.sel{outline:2.5px solid var(--accent);outline-offset:2px;border-color:transparent}
+.node.rel-up{outline:2px solid var(--amber);outline-offset:2px}
+.node.rel-down{outline:3px double var(--accent);outline-offset:2px}
+.node.rel-sib{outline:2px dashed var(--violet);outline-offset:2px}
+.node.dim,.node.rel-dim{opacity:1;background:color-mix(in srgb,var(--card) 58%,var(--bg-canvas));border-color:var(--border);box-shadow:none}
+.node.dim .kindicon,.node.rel-dim .kindicon{opacity:.6}
+.node.dim .metrics,.node.dim .foot,.node.rel-dim .metrics,.node.rel-dim .foot{opacity:.75}
+.node .collapse{position:absolute;right:-12px;top:50%;transform:translateY(-50%);height:22px;min-width:22px;padding:0 5px;border-radius:11px;
+  background:var(--card);border:1px solid var(--border);color:var(--text-2);display:flex;align-items:center;justify-content:center;
+  box-shadow:var(--shadow-card);font-size:10.5px;line-height:1;z-index:3;font-variant-numeric:tabular-nums}
+.node .collapse:hover{background:var(--accent-soft);color:var(--accent);border-color:transparent}
+.stage::before,.stage::after{content:'';position:absolute;left:0;right:0;pointer-events:none;z-index:20}
+.stage::before{top:0;height:108px;background:linear-gradient(var(--bg-canvas),transparent)}
+.stage::after{bottom:0;height:156px;background:linear-gradient(transparent,var(--bg-canvas))}
+.float{position:absolute;z-index:30}
+.project-card{left:16px;top:14px;display:flex;flex-direction:column;gap:8px;padding:11px 12px;background:var(--card);
+  border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-float);min-width:274px}
+.project-card .line1{display:flex;align-items:center;gap:7px}
+.project-card .pname{font-size:13px;font-weight:650;color:var(--text)}
+.modechip{font-size:10px;padding:1px 7px;border-radius:20px;background:var(--accent-soft);color:var(--accent);font-weight:600;display:flex;align-items:center;gap:4px}
+.modechip .live{width:5px;height:5px;border-radius:50%;background:var(--accent);animation:pulse 1.8s infinite}
+.project-card .line2{display:flex;align-items:center;gap:7px;font-size:10.5px;color:var(--text-2);flex-wrap:wrap}
+.project-card .line2 b{color:var(--text);font-weight:650;font-variant-numeric:tabular-nums}
+.project-card .line3{display:flex;gap:6px;flex-wrap:wrap}
+.tbtn{display:flex;align-items:center;gap:4px;font-size:11px;padding:3px 10px;border-radius:7px;border:1px solid var(--border);background:var(--card);color:var(--text-2);white-space:nowrap}
+.tbtn:hover{background:rgba(0,0,0,.04)}
+:host([data-theme="dark"]) .tbtn:hover{background:rgba(255,255,255,.06)}
+.tbtn.warn{background:var(--amber-solid);border-color:var(--amber-solid);color:#fff;font-weight:600}
+.tbtn.warn:hover{filter:brightness(1.08);background:var(--amber-solid)}
+.tbtn.danger{background:var(--red-solid);border-color:var(--red-solid);color:#fff;font-weight:600}
+.tbtn.danger:hover{filter:brightness(1.08);background:var(--red-solid)}
+.tbtn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.tbtn.primary:hover{filter:brightness(1.05)}
+.topbar-right{right:16px;top:14px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;max-width:calc(100% - 340px)}
+.search{display:flex;align-items:center;gap:6px;padding:5px 9px;background:var(--card);border:1px solid var(--border);border-radius:9px;box-shadow:var(--shadow-float)}
+.search input{border:0;outline:0;background:transparent;font-size:11.5px;color:var(--text);width:146px;font-family:inherit}
+.search input::placeholder{color:var(--text-3)}
+.search svg{width:12px;height:12px;color:var(--text-3)}
+.filters{display:flex;gap:2px;padding:3px;background:var(--card);border:1px solid var(--border);border-radius:9px;box-shadow:var(--shadow-float)}
+.fchip{font-size:10.5px;padding:3px 8px;border-radius:6px;color:var(--text-2)}
+.fchip.on{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.iconbtn{width:28px;height:28px;border-radius:8px;border:1px solid var(--border);background:var(--card);color:var(--text-2);
+  display:flex;align-items:center;justify-content:center;box-shadow:var(--shadow-float)}
+.iconbtn svg{width:14px;height:14px}
+.iconbtn:hover{background:rgba(0,0,0,.04)}
+:host([data-theme="dark"]) .iconbtn:hover{background:rgba(255,255,255,.06)}
+.iconbtn.on{background:var(--accent-soft);border-color:transparent;color:var(--accent)}
+.toolgroup{display:flex;gap:4px;align-items:center;padding:3px;background:var(--card);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow-float)}
+.toolgroup .iconbtn{box-shadow:none;border-color:transparent;width:24px;height:24px}
+.zoombar{right:16px;bottom:16px;display:flex;align-items:center;gap:2px;padding:3px;background:var(--card);
+  border:1px solid var(--border);border-radius:9px;box-shadow:var(--shadow-float)}
+.zoombar .z{font-size:10.5px;color:var(--text-2);padding:0 6px;min-width:40px;text-align:center;font-variant-numeric:tabular-nums}
+.legend{left:16px;bottom:16px;display:flex;align-items:center;gap:10px;font-size:10px;color:var(--text-2);
+  padding:5px 10px;background:color-mix(in srgb,var(--card) 90%,transparent);border:1px solid var(--border);border-radius:9px;backdrop-filter:blur(6px);flex-wrap:wrap;max-width:400px}
+.legend i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:4px;vertical-align:1px}
+.legend .ln{display:inline-block;width:14px;height:9px;margin-right:4px;vertical-align:-2px}
+.legend .ln-up{background:linear-gradient(var(--amber),var(--amber)) center/100% 2px no-repeat}
+.legend .ln-down{background:linear-gradient(var(--accent),var(--accent)) top/100% 2px no-repeat,linear-gradient(var(--accent),var(--accent)) bottom/100% 2px no-repeat}
+.legend .ln-sib{background:repeating-linear-gradient(90deg,var(--violet) 0 3px,transparent 3px 6px) center/100% 2px no-repeat}
+.hint{left:50%;bottom:18px;transform:translateX(-50%);font-size:10.5px;color:var(--text-3);background:color-mix(in srgb,var(--bg-canvas) 70%,transparent);
+  padding:4px 12px;border-radius:20px;pointer-events:none;white-space:nowrap}
+.minimap{left:16px;bottom:56px;width:184px;height:118px;background:var(--card);border:1px solid var(--border);border-radius:10px;
+  box-shadow:var(--shadow-float);overflow:hidden;cursor:pointer}
+.mm-node{position:absolute;border-radius:1.5px;opacity:.75}
+.mm-view{position:absolute;border:1.5px solid var(--accent);border-radius:5px;background:color-mix(in srgb,var(--accent) 10%,transparent);pointer-events:none}
+.tbtn[disabled]{opacity:.55;cursor:not-allowed}
+.overlay-exit{display:flex;align-items:center;gap:4px;font-size:11px;padding:4px 10px;border-radius:8px;border:1px solid var(--border);
+  background:var(--card);color:var(--text-2);box-shadow:var(--shadow-float);white-space:nowrap}
+.overlay-exit svg{width:12px;height:12px}
+.overlay-exit:hover{color:var(--text);border-color:var(--border-strong)}
+#nodes.measuring .node .actions{display:flex}
+#world[data-zoom-tier="small"] .node{padding:9px 11px}
+#world[data-zoom-tier="small"] .node .intent, #world[data-zoom-tier="small"] .node .meta, #world[data-zoom-tier="small"] .node .metrics, #world[data-zoom-tier="small"] .node .progress{display:none}
+#world[data-zoom-tier="small"] .node .dot{width:10px;height:10px;margin-top:3px;border-radius:50%}
+#world[data-zoom-tier="small"] .node.s-blocked .dot{border-radius:2px;transform:rotate(45deg)}
+#world[data-zoom-tier="small"] .node.s-stale .dot{border-radius:0;clip-path:polygon(50% 0,100% 100%,0 100%)}
+#world[data-zoom-tier="small"] .node.s-done .dot{border-radius:50%}
+#world[data-zoom-tier="small"] .node .badge{width:8px;height:8px;min-width:8px;padding:0;border-radius:50%;font-size:0;line-height:0;color:transparent;overflow:hidden}
+#world[data-zoom-tier="small"] .badge.lock{background:var(--violet)}
+#world[data-zoom-tier="small"] .badge.gate{background:var(--amber)}
+#world[data-zoom-tier="small"] .badge.human,#world[data-zoom-tier="small"] .badge.muted{background:var(--slate)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}`
+
+    const PROTOTYPE_CANVAS_STAGE = `<div class="stage" id="stage" data-surface="shell.overlay" data-orch-stage="canvas">
+  <div id="viewport">
+    <div id="world"><div id="worldInside">
+      <svg id="edges"></svg>
+      <div id="guides"></div>
+      <div id="nodes"></div>
+    </div></div>
+  </div>
+
+  <!-- 左上：项目 / 运行控制（P1 只读：暂停/停止是禁用占位） -->
+  <div class="float project-card">
+    <div class="line1">
+      <span class="pname" id="projName">未选择项目</span>
+      <span class="modechip" id="modeChip" title="P1 只读：暂无执行引擎"><span class="live"></span>只读</span>
+      <span style="flex:1"></span>
+    </div>
+    <div class="line2" id="projStats"></div>
+    <div class="line3">
+      <button class="tbtn warn" data-action="pause" disabled aria-disabled="true" title="P1 只读：暂无执行引擎">暂停</button>
+      <button class="tbtn danger" data-action="stop" disabled aria-disabled="true" title="P1 只读：暂无执行引擎">停止</button>
+      <button class="tbtn" id="fitBtn2" data-action="fit">适应画面</button>
+      <button class="tbtn" id="tidyBtn" data-action="tidy">整理布局</button>
+    </div>
+  </div>
+
+  <!-- 右上：搜索 / 筛选 / 视图开关 -->
+  <div class="float topbar-right">
+    <div class="search">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 14 14"/></svg>
+      <input id="search" placeholder="搜索节点…（⏎ 定位）" />
+    </div>
+    <div class="filters" id="filters">
+      <button class="fchip on" data-f="all">全部</button>
+      <button class="fchip" data-f="running">运行</button>
+      <button class="fchip" data-f="ready">就绪</button>
+      <button class="fchip" data-f="blocked">异常</button>
+      <button class="fchip" data-f="done">完成</button>
+    </div>
+    <button class="overlay-exit" data-action="close-overlay" title="关闭覆盖层，回到原生会话（Esc）"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13 8H3M7 4 3 8l4 4"/></svg>返回对话</button>
+    <div class="toolgroup">
+      <button class="iconbtn on" id="gridBtn" title="网格"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 6h12M2 10h12M6 2v12M10 2v12"/></svg></button>
+      <button class="iconbtn on" id="depBtn" title="关联线"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6.5 9.5 9.5 6.5M5 11.5l-1 1a2.4 2.4 0 0 1-3.4-3.4l2.2-2.2A2.4 2.4 0 0 1 6.2 7M11 4.5l1-1a2.4 2.4 0 0 1 3.4 3.4l-2.2 2.2a2.4 2.4 0 0 1-3.4 0"/></svg></button>
+      <button class="iconbtn" id="collapseAllBtn" title="全部折叠"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 5h10M5 8h6M6.5 11h3"/></svg></button>
+      <button class="iconbtn" id="expandAllBtn" title="全部展开"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 11h10M5 8h6M6.5 5h3"/></svg></button>
+      <button class="iconbtn" id="refreshBtn" title="重新读取项目与节点"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5V5H11"/></svg></button>
+    </div>
+  </div>
+
+  <!-- 左下：小地图 + 图例 -->
+  <div class="float minimap" id="minimap" role="group" aria-label="画布小地图：点击或拖动导航" title="小地图：点击/拖动导航"><div id="mmNodes"></div><div class="mm-view" id="mmView"></div></div>
+  <div class="float legend">
+    <span><i style="background:var(--accent)"></i>运行中</span>
+    <span><i style="background:transparent;box-shadow:inset 0 0 0 1.5px var(--text-3)"></i>就绪</span>
+    <span><i style="background:var(--green)"></i>完成</span>
+    <span><i style="background:var(--amber)"></i>过期</span>
+    <span><i style="background:var(--red)"></i>受阻</span>
+    <span style="color:var(--text-3)">|</span>
+    <span><i class="ln ln-up"></i>上游</span>
+    <span><i class="ln ln-down"></i>下游</span>
+    <span><i class="ln ln-sib"></i>兄弟</span>
+  </div>
+  <div class="float hint" id="hint">拖动空白平移 · ⌘/Ctrl + 滚轮缩放 · 点击节点看关系 · 点击空白取消选中 · 双击节点直接对话</div>
+
+  <!-- 右下：缩放 / 聚焦 -->
+  <div class="float zoombar">
+    <button class="iconbtn" id="zoomOut" style="box-shadow:none;border-color:transparent" title="缩小"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3.5 8h9"/></svg></button>
+    <span class="z" id="zoomLabel">100%</span>
+    <button class="iconbtn" id="zoomIn" style="box-shadow:none;border-color:transparent" title="放大"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3.5v9M3.5 8h9"/></svg></button>
+    <button class="iconbtn" id="focusBtn" title="居中选中节点" style="box-shadow:none;border-color:transparent"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.4"/><path d="M8 1.5v2.4M8 12.1v2.4M1.5 8h2.4M12.1 8h2.4"/></svg></button>
+    <button class="iconbtn" id="fitBtn" title="适应画面" style="box-shadow:none;border-color:transparent"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg></button>
+  </div>
+</div>`
+
+    /** 原型样式的 HTML 转义：宿主节点名/说明来自 agent 写入，必须当文本而不是标签。 */
+    function escapeCanvasHtml(value) {
+      return String(value === null || value === undefined ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;')
     }
 
-    /** 卡片锚点：左/右中点（world 坐标，含 margin 偏移）。 */
-    function canvasAnchors(layout) {
-      const anchors = new Map()
-      for (const [id, position] of layout.positions) {
-        const left = position.x + CANVAS.marginX
-        const top = position.y + CANVAS.marginY
-        anchors.set(id, {
-          l: { x: left, y: top + position.h / 2 },
-          r: { x: left + position.w, y: top + position.h / 2 },
-        })
-      }
-      return anchors
-    }
-
-    /** 父子/依赖边的水平三次贝塞尔曲线。 */
-    function canvasCurve(from, to) {
-      const mx = (from.x + to.x) / 2
-      return `M${canvasRound(from.x)} ${canvasRound(from.y)} C${canvasRound(mx)} ${canvasRound(from.y)} ${canvasRound(mx)} ${canvasRound(to.y)} ${canvasRound(to.x)} ${canvasRound(to.y)}`
-    }
-
-    /** 树边（父子）的关系类：up 优先，其次 down，其余 dim；无选中 → 无类。 */
-    function hierarchyEdgeRel(selectedId, relationMap, childId, parentId) {
-      if (selectedId === null || relationMap === null) return ''
-      const childRel = relationMap.get(childId)
-      if (childRel === 'up') return 'up'
-      if (childId === selectedId && relationMap.get(parentId) === 'up') return 'up'
-      if (childRel === 'down') return 'down'
-      return 'dim'
-    }
-
-    /** 依赖边（depends）的关系类：端点命中关系 → up/down；无关 → dim；相邻但无关系 → 默认。 */
-    function dependencyEdgeRel(selectedId, relationMap, fromId, toId) {
-      if (selectedId === null || relationMap === null) return ''
-      const up = toId === selectedId || relationMap.get(toId) === 'up'
-      const down = fromId === selectedId || relationMap.get(fromId) === 'down'
-      if (up) return 'up'
-      if (down) return 'down'
-      const hit = fromId === selectedId || toId === selectedId
-        || relationMap.get(fromId) === 'up' || relationMap.get(toId) === 'up'
-        || relationMap.get(fromId) === 'down' || relationMap.get(toId) === 'down'
-      return hit ? '' : 'dim'
-    }
-
-    /** 画布卡片（原型 `.node`）：内容裁剪在 `.body`，折叠胶囊外挂在卡片右侧（overflow:visible）。 */
-    function CanvasCard(props) {
-      const {
-        node, position, selected, relation, focused, opening, collapsed, childCount, stats,
-        depUp, depDown, chatPhase, onSelect, onOpenChat, onOpenDetail, onToggleCollapse, onFocusChange,
-      } = props
-      const meta = kindMeta(node.kind)
-      const status = statusMeta(node.status)
-      const state = visualStateOf(node, { selected, focused, opening })
-      const disabled = state === 'disabled'
-      const hasChildren = childCount > 0
-      const rel = selected ? 'self' : relation ?? ''
-      const relClass = selected
-        ? ' sel'
-        : rel === 'up' ? ' rel-up'
-          : rel === 'down' ? ' rel-down'
-            : rel === 'sib' ? ' rel-sib'
-              : rel === 'dim' ? ' rel-dim'
-                : ''
-      const intent = typeof node.intent === 'string' ? node.intent : ''
-      const acceptance = Array.isArray(node.acceptance) ? node.acceptance.length : 0
-      const scope = Array.isArray(node.scope) ? node.scope.length : 0
-      const executor = node.executor === '' || node.executor === undefined ? 'worker' : node.executor
-
-      const metrics = []
-      if (hasChildren && stats !== null) {
-        metrics.push({ key: 'children', label: '子节点', value: String(stats.descendants) })
-        metrics.push({ key: 'done', label: '完成', value: `${String(stats.doneLeaves)}/${String(stats.totalLeaves)}`, tone: 'ok' })
-        if (stats.runningLeaves > 0) metrics.push({ key: 'running', label: '运行', value: String(stats.runningLeaves), tone: 'warn' })
-        if (depDown > 0) metrics.push({ key: 'down', label: '下游', value: String(depDown) })
-      } else {
-        if (acceptance > 0) metrics.push({ key: 'acceptance', label: '验收', value: String(acceptance) })
-        if (scope > 0) metrics.push({ key: 'scope', label: '写范围', value: String(scope) })
-        if (depUp > 0) metrics.push({ key: 'up', label: '上游', value: String(depUp) })
-      }
-      // P0-7 偏差 #1 补齐：`.metric.err` / `.metric.warn` 的 P1 场景
-      //（失败 → err；受阻 / 过期 / 待审批 → warn）。
-      if (node.status === 'failed') metrics.push({ key: 'failed', label: '失败', tone: 'err' })
-      else if (node.status === 'blocked') metrics.push({ key: 'blocked', label: '受阻', tone: 'warn' })
-      else if (node.status === 'stale') metrics.push({ key: 'stale', label: '过期', tone: 'warn' })
-      else if (node.status === 'awaiting-human') metrics.push({ key: 'awaiting', label: '待审批', tone: 'warn' })
-
-      // 徽章：P1 只读，从已有字段/kind 派生（原型 badges 只是演示数据字段）。
-      const badges = []
-      if (node.kind === 'contract') badges.push({ key: 'contract', label: '契约', tone: 'lock' })
-      if (node.kind === 'gate') badges.push({ key: 'gate', label: '门禁', tone: 'gate' })
-      if (node.status === 'awaiting-human') badges.push({ key: 'human', label: '人工', tone: 'human' })
-      if (node.system === true) badges.push({ key: 'system', label: '系统', tone: 'muted' })
-
-      const progressPercent = stats === null || stats.totalLeaves === 0
-        ? 0
-        : Math.round((stats.doneLeaves / stats.totalLeaves) * 100)
-
-      const actionButton = (kind, label, iconName, handler, extraClass) => h('button', {
-        type: 'button',
-        className: `act${extraClass === undefined ? '' : ` ${extraClass}`}`,
-        'data-act': kind,
-        'data-id': node.id,
-        title: kind === 'chat'
-          ? '在悬浮面板里打开该节点的原生 DSH 对话'
-          : '在悬浮面板里查看节点详情',
-        onClick: (event) => { event.stopPropagation(); handler() },
-      }, svgIcon(iconName, 11), label)
-
-      return h('article', {
-        className: `node s-${node.status}${disabled ? ' is-disabled' : ''}${node.status === 'draft' ? ' s-draft' : ''}${relClass}${state === 'loading' ? ' is-loading' : ''}`,
-        'data-node-id': node.id,
-        'data-id': node.id,
-        'data-kind': node.kind,
-        'data-status': node.status,
-        'data-state': state,
-        'data-selected': selected ? 'true' : 'false',
-        'data-rel': rel,
-        'data-chat': chatPhase,
-        'data-collapsed': collapsed ? 'true' : 'false',
-        'data-has-children': hasChildren ? 'true' : 'false',
-        role: 'button',
-        // P0-7 偏差 #4 补齐：卡片可聚焦（Task 7 再升级成 roving tabindex / tree 语义）。
-        tabIndex: 0,
-        'aria-pressed': selected ? 'true' : 'false',
-        'aria-label': `${node.name} · ${meta.label} · ${status.label}`,
-        ...(disabled ? { 'aria-disabled': 'true' } : {}),
-        style: {
-          left: `${String(position.x + CANVAS.marginX)}px`,
-          top: `${String(position.y + CANVAS.marginY)}px`,
-          height: `${String(position.h)}px`,
-        },
-        onClick: (event) => {
-          const target = event.target
-          if (target instanceof Element
-            && (target.closest('[data-act]') !== null || target.closest('[data-collapse]') !== null)) return
-          onSelect()
-        },
-        onKeyDown: (event) => {
-          if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
-            event.preventDefault()
-            onSelect()
-          }
-        },
-        onFocus: () => { onFocusChange(node.id) },
-        onBlur: () => { onFocusChange(null) },
-      },
-      h('div', { className: 'body' },
-        h('div', { className: 'row1' },
-          h('span', {
-            className: 'orch-kindicon',
-            'data-orch-kind': node.kind,
-            style: { background: `var(--orch-${meta.tone}-soft)`, color: `var(--orch-${meta.tone})` },
-          }, svgIcon(meta.icon, 13)),
-          h('div', { className: 'tt' },
-            h('div', { className: 'title', title: node.name }, node.name),
-            intent === '' ? null : h('div', { className: 'intent' }, intent)),
-          h('span', { className: 'dot', 'aria-hidden': 'true' })),
-        h('div', { className: 'meta' },
-          h('span', null, meta.label),
-          h('span', { className: 'sp', 'aria-hidden': 'true' }, '·'),
-          h('span', null, executor),
-          h('span', {
-            className: `orch-chip orch-chip-${status.tone}`,
-            'data-orch-status-chip': node.status,
-          }, status.label)),
-        hasChildren
-          ? h('div', { className: 'progress' },
-            h('div', { className: 'bar' },
-              h('i', { style: { width: `${String(progressPercent)}%` } })),
-            h('span', { className: 'num' }, `${String(stats.doneLeaves)}/${String(stats.totalLeaves)}`))
-          : null,
-        h('div', { className: 'metrics' },
-          metrics.map(metric => h('span', {
-            key: metric.key,
-            className: `metric${metric.tone === undefined ? '' : ` ${metric.tone}`}`,
-          },
-          metric.value === undefined
-            ? metric.label
-            : [metric.label, ' ', h('b', { key: 'v' }, metric.value)]))),
-        h('div', { className: 'foot' },
-          h('div', { className: 'badges' },
-            badges.map(badge => h('span', { key: badge.key, className: `badge ${badge.tone}` }, badge.label))),
-          disabled
-            ? null
-            : h('div', { className: 'actions' },
-              actionButton('chat', '对话', 'chat', onOpenChat, 'act-chat'),
-              actionButton('detail', '详情', 'detail', onOpenDetail)))),
-      hasChildren
-        ? h('button', {
-          type: 'button',
-          className: 'collapse',
-          'data-act': 'collapse',
-          'data-collapse': node.id,
-          'aria-expanded': collapsed ? 'false' : 'true',
-          'aria-label': `${collapsed ? '展开' : '折叠'} ${node.name} 子树（${String(stats.descendants)} 个节点）`,
-          title: collapsed ? `展开 ${String(stats.descendants)} 个节点` : '折叠',
-          onClick: (event) => { event.stopPropagation(); onToggleCollapse() },
-        }, collapsed ? `+${String(stats.descendants)}` : '−')
-        : null)
+    /** 原型同款图标的字符串版本（shadow root 内的 innerHTML 用；React 版是 `svgIcon`）。 */
+    function iconHtml(name, cls) {
+      const parts = ICONS[name] === undefined ? ICONS.file : ICONS[name]
+      const body = parts.map((part) => {
+        const attributes = Object.keys(part[1]).map((key) => `${key}="${String(part[1][key])}"`).join(' ')
+        return `<${part[0]} ${attributes}/>`
+      }).join('')
+      return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" class="${cls || ''}">${body}</svg>`
     }
 
     /**
-     * 画布舞台：布局 / 视口变换（transform）/ 自适应高度 / 边 / 小地图 / 图例 / 空态。
-     * 面板与 FAB 由 OverlayRoot 渲染，本组件只负责舞台内部。
+     * 把原型 v0.4 的画布脚本装进 `host` 的 shadow root（纯 DOM，不经过 React）。
+     *
+     * @param {HTMLElement} host 挂载点（React 渲染的普通 div）
+     * @param {object} options
+     * @param {{project: {id: string, name: string}|null, nodes: Array<object>}} options.data
+     *   已由 `adaptCanvasNodes` 适配成原型节点形状的数据
+     * @param {string|null} [options.selected] 初始选中节点 id
+     * @param {boolean} [options.panelVisible] 右侧面板是否可见（fit 让位用）
+     * @param {(id: string) => void} [options.onSelect] 单选（不切面板 tab）
+     * @param {(id: string) => void} [options.onOpenChat] 「对话」/双击 → 父层开节点会话
+     * @param {(id: string) => void} [options.onDetail] 「详情」→ 父层切 detail tab
+     * @param {() => void} [options.onDeselect] 点空白 → 父层 deselect
+     * @param {() => void} [options.onCloseOverlay] 「返回对话」→ 父层关覆盖层
+     * @param {() => void} [options.onRefresh] 「刷新」→ 父层重读数据
+     * @param {(diag: object) => void} [options.onDiag] 画布诊断快照（`__orchP1.canvas`）
+     * @returns {object} 引擎 API（setData/setSelected/setPanelVisible/getPerfSnapshot/destroy…）
      */
-    function CanvasStage(props) {
-      const {
-        data, nodes, edges, selectedNodeId, collapsedIds, openingNodeId, chatErrors, targets,
-        panelVisible, resetKey, zoomLabelRef, apiRef, onRefresh, onSelect, onOpenChat,
-        onOpenDetail, onToggleCollapse, onDeselect,
-      } = props
-      const stageRef = React.useRef(null)
-      const viewportRef = React.useRef(null)
-      const worldRef = React.useRef(null)
-      const nodesLayerRef = React.useRef(null)
-      const minimapViewRef = React.useRef(null)
-      const minimapScaleRef = React.useRef(1)
-      const viewRef = React.useRef({ x: 0, y: 0, k: 1 })
-      const cardHeightsRef = React.useRef({})
-      const measureRoundRef = React.useRef(0)
-      const needsInitialFitRef = React.useRef(true)
-      const dragRef = React.useRef(null)
-      const tierRef = React.useRef('large')
-      const [zoomTier, setZoomTier] = React.useState('large')
-      const [heightsVersion, setHeightsVersion] = React.useState(0)
-      const [focusedNodeId, setFocusedNodeId] = React.useState(null)
+    function createPrototypeCanvas(host, options) {
+      const opts = options === null || typeof options !== 'object' ? {} : options
+      const root = host.shadowRoot === null || host.shadowRoot === undefined
+        ? host.attachShadow({ mode: 'open' })
+        : host.shadowRoot
+      root.innerHTML = `<style>${PROTOTYPE_CANVAS_CSS}</style>${PROTOTYPE_CANVAS_STAGE}`
 
-      const childrenOf = React.useMemo(() => canvasChildrenMap(nodes), [nodes])
-      // P1：折叠只来自本地 `collapsedIds`（不读 `node.collapsed`，不落库）。
-      const nodesForLayout = React.useMemo(
-        () => nodes.map(node => (collapsedIds.has(node.id) ? { ...node, collapsed: true } : node)),
-        [nodes, collapsedIds])
-      const layout = React.useMemo(
-        () => layoutGraphInlined({ nodes: nodesForLayout, cardHeights: cardHeightsRef.current }),
-        // heightsVersion 是刻意依赖：实测高回写后要重排。
-        [nodesForLayout, heightsVersion])
-      const relationMap = React.useMemo(
-        () => (selectedNodeId === null ? null : relationsOfInlined(selectedNodeId, { nodes, edges })),
-        [selectedNodeId, nodes, edges])
-      const dependencyMaps = React.useMemo(() => canvasDependencyMaps(edges), [edges])
-      const visibleNodes = React.useMemo(
-        () => nodesForLayout.filter(node => layout.positions.has(node.id)),
-        [nodesForLayout, layout])
-      const minimapScale = React.useMemo(() => Math.min(
-        (MINIMAP_W - MINIMAP_PAD * 2) / Math.max(1, layout.bounds.w),
-        (MINIMAP_H - MINIMAP_PAD * 2) / Math.max(1, layout.bounds.h)), [layout])
-      const worldWidth = Math.ceil(layout.bounds.w + CANVAS.marginX * 2)
-      const worldHeight = Math.ceil(layout.bounds.h + CANVAS.marginY * 2)
+      const q = (selector) => root.querySelector(selector)
+      const world = q('#world')
+      const viewport = q('#viewport')
+      const nodesEl = q('#nodes')
+      const edgesEl = q('#edges')
+      const guidesEl = q('#guides')
+      const zoomLabelEl = q('#zoomLabel')
+      const minimapEl = q('#minimap')
+      const mmNodesEl = q('#mmNodes')
+      const mmViewEl = q('#mmView')
+      const projNameEl = q('#projName')
+      const projStatsEl = q('#projStats')
+      const searchEl = q('#search')
+      const filterEls = [...root.querySelectorAll('#filters [data-f]')]
 
-      const updateMinimapView = React.useCallback(() => {
-        const mmView = minimapViewRef.current
-        const stage = stageRef.current
-        if (mmView === null || stage === null) return
-        const rect = stage.getBoundingClientRect()
-        if (rect.width <= 0 || rect.height <= 0) return
-        const view = viewRef.current
-        const scale = minimapScaleRef.current
-        const innerW = MINIMAP_W - MINIMAP_PAD * 2
-        const innerH = MINIMAP_H - MINIMAP_PAD * 2
-        let left = MINIMAP_PAD + ((-view.x / view.k) - CANVAS.marginX) * scale
-        let top = MINIMAP_PAD + ((-view.y / view.k) - CANVAS.marginY) * scale
-        let width = (rect.width / view.k) * scale
-        let height = (rect.height / view.k) * scale
-        left = Math.min(Math.max(left, MINIMAP_PAD), MINIMAP_PAD + innerW - 8)
-        top = Math.min(Math.max(top, MINIMAP_PAD), MINIMAP_PAD + innerH - 8)
-        width = Math.max(8, Math.min(width, MINIMAP_PAD + innerW - left))
-        height = Math.max(8, Math.min(height, MINIMAP_PAD + innerH - top))
-        mmView.style.left = `${String(left)}px`
-        mmView.style.top = `${String(top)}px`
-        mmView.style.width = `${String(width)}px`
-        mmView.style.height = `${String(height)}px`
-      }, [])
+      // 原型冻结常量（NW/GAPX/GAPY/OX/OY/LEAF_H/CONT_H）。
+      const NW = 268
+      const GAPX = 84
+      const GAPY = 26
+      const OX = 9000
+      const OY = 7000
+      const LEAF_H = 136
+      const CONT_H = 124
+      const ZOOM_MIN = 0.2
+      const ZOOM_MAX = 1.8
 
-      /** 只改 `#world` 的 transform + 缩放标签 + 小地图视口矩形（不重排卡片）。 */
-      const applyView = React.useCallback(() => {
-        const world = worldRef.current
-        if (world !== null) {
-          const view = viewRef.current
-          world.style.transform = `translate(${String(view.x)}px,${String(view.y)}px) scale(${String(view.k)})`
-          const label = zoomLabelRef === null || zoomLabelRef === undefined ? null : zoomLabelRef.current
-          if (label !== null) label.textContent = `${String(Math.round(view.k * 100))}%`
-          const tier = tierForZoomInlined(view.k)
-          if (tier !== tierRef.current) {
-            const crossingSmall = (tier === 'small') !== (tierRef.current === 'small')
-            tierRef.current = tier
-            setZoomTier(tier)
-            if (crossingSmall) {
-              // small tier 隐藏正文/指标/进度：实测高失效，清空后重测。
-              cardHeightsRef.current = {}
-              measureRoundRef.current = 0
-              setHeightsVersion(value => value + 1)
+      let nodes = []
+      let byId = Object.create(null)
+      let roots = []
+      let project = null
+      let selected = null
+      let panelVisible = true
+      let offsets = new Map()
+      let collapsed = new Set()
+      let filterMode = 'all'
+      let query = ''
+      let showDeps = true
+      let showGrid = true
+      let view = { x: 0, y: 0, k: 1 }
+      const pos = new Map()
+      const ownH = new Map()
+      const subH = new Map()
+      const cardH = new Map()
+      let renderPass = 1
+      let destroyed = false
+      let hasFit = false
+      let mmScale = 1
+      let mmBounds = null
+      let measuredCards = null
+      let lastData = null
+      let frameId = null
+
+      // ── 数据（原型 NODES 的替代：host state 经 adaptCanvasNodes 适配）──
+      const childrenOf = (id) => nodes.filter(node => node.parent === id)
+      const isContainer = (node) => childrenOf(node.id).length > 0
+
+      function statusLabel(node) {
+        return node.statusText === undefined || node.statusText === null || node.statusText === ''
+          ? '就绪'
+          : String(node.statusText)
+      }
+
+      function renderStats() {
+        if (projNameEl !== null) {
+          projNameEl.textContent = project === null || project === undefined || project.name === undefined
+            ? '未选择项目'
+            : String(project.name)
+        }
+        if (projStatsEl === null) return
+        const stats = canvasProjectSummary(nodes)
+        projStatsEl.innerHTML = `<span><b>${String(stats.done)}</b>/${String(stats.leaves)} 完成</span>`
+          + '<span>·</span>'
+          + `<span><b>${String(stats.running)}</b> 运行中</span>`
+          + '<span>·</span>'
+          + `<span><b>${String(stats.gates)}</b> 待审批</span>`
+      }
+
+      // ── 布局（原型 computeLayout：列 = 树深，横向步长 352，叶子纵向 gap 26）──
+      function visibleChildren(id) {
+        return collapsed.has(id) ? [] : childrenOf(id)
+      }
+
+      function expandAncestors(id) {
+        let parent = byId[id] === undefined ? null : byId[id].parent
+        while (parent !== null && parent !== undefined) {
+          collapsed.delete(parent)
+          parent = byId[parent] === undefined ? null : byId[parent].parent
+        }
+      }
+
+      function isDesc(ancestorId, id) {
+        let current = byId[id]
+        while (current !== undefined && current.parent !== null && current.parent !== undefined) {
+          if (current.parent === ancestorId) return true
+          current = byId[current.parent]
+        }
+        return false
+      }
+
+      function countDesc(id) {
+        let count = 0
+        for (const child of childrenOf(id)) count += 1 + countDesc(child.id)
+        return count
+      }
+
+      function leafProgress(id) {
+        let done = 0
+        let total = 0
+        const walk = (node) => {
+          const kids = childrenOf(node.id)
+          if (kids.length === 0) {
+            total += 1
+            if (node.status === 'done') done += 1
+          } else {
+            for (const child of kids) walk(child)
+          }
+        }
+        walk(byId[id])
+        return [done, total]
+      }
+
+      const upCount = (id) => (byId[id] === undefined || byId[id].deps === undefined ? 0 : byId[id].deps.length)
+
+      function downCount(id) {
+        let count = 0
+        for (const node of nodes) {
+          if (node.deps === undefined) continue
+          for (const dep of node.deps) if (dep === id) count += 1
+        }
+        return count
+      }
+
+      function visibleNodes() {
+        const out = []
+        const walk = (id) => {
+          const node = byId[id]
+          if (node === undefined) return
+          out.push(node)
+          for (const child of visibleChildren(id)) walk(child.id)
+        }
+        for (const node of roots) walk(node.id)
+        return out
+      }
+
+      function computeLayout() {
+        pos.clear()
+        ownH.clear()
+        subH.clear()
+        const measure = (node) => {
+          const kids = visibleChildren(node.id)
+          const height = cardH.get(node.id) || (isContainer(node) ? CONT_H : LEAF_H)
+          ownH.set(node.id, height)
+          if (kids.length === 0) {
+            subH.set(node.id, height)
+            return height
+          }
+          let total = 0
+          kids.forEach((child, index) => {
+            total += measure(child)
+            if (index < kids.length - 1) total += GAPY
+          })
+          subH.set(node.id, total)
+          return total
+        }
+        const place = (node, x, top) => {
+          const kids = visibleChildren(node.id)
+          if (kids.length === 0) {
+            pos.set(node.id, { x, y: top })
+            return
+          }
+          let cursor = top
+          for (const child of kids) {
+            place(child, x + NW + GAPX, cursor)
+            cursor += subH.get(child.id) + GAPY
+          }
+          const first = pos.get(kids[0].id)
+          const last = pos.get(kids[kids.length - 1].id)
+          const firstCenter = first.y + ownH.get(kids[0].id) / 2
+          const lastCenter = last.y + ownH.get(kids[kids.length - 1].id) / 2
+          pos.set(node.id, { x, y: (firstCenter + lastCenter) / 2 - ownH.get(node.id) / 2 })
+        }
+        let cursor = OY
+        for (const node of roots) {
+          measure(node)
+          place(node, OX, cursor)
+          cursor += (subH.get(node.id) || 0) + GAPY
+        }
+        for (const [id, offset] of offsets) {
+          const point = pos.get(id)
+          if (point !== undefined) pos.set(id, { x: point.x + offset.dx, y: point.y + offset.dy })
+        }
+      }
+
+      // ── 节点渲染（原型 nodeHTML / metrics / badges）──
+      function leafMetrics(node) {
+        const metrics = []
+        if (node.acc !== undefined) metrics.push(`<span class="metric">验收 <b>${String(node.acc)}</b></span>`)
+        if (node.files !== undefined && node.files > 0) metrics.push(`<span class="metric">文件 <b>${String(node.files)}</b></span>`)
+        if (upCount(node.id) > 0) metrics.push(`<span class="metric">上游 <b>${String(upCount(node.id))}</b></span>`)
+        return metrics.join('')
+      }
+
+      function containerMetrics(node) {
+        const [done, total] = leafProgress(node.id)
+        let running = 0
+        for (const entry of nodes) {
+          if (entry.status !== 'running') continue
+          if (isDesc(node.id, entry.id)) running += 1
+        }
+        const metrics = [
+          `<span class="metric">子节点 <b>${String(countDesc(node.id))}</b></span>`,
+          `<span class="metric ok">完成 <b>${String(done)}/${String(total)}</b></span>`,
+        ]
+        if (running > 0) metrics.push(`<span class="metric warn">运行 <b>${String(running)}</b></span>`)
+        const down = downCount(node.id)
+        if (down > 0) metrics.push(`<span class="metric">下游 <b>${String(down)}</b></span>`)
+        return metrics.join('')
+      }
+
+      function badgesHTML(node) {
+        const badges = node.badges === undefined || node.badges === null ? [] : node.badges
+        return badges.map((badge) => {
+          if (badge === 'frozen') return '<span class="badge lock" title="契约已冻结">契约冻结</span>'
+          if (badge === 'gate') return '<span class="badge gate" title="需要人工门禁">门禁</span>'
+          if (badge === 'human') return '<span class="badge human" title="只能由人推进">人工</span>'
+          if (badge === 'wait') return '<span class="badge muted" title="等待依赖就绪">依赖未就绪</span>'
+          return ''
+        }).join('')
+      }
+
+      const KIND_FALLBACK = { label: '节点', icon: 'file', tone: 'slate' }
+      const KIND = KIND_META
+      const TONE = {
+        slate: { bg: 'var(--slate-soft)', fg: 'var(--slate)' },
+        violet: { bg: 'var(--violet-soft)', fg: 'var(--violet)' },
+        blue: { bg: 'var(--blue-soft)', fg: 'var(--accent)' },
+        green: { bg: 'var(--green-soft)', fg: 'var(--green)' },
+        amber: { bg: 'var(--amber-soft)', fg: 'var(--amber)' },
+        red: { bg: 'var(--red-soft)', fg: 'var(--red)' },
+        accent: { bg: 'var(--blue-soft)', fg: 'var(--accent)' },
+      }
+
+      function nodeHTML(node) {
+        const kind = KIND[node.kind] || KIND_FALLBACK
+        const tone = TONE[kind.tone] || TONE.slate
+        const container = isContainer(node)
+        const height = ownH.get(node.id) || (container ? CONT_H : LEAF_H)
+        const [done, total] = container ? leafProgress(node.id) : [0, 0]
+        const progress = container
+          ? `<div class="progress"><div class="bar"><i style="width:${total ? String(Math.round(done / total * 100)) : '0'}%"></i></div><span class="num">${String(done)}/${String(total)}</span></div>`
+          : ''
+        const disabled = node.disabled === true
+        const state = disabled ? 'disabled' : 'default'
+        const actions = disabled
+          ? ''
+          : `<div class="actions">
+        <button class="act" data-act="chat" data-id="${escapeCanvasHtml(node.id)}">${iconHtml('file')}对话</button>
+        <button class="act" data-act="detail" data-id="${escapeCanvasHtml(node.id)}">${iconHtml('eye')}详情</button>
+      </div>`
+        const title = escapeCanvasHtml(node.title)
+        const intent = escapeCanvasHtml(node.intent)
+        return `<div class="node s-${escapeCanvasHtml(node.status)}${disabled ? ' is-disabled' : ''}"
+    data-id="${escapeCanvasHtml(node.id)}" data-node-id="${escapeCanvasHtml(node.id)}" data-kind="${escapeCanvasHtml(node.kind)}" data-status="${escapeCanvasHtml(node.status)}" data-state="${state}" data-selected="false" data-rel=""
+    role="button" aria-label="${title} · ${escapeCanvasHtml(kind.label)} · ${escapeCanvasHtml(statusLabel(node))}" aria-pressed="false"
+    tabindex="0"${disabled ? ' aria-disabled="true"' : ''} style="height:${String(height)}px">
+    <div class="body">
+    <div class="row1">
+      <span class="kindicon" style="background:${tone.bg};color:${tone.fg}">${iconHtml(kind.icon)}</span>
+      <div class="tt">
+        <div class="title">${title}</div>
+        <div class="intent">${intent}</div>
+      </div>
+      <span class="dot"></span>
+    </div>
+    <div class="meta"><span>${escapeCanvasHtml(kind.label)}</span><span class="sp">·</span><span>${escapeCanvasHtml(node.exec === undefined ? '' : node.exec)}</span><span class="sp">·</span><span>${escapeCanvasHtml(statusLabel(node))}</span></div>
+    ${progress}
+    <div class="metrics">${container ? containerMetrics(node) : leafMetrics(node)}</div>
+    <div class="foot"><div class="badges">${badgesHTML(node)}</div>${actions}</div>
+    </div>
+    ${container ? `<button class="collapse" data-collapse="${escapeCanvasHtml(node.id)}" aria-expanded="${collapsed.has(node.id) ? 'false' : 'true'}" aria-label="${collapsed.has(node.id) ? '展开' : '折叠'} ${title} 子树（${String(countDesc(node.id))} 个节点）" title="${collapsed.has(node.id) ? '展开' : '折叠'}">${collapsed.has(node.id) ? '+' + String(countDesc(node.id)) : '−'}</button>` : ''}
+  </div>`
+      }
+
+      // ── 渲染（原型 render：布局 → 卡片 → 参考线 → 边 → 选中 → 小地图 → 过滤 → 量高）──
+      function render() {
+        if (destroyed) return
+        renderPass = renderPass === undefined ? 1 : renderPass
+        computeLayout()
+        const visible = visibleNodes()
+        const visibleSet = new Set(visible.map(node => node.id))
+        nodesEl.innerHTML = visible.map(nodeHTML).join('')
+        for (const element of nodesEl.children) {
+          const point = pos.get(element.dataset.id)
+          if (point === undefined) continue
+          element.style.left = `${String(point.x)}px`
+          element.style.top = `${String(point.y)}px`
+        }
+        // 层级参考线（原型：项目 / 阶段 / 泳道 / 任务 四列）
+        const depths = [0, 1, 2, 3]
+        const depthNames = ['项目', '阶段', '泳道', '任务']
+        let minY = 1e9
+        let maxY = -1e9
+        for (const node of visible) {
+          const point = pos.get(node.id)
+          if (point === undefined) continue
+          minY = Math.min(minY, point.y)
+          maxY = Math.max(maxY, point.y + (ownH.get(node.id) || LEAF_H))
+        }
+        const guideX = (depth) => OX + depth * (NW + GAPX) - GAPX / 2
+        guidesEl.innerHTML = minY === 1e9
+          ? ''
+          : depths.map((depth, index) => `<div class="colguide" style="left:${String(guideX(depth))}px;top:${String(minY - 58)}px;height:${String(maxY - minY + 70)}px"></div>`
+            + `<div class="collabel" style="left:${String(guideX(depth) + 8)}px;top:${String(minY - 84)}px">${depthNames[index]}</div>`).join('')
+        // 边（父子实线 + depends 虚线 + echo 平行副本）
+        const anchors = {}
+        for (const node of visible) {
+          const point = pos.get(node.id)
+          if (point === undefined) continue
+          const height = ownH.get(node.id) || LEAF_H
+          anchors[node.id] = {
+            l: { x: point.x, y: point.y + height / 2 },
+            r: { x: point.x + NW, y: point.y + height / 2 },
+          }
+        }
+        let paths = ''
+        const edgePair = (id, cls, attrs, d) => `<path class="edge${cls}" data-edge="${id}" ${attrs} d="${d}"/><path class="edge echo" data-echo="${id}" d="${d}" transform="translate(0,3.2)"/>`
+        for (const node of visible) {
+          if (node.parent === null || node.parent === undefined || !visibleSet.has(node.parent)) continue
+          const a = anchors[node.parent]
+          const b = anchors[node.id]
+          if (a === undefined || b === undefined) continue
+          const mx = (a.r.x + b.l.x) / 2
+          paths += edgePair('h:' + node.id, '', `data-child="${escapeCanvasHtml(node.id)}" data-parent="${escapeCanvasHtml(node.parent)}"`,
+            `M${a.r.x} ${a.r.y} C${mx} ${a.r.y} ${mx} ${b.l.y} ${b.l.x} ${b.l.y}`)
+        }
+        if (showDeps) {
+          for (const node of visible) {
+            for (const dep of (node.deps || [])) {
+              if (!visibleSet.has(dep)) continue
+              if (anchors[dep] === undefined || anchors[node.id] === undefined) continue
+              if (node.parent === dep) continue
+              const a = anchors[dep].r
+              const b = anchors[node.id].l
+              const mx = (a.x + b.x) / 2
+              paths += edgePair('d:' + dep + '>' + node.id, ' dep', `data-from="${escapeCanvasHtml(dep)}" data-to="${escapeCanvasHtml(node.id)}" marker-end="url(#arrow)"`,
+                `M${a.x} ${a.y} C${mx} ${a.y} ${mx} ${b.y} ${b.x} ${b.y}`)
             }
           }
         }
-        updateMinimapView()
-      }, [updateMinimapView, zoomLabelRef])
+        edgesEl.innerHTML = `<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 8 4 0 8Z" fill="var(--border-strong)"/></marker></defs>${paths}`
+        renderSelection()
+        renderMinimap()
+        applyFilter()
+        // 量高：`#nodes.measuring` 期间把动作行也算进去，测量后按内容撑高（原型同款，最多 4 轮）
+        nodesEl.classList.add('measuring')
+        let grew = false
+        for (const element of nodesEl.children) {
+          const id = element.dataset.id
+          const body = element.querySelector('.body')
+          if (body === null) continue
+          const need = Math.ceil(body.scrollHeight) + 2
+          if (need > (ownH.get(id) || 0) + 0.5) {
+            cardH.set(id, need)
+            grew = true
+          }
+        }
+        nodesEl.classList.remove('measuring')
+        if (grew && renderPass < 4) {
+          renderPass += 1
+          render()
+          return
+        }
+        renderPass = 1
+        if (world.dataset.zoomTier !== 'small') measuredCards = { tier: world.dataset.zoomTier === undefined ? 'normal' : world.dataset.zoomTier, heights: Object.fromEntries(cardH) }
+        if (typeof opts.onDiag === 'function') {
+          let dependsEdges = 0
+          for (const node of nodes) dependsEdges += (node.deps === undefined ? 0 : node.deps.length)
+          opts.onDiag({
+            nodes: visible.length,
+            dependsEdges,
+            tier: world.dataset.zoomTier === undefined ? 'normal' : world.dataset.zoomTier,
+            cards: nodesEl.children.length,
+          })
+        }
+      }
 
-      React.useEffect(() => {
-        minimapScaleRef.current = minimapScale
-        updateMinimapView()
-      }, [minimapScale, updateMinimapView])
+      // ── 选择 / 关系高亮（原型 relationsOf + renderSelection）──
+      function relationsOf(id) {
+        const up = new Set()
+        const down = new Set()
+        const sib = new Set()
+        const self = byId[id]
+        if (self === undefined) return { up, down, sib }
+        let current = self.parent
+        while (current !== null && current !== undefined) {
+          up.add(current)
+          current = byId[current] === undefined ? null : byId[current].parent
+        }
+        for (const dep of (self.deps || [])) up.add(dep)
+        for (const node of nodes) {
+          for (const dep of (node.deps || [])) if (dep === id) down.add(node.id)
+        }
+        const walk = (parentId) => childrenOf(parentId).forEach((child) => {
+          down.add(child.id)
+          walk(child.id)
+        })
+        walk(id)
+        const parent = self.parent
+        if (parent !== null && parent !== undefined) {
+          for (const child of childrenOf(parent)) if (child.id !== id) sib.add(child.id)
+        }
+        up.delete(id)
+        down.delete(id)
+        sib.delete(id)
+        return { up, down, sib }
+      }
 
-      const fit = React.useCallback(() => {
-        const stage = stageRef.current
-        if (stage === null) return
-        const rect = stage.getBoundingClientRect()
-        const contentW = Math.max(1, layout.bounds.w)
-        const contentH = Math.max(1, layout.bounds.h)
+      function paintEdge(main, up, down, dim) {
+        main.classList.toggle('up', up)
+        main.classList.toggle('down', down)
+        main.classList.toggle('dim', dim)
+        main.dataset.rel = up ? 'up' : down ? 'down' : dim ? 'dim' : ''
+        // 不用属性选择器拼 id（host 的节点 id 是自由字符串，可能含引号/反斜杠）。
+        let echo = null
+        if (main.dataset.edge !== undefined) {
+          for (const candidate of edgesEl.querySelectorAll('.edge.echo')) {
+            if (candidate.dataset.echo === main.dataset.edge) {
+              echo = candidate
+              break
+            }
+          }
+        }
+        if (echo !== null) {
+          echo.classList.toggle('on', down)
+          echo.classList.toggle('down', down)
+          echo.dataset.rel = down ? 'down' : ''
+        }
+      }
+
+      function nodeElement(id) {
+        for (const element of nodesEl.children) {
+          if (element.dataset.id === id) return element
+        }
+        return null
+      }
+
+      function renderSelection() {
+        const allNodes = [...nodesEl.children]
+        if (selected === null) {
+          for (const element of allNodes) {
+            element.classList.remove('sel', 'rel-up', 'rel-down', 'rel-sib', 'rel-dim')
+            element.dataset.selected = 'false'
+            element.dataset.rel = ''
+            element.setAttribute('aria-pressed', 'false')
+            element.setAttribute('data-state', element.classList.contains('is-disabled') ? 'disabled' : 'default')
+          }
+          for (const edge of edgesEl.querySelectorAll('.edge[data-edge]')) paintEdge(edge, false, false, false)
+          return
+        }
+        const relation = relationsOf(selected)
+        for (const element of allNodes) {
+          const id = element.dataset.id
+          const isSel = id === selected
+          const isUp = relation.up.has(id)
+          const isDown = relation.down.has(id)
+          const isSib = relation.sib.has(id)
+          element.classList.toggle('sel', isSel)
+          element.classList.toggle('rel-up', isUp && !isSel)
+          element.classList.toggle('rel-down', isDown && !isSel && !isUp)
+          element.classList.toggle('rel-sib', isSib && !isSel && !isUp && !isDown)
+          element.classList.toggle('rel-dim', !isSel && !isUp && !isDown && !isSib)
+          element.dataset.selected = isSel ? 'true' : 'false'
+          element.dataset.rel = isSel ? 'self' : isUp ? 'up' : isDown ? 'down' : isSib ? 'sib' : 'dim'
+          element.setAttribute('aria-pressed', isSel ? 'true' : 'false')
+          element.setAttribute('data-state', element.classList.contains('is-disabled') ? 'disabled' : isSel ? 'focused' : 'default')
+        }
+        for (const edge of edgesEl.querySelectorAll('.edge[data-child]')) {
+          const child = edge.dataset.child
+          const parent = edge.dataset.parent
+          const isUp = relation.up.has(child) || (child === selected && relation.up.has(parent))
+          const isDown = relation.down.has(child)
+          paintEdge(edge, isUp, isDown && !isUp, !isUp && !isDown)
+        }
+        for (const edge of edgesEl.querySelectorAll('.edge[data-from]')) {
+          const from = edge.dataset.from
+          const to = edge.dataset.to
+          const hit = (from === selected) || (to === selected)
+            || relation.up.has(from) || relation.up.has(to)
+            || relation.down.has(from) || relation.down.has(to)
+          paintEdge(edge, to === selected || relation.up.has(to), from === selected || relation.down.has(from), !hit)
+        }
+        applyFilter()
+      }
+
+      function applyFilter() {
+        const active = filterMode !== 'all' || query !== ''
+        for (const element of nodesEl.children) {
+          const node = byId[element.dataset.id]
+          if (node === undefined) continue
+          let ok = true
+          if (filterMode === 'running') ok = node.status === 'running'
+          if (filterMode === 'ready') ok = node.status === 'ready'
+          if (filterMode === 'blocked') ok = node.status === 'blocked' || node.status === 'stale'
+          if (filterMode === 'done') ok = node.status === 'done'
+          if (query !== '') {
+            ok = ok && ((node.title || '').toLowerCase().includes(query)
+              || node.id.includes(query)
+              || (node.intent || '').toLowerCase().includes(query))
+          }
+          element.classList.toggle('dim', active && !ok)
+        }
+      }
+
+      // ── 视图变换 / 小地图（原型 applyView / fitAll / renderMinimap）──
+      function applyView() {
+        if (destroyed) return
+        world.style.transform = `translate(${String(view.x)}px,${String(view.y)}px) scale(${String(view.k)})`
+        if (zoomLabelEl !== null) zoomLabelEl.textContent = `${String(Math.round(view.k * 100))}%`
+        const tier = view.k < 0.5 ? 'small' : 'normal'
+        if (world.dataset.zoomTier !== tier) {
+          world.dataset.zoomTier = tier
+          cardH.clear() // 低缩放隐藏正文，基准高回退；拉回后重新量
+          render()
+        }
+        renderMinimapView()
+      }
+
+      function treeBounds() {
+        const visible = visibleNodes()
+        let minX = 1e9
+        let minY = 1e9
+        let maxX = -1e9
+        let maxY = -1e9
+        for (const node of visible) {
+          const point = pos.get(node.id)
+          if (point === undefined) continue
+          const height = ownH.get(node.id) || LEAF_H
+          minX = Math.min(minX, point.x)
+          minY = Math.min(minY, point.y)
+          maxX = Math.max(maxX, point.x + NW)
+          maxY = Math.max(maxY, point.y + height)
+        }
+        return { minX, minY, maxX, maxY }
+      }
+
+      function viewportRect() {
+        return viewport.getBoundingClientRect()
+      }
+
+      function fitAll() {
+        const bounds = treeBounds()
+        if (bounds.minX === 1e9) return false
+        const rect = viewportRect()
+        if (rect.width < 80 || rect.height < 80) return false
         const padL = 30
-        // 面板浮在画布右侧：适应画面时给它让位，避免选中节点被面板压住。
-        const padR = panelVisible ? 436 : 30
-        const padT = 72
-        const padB = 96
+        const padT = 100
+        const padB = 150
+        const padR = panelVisible ? 430 : 30
         const availW = Math.max(240, rect.width - padL - padR)
         const availH = Math.max(240, rect.height - padT - padB)
-        const k = Math.min(1.05, Math.max(ZOOM_MIN, Math.min(availW / contentW, availH / contentH)))
-        viewRef.current = {
-          k,
-          x: padL + (availW - contentW * k) / 2 - CANVAS.marginX * k,
-          y: padT + (availH - contentH * k) / 2 - CANVAS.marginY * k,
-        }
+        const k = Math.min(1.05, Math.max(ZOOM_MIN, Math.min(availW / (bounds.maxX - bounds.minX), availH / (bounds.maxY - bounds.minY))))
+        view.k = k
+        view.x = padL + (availW - (bounds.maxX - bounds.minX) * k) / 2 - bounds.minX * k
+        view.y = padT + (availH - (bounds.maxY - bounds.minY) * k) / 2 - bounds.minY * k
         applyView()
-      }, [layout, panelVisible, applyView])
+        hasFit = true
+        return true
+      }
 
-      const zoomAt = React.useCallback((factor, cx, cy) => {
-        const view = viewRef.current
+      function focusSelected() {
+        if (selected === null) return
+        const point = pos.get(selected)
+        if (point === undefined) return
+        const rect = viewportRect()
+        const k = Math.max(view.k, 0.85)
+        const availW = rect.width - 24 - (panelVisible ? 430 : 24)
+        view.k = k
+        view.x = 24 + (availW - NW * k) / 2 - point.x * k
+        view.y = rect.height / 2 - (point.y + ownH.get(selected) / 2) * k
+        applyView()
+      }
+
+      function zoomAt(factor, cx, cy) {
         const nextK = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, view.k * factor))
         if (nextK === view.k) return
         let centerX = cx
         let centerY = cy
         if (centerX === undefined || centerY === undefined) {
-          const stage = stageRef.current
-          const rect = stage === null ? { width: 0, height: 0 } : stage.getBoundingClientRect()
+          const rect = viewportRect()
           centerX = rect.width / 2
           centerY = rect.height / 2
         }
@@ -1361,361 +1972,573 @@ window.__ModuleLoader__.load({
         view.y = centerY - (centerY - view.y) * (nextK / view.k)
         view.k = nextK
         applyView()
-      }, [applyView])
+      }
 
-      // 工具栏通过 apiRef 调用；Task 7 的 DX（window.orchestratorUI）会复用这几个方法。
-      React.useEffect(() => {
-        if (apiRef === null || apiRef === undefined) return undefined
-        apiRef.current = {
-          fit,
-          zoomBy: (factor) => { zoomAt(factor) },
-          getView: () => ({ ...viewRef.current, tier: tierRef.current }),
-        }
-        return () => { apiRef.current = null }
-      }, [apiRef, fit, zoomAt])
-
-      // 换 driver/项目/刷新/fixture：视图、实测高、tier 全部归零，等布局收敛后再 fit。
-      React.useEffect(() => {
-        viewRef.current = { x: 0, y: 0, k: 1 }
-        cardHeightsRef.current = {}
-        measureRoundRef.current = 0
-        tierRef.current = 'large'
-        needsInitialFitRef.current = true
-        setZoomTier('large')
-        setHeightsVersion(value => value + 1)
-      }, [resetKey])
-
-      // 滚轮：⌘/Ctrl + 滚轮缩放（光标锚点），普通滚轮平移；只改 transform。
-      React.useEffect(() => {
-        const viewport = viewportRef.current
-        if (viewport === null) return undefined
-        const onWheel = (event) => {
-          event.preventDefault()
-          const rect = viewport.getBoundingClientRect()
-          if (event.ctrlKey || event.metaKey) {
-            zoomAt(Math.exp(-event.deltaY * 0.0022), event.clientX - rect.left, event.clientY - rect.top)
-            return
-          }
-          viewRef.current.x -= event.deltaX
-          viewRef.current.y -= event.deltaY
-          applyView()
-        }
-        viewport.addEventListener('wheel', onWheel, { passive: false })
-        return () => { viewport.removeEventListener('wheel', onWheel) }
-      }, [applyView, zoomAt])
-
-      // 自适应高度（P0-7 契约）：`#nodes.measuring` 期间动作行强制 display:flex，
-      // 逐卡读 `.body.scrollHeight`；有增长就回写并重排，最多 4 轮（首轮 + 3 次回写）。
-      React.useEffect(() => {
-        const layer = nodesLayerRef.current
-        if (layer === null) return
-        layer.classList.add('measuring')
-        let grew = false
-        const heights = cardHeightsRef.current
-        for (const card of layer.children) {
-          const id = card.getAttribute('data-node-id')
-          if (id === null) continue
-          const body = card.querySelector('.body')
-          if (body === null) continue
-          const need = Math.ceil(body.scrollHeight) + 2
-          const current = heights[id] ?? 0
-          if (need > current + 0.5) {
-            heights[id] = need
-            grew = true
-          }
-        }
-        layer.classList.remove('measuring')
-        if (grew && measureRoundRef.current < 3) {
-          measureRoundRef.current += 1
-          setHeightsVersion(value => value + 1)
+      function renderMinimap() {
+        const bounds = treeBounds()
+        if (bounds.minX === 1e9) {
+          if (mmNodesEl !== null) mmNodesEl.innerHTML = ''
+          mmBounds = null
           return
         }
-        measureRoundRef.current = 0
-        diag.canvas = {
-          nodes: visibleNodes.length,
-          dependsEdges: edges.filter(edge => edge.type === 'depends').length,
-          tier: zoomTier,
-          cards: layer.children.length,
-        }
-        // 记录「内容实测高」快照（通常在首次 fit 前的 large tier）；small tier 内容隐藏后
-        // heights 为空，不覆盖，便于 `__orchP1.perf` 报 P0-7 的卡片实测高口径。
-        // 只记录「正文可见」档位的实测高（large/medium）；small tier 只回落兜底高，
-        // 不覆盖 fit 前的内容高快照。
-        const measuredHeights = { ...heights }
-        if (Object.keys(measuredHeights).length > 0 && zoomTier !== 'small') {
-          diag.measuredCards = { tier: zoomTier, heights: measuredHeights }
-        }
-        if (needsInitialFitRef.current) {
-          needsInitialFitRef.current = false
-          fit()
-        }
-      }, [nodesForLayout, zoomTier, heightsVersion, fit, edges, visibleNodes.length])
+        const width = (minimapEl === null ? 0 : minimapEl.clientWidth) || 184
+        const height = (minimapEl === null ? 0 : minimapEl.clientHeight) || 118
+        const pad = 10
+        mmScale = Math.min((width - pad * 2) / (bounds.maxX - bounds.minX), (height - pad * 2) / (bounds.maxY - bounds.minY))
+        mmBounds = bounds
+        if (mmNodesEl === null) return
+        const visible = visibleNodes()
+        mmNodesEl.innerHTML = visible.map((node) => {
+          const point = pos.get(node.id)
+          if (point === undefined) return ''
+          const nodeHeight = ownH.get(node.id) || LEAF_H
+          const color = node.status === 'running' ? 'var(--accent)'
+            : node.status === 'done' ? 'var(--green)'
+              : node.status === 'blocked' ? 'var(--red)'
+                : node.status === 'stale' ? 'var(--amber)'
+                  : 'var(--text-3)'
+          return `<i class="mm-node" data-node-id="${escapeCanvasHtml(node.id)}" role="button" aria-label="${escapeCanvasHtml(node.title)}" style="left:${String(pad + (point.x - bounds.minX) * mmScale)}px;top:${String(pad + (point.y - bounds.minY) * mmScale)}px;width:${String(Math.max(2, NW * mmScale))}px;height:${String(Math.max(2, nodeHeight * mmScale))}px;background:${color}"></i>`
+        }).join('')
+        renderMinimapView()
+      }
 
-      const endDrag = (event) => {
-        const drag = dragRef.current
-        dragRef.current = null
-        const viewport = viewportRef.current
-        if (viewport !== null) {
-          viewport.classList.remove('dragging')
-          if (event !== undefined && typeof viewport.releasePointerCapture === 'function') {
+      function renderMinimapView() {
+        if (mmBounds === null || mmViewEl === null) return
+        const width = (minimapEl === null ? 0 : minimapEl.clientWidth) || 184
+        const height = (minimapEl === null ? 0 : minimapEl.clientHeight) || 118
+        const pad = 10
+        const rect = viewportRect()
+        const wx = -view.x / view.k
+        const wy = -view.y / view.k
+        const ww = rect.width / view.k
+        const wh = rect.height / view.k
+        const innerW = width - pad * 2
+        const innerH = height - pad * 2
+        const x = pad + (wx - mmBounds.minX) * mmScale
+        const y = pad + (wy - mmBounds.minY) * mmScale
+        let vw = Math.max(8, ww * mmScale)
+        let vh = Math.max(8, wh * mmScale)
+        const left = Math.min(Math.max(x, pad), pad + innerW - 8)
+        const top = Math.min(Math.max(y, pad), pad + innerH - 8)
+        vw = Math.min(vw, pad + innerW - left)
+        vh = Math.min(vh, pad + innerH - top)
+        mmViewEl.style.left = `${String(left)}px`
+        mmViewEl.style.top = `${String(top)}px`
+        mmViewEl.style.width = `${String(vw)}px`
+        mmViewEl.style.height = `${String(vh)}px`
+      }
+
+      function jumpToMinimap(event) {
+        if (mmBounds === null || minimapEl === null) return
+        const rect = minimapEl.getBoundingClientRect()
+        const pad = 10
+        const viewportSize = viewportRect()
+        const wx = mmBounds.minX + (event.clientX - rect.left - pad) / mmScale
+        const wy = mmBounds.minY + (event.clientY - rect.top - pad) / mmScale
+        view.x = viewportSize.width / 2 - wx * view.k
+        view.y = viewportSize.height / 2 - wy * view.k
+        applyView()
+      }
+
+      // ── 选中 / 对话 / 详情（桥接给父层；不在 shadow 里维护面板）──
+      function select(id, tab) {
+        if (id === null || id === undefined || byId[id] === undefined) return { ok: false, code: 'not-found' }
+        selected = id
+        renderSelection()
+        const element = nodeElement(id)
+        if (element !== null && element.getAttribute('tabindex') === '0') {
+          try {
+            element.focus({ preventScroll: true })
+          } catch {
+            element.focus()
+          }
+        }
+        if (tab === 'chat') {
+          if (typeof opts.onOpenChat === 'function') opts.onOpenChat(id)
+        } else if (tab === 'detail') {
+          if (typeof opts.onDetail === 'function') opts.onDetail(id)
+        } else if (typeof opts.onSelect === 'function') {
+          opts.onSelect(id)
+        }
+        return { ok: true, nodeId: id }
+      }
+
+      function clearSelection() {
+        if (selected === null) return { ok: true }
+        selected = null
+        for (const element of nodesEl.children) {
+          if (element.classList.contains('node') && root.activeElement === element) {
             try {
-              viewport.releasePointerCapture(event.pointerId)
+              element.blur()
             } catch {
-              /* 未捕获或已释放：忽略 */
+              /* 忽略 */
             }
           }
         }
-        return drag
+        renderSelection()
+        if (typeof opts.onDeselect === 'function') opts.onDeselect()
+        return { ok: true }
       }
 
-      const onPointerDown = (event) => {
+      function toggleCollapse(id) {
+        const wasCollapsed = collapsed.has(id)
+        if (wasCollapsed) collapsed.delete(id)
+        else collapsed.add(id)
+        if (!wasCollapsed && selected !== null && isDesc(id, selected)) select(id)
+        render()
+      }
+
+      // ── 交互：平移 / 缩放 / 节点拖拽 / 点击（原型同款）──
+      let dragging = false
+      let dragStart = null
+      let panMoved = false
+
+      const onViewportPointerDown = (event) => {
+        if (event.target.closest('.node') !== null) return
         if (event.button !== 0) return
-        const target = event.target
-        if (target instanceof Element
-          && (target.closest('.node') !== null
-            || target.closest('[data-act]') !== null
-            || target.closest('[data-collapse]') !== null)) return
-        dragRef.current = {
-          sx: event.clientX,
-          sy: event.clientY,
-          vx: viewRef.current.x,
-          vy: viewRef.current.y,
-          moved: false,
+        dragging = true
+        panMoved = false
+        viewport.classList.add('dragging')
+        dragStart = { x: event.clientX, y: event.clientY, vx: view.x, vy: view.y }
+        try {
+          viewport.setPointerCapture(event.pointerId)
+        } catch {
+          /* 忽略 */
         }
-        const viewport = viewportRef.current
-        if (viewport !== null) {
-          viewport.classList.add('dragging')
-          if (typeof viewport.setPointerCapture === 'function') {
-            try {
-              viewport.setPointerCapture(event.pointerId)
-            } catch {
-              /* pointer capture 不可用：忽略 */
-            }
+      }
+      const onViewportPointerMove = (event) => {
+        if (!dragging || dragStart === null) return
+        if (Math.abs(event.clientX - dragStart.x) + Math.abs(event.clientY - dragStart.y) > 3) panMoved = true
+        view.x = dragStart.vx + (event.clientX - dragStart.x)
+        view.y = dragStart.vy + (event.clientY - dragStart.y)
+        applyView()
+      }
+      const onViewportPointerUp = () => {
+        const clickedBlank = dragging && !panMoved
+        dragging = false
+        viewport.classList.remove('dragging')
+        if (clickedBlank) clearSelection()
+      }
+      const onViewportWheel = (event) => {
+        event.preventDefault()
+        if (event.ctrlKey || event.metaKey) {
+          const rect = viewportRect()
+          zoomAt(Math.exp(-event.deltaY * 0.0022), event.clientX - rect.left, event.clientY - rect.top)
+          return
+        }
+        view.x -= event.deltaX
+        view.y -= event.deltaY
+        applyView()
+      }
+
+      let nodeDrag = null
+      const onNodesPointerDown = (event) => {
+        if (event.target.closest('[data-act],[data-collapse]') !== null) return
+        if (event.button !== 0) return
+        const element = event.target.closest('.node')
+        if (element === null) return
+        if (element.classList.contains('is-disabled') || element.classList.contains('is-loading')) return
+        const base = offsets.get(element.dataset.id) || { dx: 0, dy: 0 }
+        nodeDrag = { id: element.dataset.id, sx: event.clientX, sy: event.clientY, base, moved: false }
+        event.preventDefault()
+      }
+      const onWindowPointerMove = (event) => {
+        if (nodeDrag === null) return
+        if (event.buttons === 0) {
+          nodeDrag = null
+          return
+        }
+        const dx = (event.clientX - nodeDrag.sx) / view.k
+        const dy = (event.clientY - nodeDrag.sy) / view.k
+        if (!nodeDrag.moved && Math.abs(dx * view.k) + Math.abs(dy * view.k) <= 3) return
+        nodeDrag.moved = true
+        offsets.set(nodeDrag.id, { dx: nodeDrag.base.dx + dx, dy: nodeDrag.base.dy + dy })
+        render()
+      }
+      const onWindowPointerUp = () => { nodeDrag = null }
+
+      const onNodesClick = (event) => {
+        const collapse = event.target.closest('[data-collapse]')
+        if (collapse !== null) {
+          toggleCollapse(collapse.dataset.collapse)
+          return
+        }
+        const act = event.target.closest('[data-act]')
+        if (act !== null) {
+          select(act.dataset.id, act.dataset.act === 'chat' ? 'chat' : 'detail')
+          return
+        }
+        const element = event.target.closest('.node')
+        if (element !== null) select(element.dataset.id)
+      }
+      const onNodesKeyDown = (event) => {
+        const element = event.target.closest('.node')
+        if (element === null) return
+        if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+          event.preventDefault()
+          select(element.dataset.id)
+        }
+      }
+      const onNodesDblClick = (event) => {
+        const element = event.target.closest('.node')
+        if (element !== null) select(element.dataset.id, 'chat')
+      }
+
+      // ── 工具栏 / 搜索 / 筛选（原型同款，数据换成真实节点）──
+      const onSearchInput = () => {
+        query = (searchEl === null ? '' : searchEl.value).trim().toLowerCase()
+        applyFilter()
+      }
+      const onSearchKeyDown = (event) => {
+        if (event.key !== 'Enter') return
+        const value = (event.target.value || '').trim().toLowerCase()
+        if (value === '') return
+        const hits = nodes.filter((node) => (node.title || '').toLowerCase().includes(value)
+          || node.id.includes(value)
+          || (node.intent || '').toLowerCase().includes(value))
+        if (hits.length === 0) return
+        const current = hits.findIndex((node) => node.id === selected)
+        const hit = hits[(current + 1) % hits.length]
+        expandAncestors(hit.id)
+        render()
+        select(hit.id)
+        focusSelected()
+      }
+      filterEls.forEach((button) => {
+        button.addEventListener('click', () => {
+          filterMode = button.dataset.f
+          filterEls.forEach((entry) => entry.classList.toggle('on', entry === button))
+          applyFilter()
+        })
+      })
+
+      const bindClick = (id, handler) => {
+        const element = q(`#${id}`)
+        if (element !== null) element.addEventListener('click', handler)
+      }
+      bindClick('gridBtn', () => {
+        showGrid = !showGrid
+        const button = q('#gridBtn')
+        if (button !== null) button.classList.toggle('on', showGrid)
+        world.classList.toggle('no-grid', !showGrid)
+      })
+      bindClick('depBtn', () => {
+        showDeps = !showDeps
+        const button = q('#depBtn')
+        if (button !== null) button.classList.toggle('on', showDeps)
+        render()
+      })
+      bindClick('collapseAllBtn', () => {
+        for (const node of nodes) if (isContainer(node)) collapsed.add(node.id)
+        render()
+      })
+      bindClick('expandAllBtn', () => {
+        collapsed.clear()
+        render()
+      })
+      bindClick('refreshBtn', () => { if (typeof opts.onRefresh === 'function') opts.onRefresh() })
+      bindClick('fitBtn', () => fitAll())
+      bindClick('fitBtn2', () => fitAll())
+      bindClick('tidyBtn', () => { offsets.clear(); render(); fitAll() })
+      bindClick('focusBtn', () => focusSelected())
+      bindClick('zoomIn', () => zoomAt(1.15))
+      bindClick('zoomOut', () => zoomAt(1 / 1.15))
+      const closeButton = root.querySelector('[data-action="close-overlay"]')
+      if (closeButton !== null) {
+        closeButton.addEventListener('click', () => { if (typeof opts.onCloseOverlay === 'function') opts.onCloseOverlay() })
+      }
+
+      // 小地图：点击/拖动导航；点小地图里的节点选中。
+      if (minimapEl !== null) {
+        minimapEl.addEventListener('pointerdown', (event) => {
+          jumpToMinimap(event)
+          const move = (next) => jumpToMinimap(next)
+          const up = () => {
+            window.removeEventListener('pointermove', move)
+            window.removeEventListener('pointerup', up)
+          }
+          window.addEventListener('pointermove', move)
+          window.addEventListener('pointerup', up)
+        })
+        minimapEl.addEventListener('click', (event) => {
+          const hit = event.target.closest('[data-node-id]')
+          if (hit !== null) select(hit.dataset.nodeId)
+        })
+      }
+
+      // 快捷键：只在焦点位于画布 shadow 内时生效，避免抢面板输入框 / React 的 O、Esc。
+      const onRootKeyDown = (event) => {
+        if (event.isComposing === true) return
+        const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+        const origin = path[0] instanceof Element ? path[0] : event.target
+        const typing = origin instanceof Element && (
+          origin.tagName === 'INPUT' || origin.tagName === 'TEXTAREA'
+          || origin.tagName === 'SELECT' || origin.isContentEditable === true)
+        if (typing) return
+        if (event.key === '0') { fitAll(); return }
+        if (event.key === 'f' || event.key === 'F') { focusSelected(); return }
+        if (event.key === '+' || event.key === '=') { zoomAt(1.15); return }
+        if (event.key === '-') { zoomAt(1 / 1.15); return }
+        if (event.key === '/') { event.preventDefault(); if (searchEl !== null) searchEl.focus(); return }
+        if (event.key === 'e' || event.key === 'E') {
+          if (selected !== null && byId[selected] !== undefined && isContainer(byId[selected])) toggleCollapse(selected)
+        }
+      }
+
+      // 事件挂载
+      viewport.addEventListener('pointerdown', onViewportPointerDown)
+      viewport.addEventListener('pointermove', onViewportPointerMove)
+      viewport.addEventListener('pointerup', onViewportPointerUp)
+      viewport.addEventListener('wheel', onViewportWheel, { passive: false })
+      nodesEl.addEventListener('pointerdown', onNodesPointerDown)
+      nodesEl.addEventListener('click', onNodesClick)
+      nodesEl.addEventListener('keydown', onNodesKeyDown)
+      nodesEl.addEventListener('dblclick', onNodesDblClick)
+      window.addEventListener('pointermove', onWindowPointerMove)
+      window.addEventListener('pointerup', onWindowPointerUp)
+      window.addEventListener('pointercancel', onWindowPointerUp)
+      window.addEventListener('blur', onWindowPointerUp)
+      root.addEventListener('keydown', onRootKeyDown)
+      if (searchEl !== null) {
+        searchEl.addEventListener('input', onSearchInput)
+        searchEl.addEventListener('keydown', onSearchKeyDown)
+      }
+
+      let resizeObserver = null
+      if (typeof ResizeObserver === 'function') {
+        resizeObserver = new ResizeObserver(() => {
+          renderMinimapView()
+          if (!hasFit) fitAll()
+        })
+        resizeObserver.observe(viewport)
+      } else {
+        window.addEventListener('resize', renderMinimapView)
+      }
+
+      // ── 对外 API ──
+      function setData(next) {
+        if (next === lastData) return
+        lastData = next
+        const graph = next === null || typeof next !== 'object' ? {} : next
+        project = graph.project === undefined ? null : graph.project
+        nodes = Array.isArray(graph.nodes) ? graph.nodes : []
+        byId = Object.create(null)
+        for (const node of nodes) byId[node.id] = node
+        roots = nodes.filter((node) => node.parent === null || node.parent === undefined)
+        if (selected !== null && byId[selected] === undefined) selected = null
+        if (world.dataset.zoomTier === undefined) world.dataset.zoomTier = 'normal'
+        renderStats()
+        render()
+        if (!hasFit && !fitAll() && frameId === null) {
+          // 宿主还没布局出尺寸（隐藏/首帧）：下一帧或 ResizeObserver 再 fit。
+          frameId = requestAnimationFrame(() => {
+            frameId = null
+            if (!destroyed) fitAll()
+          })
+        }
+      }
+
+      function setSelected(id) {
+        const next = id === null || id === undefined || byId[id] === undefined ? null : id
+        if (next === selected) return
+        selected = next
+        renderSelection()
+      }
+
+      function setPanelVisible(visible) {
+        panelVisible = visible === true
+      }
+
+      function getPerfSnapshot() {
+        const cards = [...nodesEl.children].map((element) => {
+          const attrs = {}
+          for (const name of ['data-node-id', 'data-kind', 'data-status', 'data-state', 'data-selected', 'data-rel']) {
+            attrs[name] = element.getAttribute(name)
+          }
+          const body = element.querySelector('.body')
+          return {
+            id: element.dataset.id,
+            isContainer: element.querySelector('[data-act="collapse"]') !== null,
+            height: element.offsetHeight,
+            bodyScrollHeight: body === null ? 0 : Math.ceil(body.scrollHeight),
+            styleHeight: element.style.height,
+            attrs,
+          }
+        })
+        return {
+          cards,
+          tier: world.dataset.zoomTier === undefined ? 'normal' : world.dataset.zoomTier,
+          transform: world.style.transform,
+          measuring: nodesEl.classList.contains('measuring'),
+          measuredCards,
+        }
+      }
+
+      function destroy() {
+        destroyed = true
+        if (frameId !== null) cancelAnimationFrame(frameId)
+        frameId = null
+        if (resizeObserver !== null) resizeObserver.disconnect()
+        resizeObserver = null
+        viewport.removeEventListener('pointerdown', onViewportPointerDown)
+        viewport.removeEventListener('pointermove', onViewportPointerMove)
+        viewport.removeEventListener('pointerup', onViewportPointerUp)
+        viewport.removeEventListener('wheel', onViewportWheel)
+        nodesEl.removeEventListener('pointerdown', onNodesPointerDown)
+        nodesEl.removeEventListener('click', onNodesClick)
+        nodesEl.removeEventListener('keydown', onNodesKeyDown)
+        nodesEl.removeEventListener('dblclick', onNodesDblClick)
+        window.removeEventListener('pointermove', onWindowPointerMove)
+        window.removeEventListener('pointerup', onWindowPointerUp)
+        window.removeEventListener('pointercancel', onWindowPointerUp)
+        window.removeEventListener('blur', onWindowPointerUp)
+        window.removeEventListener('resize', renderMinimapView)
+        root.removeEventListener('keydown', onRootKeyDown)
+        root.innerHTML = ''
+      }
+
+      setData(opts.data)
+      if (opts.selected !== undefined) setSelected(opts.selected)
+      if (opts.panelVisible !== undefined) setPanelVisible(opts.panelVisible)
+
+      return {
+        setData,
+        setSelected,
+        setPanelVisible,
+        select,
+        clearSelection,
+        toggleCollapse,
+        fit: fitAll,
+        focus: focusSelected,
+        zoomBy: (factor) => zoomAt(factor),
+        getView: () => ({ ...view }),
+        getSelected: () => selected,
+        getPerfSnapshot,
+        destroy,
+      }
+    }
+
+    /** 宿主主题（DSH 由宿主 token 表达，这里只给 `:host([data-theme="dark"])` 的兜底块用）。 */
+    function detectHostTheme() {
+      try {
+        const element = document.documentElement
+        const attribute = element.getAttribute('data-theme')
+        if (attribute === 'dark' || attribute === 'light') return attribute
+        if (element.classList.contains('dark')) return 'dark'
+        if (document.body !== null) {
+          const bodyTheme = document.body.getAttribute('data-theme')
+          if (bodyTheme === 'dark' || bodyTheme === 'light') return bodyTheme
+          if (document.body.classList.contains('dark')) return 'dark'
+        }
+      } catch {
+        /* 忽略 */
+      }
+      try {
+        return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+      } catch {
+        return 'light'
+      }
+    }
+
+    /**
+     * React 侧的画布宿主：只渲染一个 `<div>` 并挂 `createPrototypeCanvas`；
+     * 画布 DOM 全在 shadow root 里，React 不参与画布节点的 reconciliation。
+     */
+    function PrototypeCanvasSurface(props) {
+      const {
+        data, selectedNodeId, panelVisible, apiRef,
+        onSelect, onOpenChat, onOpenDetail, onDeselect, onCloseOverlay, onRefresh,
+      } = props
+      const hostRef = React.useRef(null)
+      const engineRef = React.useRef(null)
+      const callbacksRef = React.useRef({})
+      callbacksRef.current = { onSelect, onOpenChat, onOpenDetail, onDeselect, onCloseOverlay, onRefresh }
+      const themeRef = React.useRef(detectHostTheme())
+
+      React.useEffect(() => {
+        const host = hostRef.current
+        if (host === null) return undefined
+        const engine = createPrototypeCanvas(host, {
+          data,
+          selected: selectedNodeId,
+          panelVisible,
+          onSelect: (id) => { const callback = callbacksRef.current.onSelect; if (typeof callback === 'function') callback(id) },
+          onOpenChat: (id) => { const callback = callbacksRef.current.onOpenChat; if (typeof callback === 'function') callback(id) },
+          onDetail: (id) => { const callback = callbacksRef.current.onOpenDetail; if (typeof callback === 'function') callback(id) },
+          onDeselect: () => { const callback = callbacksRef.current.onDeselect; if (typeof callback === 'function') callback() },
+          onCloseOverlay: () => { const callback = callbacksRef.current.onCloseOverlay; if (typeof callback === 'function') callback() },
+          onRefresh: () => { const callback = callbacksRef.current.onRefresh; if (typeof callback === 'function') callback() },
+          onDiag: (info) => { diag.canvas = info },
+        })
+        engineRef.current = engine
+        if (apiRef !== null && apiRef !== undefined) apiRef.current = engine
+        host.setAttribute('data-theme', themeRef.current)
+        return () => {
+          engineRef.current = null
+          if (apiRef !== null && apiRef !== undefined) apiRef.current = null
+          engine.destroy()
+        }
+        // 挂载一次；数据 / 选中 / 面板可见性走下面的独立 effect（避免重建 shadow 丢失视图）。
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [])
+
+      React.useEffect(() => {
+        if (engineRef.current !== null) engineRef.current.setData(data)
+      }, [data])
+
+      React.useEffect(() => {
+        if (engineRef.current !== null) engineRef.current.setSelected(selectedNodeId)
+      }, [selectedNodeId])
+
+      React.useEffect(() => {
+        if (engineRef.current !== null) engineRef.current.setPanelVisible(panelVisible)
+      }, [panelVisible])
+
+      // 主题跟随宿主：宿主切 dark/light 时同步 `:host([data-theme])`（只影响兜底 token 块）。
+      React.useEffect(() => {
+        const host = hostRef.current
+        if (host === null) return undefined
+        const apply = () => {
+          const theme = detectHostTheme()
+          themeRef.current = theme
+          host.setAttribute('data-theme', theme)
+        }
+        apply()
+        let observer = null
+        if (typeof MutationObserver === 'function') {
+          observer = new MutationObserver(apply)
+          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class'] })
+          if (document.body !== null) {
+            observer.observe(document.body, { attributes: true, attributeFilter: ['data-theme', 'class'] })
           }
         }
-      }
-
-      const onPointerMove = (event) => {
-        const drag = dragRef.current
-        if (drag === null) return
-        const dx = event.clientX - drag.sx
-        const dy = event.clientY - drag.sy
-        if (!drag.moved && Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true
-        viewRef.current.x = drag.vx + dx
-        viewRef.current.y = drag.vy + dy
-        applyView()
-      }
-
-      const onPointerUp = (event) => {
-        const drag = endDrag(event)
-        if (drag !== null && !drag.moved) onDeselect()
-      }
-
-      const onPointerCancel = (event) => { endDrag(event) }
-
-      const onMinimapClick = (event) => {
-        const minimap = event.currentTarget
-        const rect = minimap.getBoundingClientRect()
-        const scale = minimapScaleRef.current
-        if (scale <= 0) return
-        const worldX = (event.clientX - rect.left - MINIMAP_PAD) / scale + CANVAS.marginX
-        const worldY = (event.clientY - rect.top - MINIMAP_PAD) / scale + CANVAS.marginY
-        const stage = stageRef.current
-        const stageRect = stage === null ? { width: 0, height: 0 } : stage.getBoundingClientRect()
-        viewRef.current.x = stageRect.width / 2 - worldX * viewRef.current.k
-        viewRef.current.y = stageRect.height / 2 - worldY * viewRef.current.k
-        applyView()
-      }
-
-      // 边：树边（父子）每个可见节点一条 + 依赖边（仅 depends）。down 用「实线 + 平行 echo」
-      // 双线表达（不只靠颜色区分下游，原型 v0.3）。
-      const edgeElements = React.useMemo(() => {
-        const result = []
-        const anchors = canvasAnchors(layout)
-        const visibleIds = new Set(visibleNodes.map(node => node.id))
-        const byId = new Map(nodes.map(node => [node.id, node]))
-        for (const node of visibleNodes) {
-          if (node.parentId === null || node.parentId === undefined) continue
-          if (!visibleIds.has(node.parentId)) continue
-          const parentAnchor = anchors.get(node.parentId)
-          const childAnchor = anchors.get(node.id)
-          if (parentAnchor === undefined || childAnchor === undefined) continue
-          const rel = hierarchyEdgeRel(selectedNodeId, relationMap, node.id, node.parentId)
-          const path = canvasCurve(parentAnchor.r, childAnchor.l)
-          const key = `h:${node.id}`
-          result.push(h('path', {
-            key,
-            className: `edge${rel === '' ? '' : ` ${rel}`}`,
-            'data-edge': key,
-            'data-child': node.id,
-            'data-parent': node.parentId,
-            'data-rel': rel,
-            d: path,
-          }))
-          result.push(h('path', {
-            key: `${key}:echo`,
-            className: `edge echo${rel === 'down' ? ' on down' : ''}`,
-            'data-echo': key,
-            'data-rel': rel === 'down' ? 'down' : '',
-            d: path,
-            transform: 'translate(0,3.2)',
-          }))
+        let media = null
+        if (typeof matchMedia === 'function') {
+          media = matchMedia('(prefers-color-scheme: dark)')
+          if (typeof media.addEventListener === 'function') media.addEventListener('change', apply)
         }
-        for (const edge of edges) {
-          if (edge.type !== 'depends') continue
-          if (!visibleIds.has(edge.from) || !visibleIds.has(edge.to)) continue
-          const fromNode = byId.get(edge.from)
-          const toNode = byId.get(edge.to)
-          if (fromNode === undefined || toNode === undefined) continue
-          // 父子之间的 depends 已被树边表达，跳过避免完全重叠。
-          if (toNode.parentId === edge.from) continue
-          const fromAnchor = anchors.get(edge.from)
-          const toAnchor = anchors.get(edge.to)
-          if (fromAnchor === undefined || toAnchor === undefined) continue
-          const rel = dependencyEdgeRel(selectedNodeId, relationMap, edge.from, edge.to)
-          const path = canvasCurve(fromAnchor.r, toAnchor.l)
-          const key = `d:${edge.from}>${edge.to}`
-          result.push(h('path', {
-            key,
-            className: `edge dep${rel === '' ? '' : ` ${rel}`}`,
-            'data-edge': key,
-            'data-from': edge.from,
-            'data-to': edge.to,
-            'data-rel': rel,
-            markerEnd: 'url(#orch-edge-arrow)',
-            d: path,
-          }))
-          result.push(h('path', {
-            key: `${key}:echo`,
-            className: `edge dep echo${rel === 'down' ? ' on down' : ''}`,
-            'data-echo': key,
-            'data-rel': rel === 'down' ? 'down' : '',
-            d: path,
-            transform: 'translate(0,3.2)',
-          }))
+        return () => {
+          if (observer !== null) observer.disconnect()
+          if (media !== null && typeof media.removeEventListener === 'function') media.removeEventListener('change', apply)
         }
-        return result
-      }, [layout, visibleNodes, nodes, edges, selectedNodeId, relationMap])
+      }, [])
 
-      // 列参考线 + 列标题（collabel 带 backdrop-filter，P0-7 偏差 #2 已补）。
-      const guideElements = React.useMemo(() => {
-        const names = ['项目', '阶段', '泳道', '任务']
-        const result = []
-        const minY = CANVAS.marginY
-        const maxY = CANVAS.marginY + layout.bounds.h
-        for (let depth = 0; depth < layout.columns.length; depth += 1) {
-          const guideX = CANVAS.marginX + depth * CANVAS.xStep - CANVAS.guideOffset
-          result.push(h('div', {
-            key: `guide:${String(depth)}`,
-            className: 'colguide',
-            style: {
-              left: `${String(guideX)}px`,
-              top: `${String(minY - 58)}px`,
-              height: `${String(Math.max(96, maxY - minY + 70))}px`,
-            },
-          }))
-          result.push(h('div', {
-            key: `label:${String(depth)}`,
-            className: 'collabel',
-            style: { left: `${String(guideX + 8)}px`, top: `${String(minY - 84)}px` },
-          }, names[depth] ?? `L${String(depth + 1)}`))
-        }
-        return result
-      }, [layout])
-
-      const cardElements = visibleNodes.map((node) => {
-        const position = layout.positions.get(node.id)
-        if (position === undefined) return null
-        const childCount = (childrenOf.get(node.id) ?? []).length
-        const stats = childCount > 0 ? canvasContainerStats(nodes, childrenOf, node.id) : null
-        const chatPhase = openingNodeId === node.id
-          ? 'opening'
-          : chatErrors[node.id] !== undefined
-            ? 'error'
-            : targets[node.id] !== undefined ? 'ready' : 'idle'
-        return h(CanvasCard, {
-          key: node.id,
-          node,
-          position,
-          selected: node.id === selectedNodeId,
-          relation: relationMap === null ? '' : relationMap.get(node.id) ?? '',
-          focused: node.id === focusedNodeId,
-          opening: openingNodeId === node.id,
-          collapsed: collapsedIds.has(node.id),
-          childCount,
-          stats,
-          depUp: dependencyMaps.upstream.get(node.id) ?? 0,
-          depDown: dependencyMaps.downstream.get(node.id) ?? 0,
-          chatPhase,
-          onSelect: () => { onSelect(node) },
-          onOpenChat: () => { onOpenChat(node) },
-          onOpenDetail: () => { onOpenDetail(node) },
-          onToggleCollapse: () => { onToggleCollapse(node.id) },
-          onFocusChange: (id) => { setFocusedNodeId(id) },
-        })
+      return h('div', {
+        ref: hostRef,
+        className: 'orch-canvas-host',
+        'data-orch-surface': 'canvas',
+        'data-orch-stage': 'canvas',
       })
+    }
 
-      const minimapNodes = visibleNodes.map((node) => {
-        const position = layout.positions.get(node.id)
-        if (position === undefined) return null
-        const color = node.status === 'running'
-          ? 'var(--orch-accent,#4d6bfe)'
-          : node.status === 'done'
-            ? 'var(--orch-green,#1f9d55)'
-            : node.status === 'blocked' || node.status === 'failed'
-              ? 'var(--orch-red,#d64545)'
-              : node.status === 'stale' || node.status === 'awaiting-human'
-                ? 'var(--orch-amber,#8a4f08)'
-                : 'var(--orch-text-3,#6b7178)'
-        return h('i', {
-          key: node.id,
-          className: 'mm-node',
-          'data-node-id': node.id,
-          style: {
-            left: `${String(MINIMAP_PAD + position.x * minimapScale)}px`,
-            top: `${String(MINIMAP_PAD + position.y * minimapScale)}px`,
-            width: `${String(Math.max(2, position.w * minimapScale))}px`,
-            height: `${String(Math.max(2, position.h * minimapScale))}px`,
-            background: color,
-          },
-        })
-      })
-
-      const legendDots = [
-        { key: 'running', label: '运行中', cls: 'run' },
-        { key: 'ready', label: '就绪', cls: 'ready' },
-        { key: 'done', label: '完成', cls: 'done' },
-        { key: 'stale', label: '过期', cls: 'stale' },
-        { key: 'blocked', label: '受阻', cls: 'blocked' },
-      ]
-      const legendLines = [
-        { key: 'up', label: '上游', cls: 'ln-up' },
-        { key: 'down', label: '下游', cls: 'ln-down' },
-        { key: 'sib', label: '兄弟', cls: 'ln-sib' },
-      ]
-
-      // 空态：数据未就绪 / 无项目 / 项目无节点。画布骨架仍保留（同壳）。
-      if (data.phase !== 'ready' || nodes.length === 0) {
-        const phase = data.phase === 'ready' ? 'no-nodes' : data.phase
-        const title = data.phase === 'loading' ? '读取编排项目…'
-          : data.phase === 'error' ? '读取失败'
-            : data.phase === 'empty' ? '当前工作区还没有编排项目'
-              : data.phase === 'idle' ? '准备中…'
-                : `项目「${data.project === null ? '未命名' : data.project.name}」还没有节点`
-        const detail = data.phase === 'loading' ? '正在读取当前工作区的编排项目与节点。'
-          : data.phase === 'error' ? data.error ?? '未知错误'
-            : data.phase === 'empty' ? '让 agent 用 orch_project 创建项目（action:create），或点「刷新」重读。'
-              : data.phase === 'idle' ? '打开覆盖层后读取项目。'
-                : '让 agent 用 orch_node 建根节点（kind:project，parentId:null），或点「刷新」重读。'
-        return h('div', {
-          className: 'orch-canvas',
-          'data-orch-surface': 'canvas',
-          'data-orch-stage': 'canvas',
-        },
-        h('div', { className: 'orch-empty', 'data-orch-state': phase },
-          h('strong', null, title),
-          h('span', null, detail),
-          (data.phase === 'error' || data.phase === 'empty' || data.phase === 'ready') && data.phase !== 'loading' && data.phase !== 'idle'
+    /** 画布空态：数据未就绪 / 无项目 / 项目无节点（画布骨架不挂载）。 */
+    function CanvasEmptyState(props) {
+      const { phase, detail, onRefresh } = props
+      return h('div', { className: 'orch-canvas-empty', 'data-orch-surface': 'canvas', 'data-orch-stage': 'canvas', 'data-orch-state': phase },
+        h('div', { className: 'orch-empty' },
+          h('strong', null, detail.title),
+          h('span', null, detail.text),
+          detail.refresh === true
             ? h('button', {
               type: 'button',
               className: 'orch-btn',
@@ -1723,67 +2546,7 @@ window.__ModuleLoader__.load({
               onClick: onRefresh,
             }, svgIcon('refresh', 12), '刷新')
             : null))
-      }
-
-      return h('div', {
-        ref: stageRef,
-        className: 'orch-canvas',
-        'data-orch-surface': 'canvas',
-        'data-orch-stage': 'canvas',
-      },
-      h('div', {
-        className: 'orch-viewport',
-        ref: viewportRef,
-        onPointerDown,
-        onPointerMove,
-        onPointerUp,
-        onPointerCancel,
-      },
-      h('div', {
-        id: 'world',
-        ref: worldRef,
-        className: 'orch-world',
-        'data-zoom-tier': zoomTier,
-        // `#world` 需要实际尺寸：网格背景 + 让列标题/胶囊的负坐标可见。
-        style: { width: `${String(worldWidth)}px`, height: `${String(worldHeight)}px` },
-      },
-      h('svg', {
-        id: 'edges',
-        className: 'orch-edges',
-        width: worldWidth,
-        height: worldHeight,
-        'aria-hidden': 'true',
-      },
-      h('defs', null,
-        h('marker', {
-          id: 'orch-edge-arrow',
-          viewBox: '0 0 8 8',
-          refX: 7,
-          refY: 4,
-          markerWidth: 6,
-          markerHeight: 6,
-          orient: 'auto',
-        }, h('path', { d: 'M0 0 8 4 0 8Z', fill: 'var(--orch-border-strong,#d9d9d3)' }))),
-      edgeElements),
-      h('div', { className: 'orch-guides', 'aria-hidden': 'true' }, guideElements),
-      h('div', { id: 'nodes', ref: nodesLayerRef, className: 'orch-nodes' }, cardElements))),
-      h('div', {
-        className: 'orch-minimap',
-        'data-orch-minimap': 'true',
-        role: 'group',
-        'aria-label': '画布小地图：点击导航',
-        title: '画布小地图：点击导航',
-        onClick: onMinimapClick,
-      },
-      h('div', { className: 'orch-mm-nodes', 'data-orch-mm-nodes': 'true' }, minimapNodes),
-      h('div', { className: 'mm-view', 'data-orch-mm-view': 'true', ref: minimapViewRef })),
-      h('div', { className: 'orch-legend', 'data-orch-legend': 'true' },
-        legendDots.map(item => h('span', { key: item.key, className: 'orch-legend-item' },
-          h('i', { className: `lg-dot lg-${item.cls}`, 'aria-hidden': 'true' }), item.label)),
-        legendLines.map(item => h('span', { key: item.key, className: 'orch-legend-item' },
-          h('i', { className: `lg-line ${item.cls}`, 'aria-hidden': 'true' }), item.label))))
     }
-
     /**
      * 200 节点合成 fixture —— 只给 `window.__orchP1.perf(count)` 调试用（不入库、不落盘）。
      * Task 8 清理调试入口时一并删除。
@@ -1926,14 +2689,10 @@ window.__ModuleLoader__.load({
       /** nodeId → 打开会话的静态错误文本。 */
       const [chatErrors, setChatErrors] = React.useState({})
       const [reloadToken, setReloadToken] = React.useState(0)
-      /** 画布本地折叠集合（P1 不落库、不调 host；换项目/刷新时清空）。 */
-      const [collapsedIds, setCollapsedIds] = React.useState(() => new Set())
       /** 画布调试 fixture（`window.__orchP1.perf(count)`；null = 真实数据）。 */
       const [fixture, setFixture] = React.useState(null)
-      /** CanvasStage 暴露的命令（fit / zoomBy），工具栏按钮通过它操作视图。 */
+      /** 画布引擎（shadow root 内）暴露的 API：perf 采样 / 调试读快照用。 */
       const canvasApiRef = React.useRef(null)
-      /** 缩放百分比标签：CanvasStage 直接改 textContent，避免整棵卡片树重渲染。 */
-      const zoomLabelRef = React.useRef(null)
       const loadedDriverRef = React.useRef(null)
       const openingRef = React.useRef(null)
       /** 面板 section 与 FAB 的 DOM ref（inert/focus 迁移用）。 */
@@ -2049,9 +2808,10 @@ window.__ModuleLoader__.load({
               : 'idle'
       }, [selectedOpening, selectedError, selectedTarget])
 
-      const selectNode = React.useCallback((node, tab) => {
-        if (node === null || node === undefined || typeof node.id !== 'string') return
-        dispatchPanel({ type: 'select', nodeId: node.id })
+      /** 画布回调桥接：选中节点（可选切 detail tab），不在这里维护第二份 selected。 */
+      const selectNodeById = React.useCallback((nodeId, tab) => {
+        if (typeof nodeId !== 'string' || nodeId === '') return
+        dispatchPanel({ type: 'select', nodeId })
         if (tab === 'detail') dispatchPanel({ type: 'set-tab', tab: 'detail' })
       }, [])
 
@@ -2124,36 +2884,25 @@ window.__ModuleLoader__.load({
         setReloadToken(value => value + 1)
       }, [])
 
-      // ── 画布（Task 6）：数据派生 / 本地折叠 / 视图命令 / 性能 fixture ──
+      // ── 画布（Task 6b）：数据派生（host nodes/edges → 原型节点形状）/ 回调桥接 / 性能 fixture ──
       // fixture 只由 `window.__orchP1.perf(count)` 设置（调试用，不入库、不落盘）。
       const canvasProject = fixture === null ? data.project : fixture.project
       const canvasNodes = fixture === null ? data.nodes : fixture.nodes
       const canvasEdges = fixture === null ? data.edges : fixture.edges
       const canvasResetKey = `${data.driverId ?? ''}:${data.project === null ? '' : data.project.id}:${String(reloadToken)}:${fixture === null ? 'live' : `perf-${String(fixture.count)}-${String(fixture.nonce)}`}`
 
-      // 换 driver/项目/刷新/切 fixture：清空折叠（CanvasStage 以 key 重挂载重置视图与实测高）。
-      React.useEffect(() => {
-        setCollapsedIds(new Set())
-      }, [canvasResetKey])
+      // 适配是纯函数（shared `canvas-data.js` 的逐字内联副本）：换数据才重算，画布以 key 重挂载。
+      const canvasGraph = React.useMemo(
+        () => adaptCanvasGraph({ project: canvasProject, nodes: canvasNodes, edges: canvasEdges }),
+        [canvasProject, canvasNodes, canvasEdges],
+      )
 
-      const toggleCollapse = React.useCallback((nodeId) => {
-        setCollapsedIds((previous) => {
-          const next = new Set(previous)
-          if (next.has(nodeId)) next.delete(nodeId)
-          else next.add(nodeId)
-          return next
-        })
-      }, [])
-
-      const collapseAll = React.useCallback(() => {
-        const parents = new Set()
-        for (const node of canvasNodes) {
-          if (node.parentId !== null && node.parentId !== undefined) parents.add(node.parentId)
-        }
-        setCollapsedIds(parents)
-      }, [canvasNodes])
-
-      const expandAll = React.useCallback(() => { setCollapsedIds(new Set()) }, [])
+      /** 画布「对话」/双击：按 id 找到 host 节点，走 Task 5 的 openNodeChat（会话复用/打开）。 */
+      const openNodeChatById = React.useCallback((nodeId) => {
+        if (typeof nodeId !== 'string') return
+        const node = data.nodes.find((entry) => entry.id === nodeId) ?? null
+        if (node !== null) openNodeChat(node)
+      }, [data.nodes, openNodeChat])
 
       // `window.__orchP1.perf(count)`：合成 fixture 挂到画布上，等「实测高 + 首次 fit」收敛后
       // 再采 renderMs / tier / 卡片高；传 0 清除 fixture。只用于人工/自动化性能验收。
@@ -2170,17 +2919,22 @@ window.__ModuleLoader__.load({
         })
         const round1 = value => Math.round(value * 10) / 10
         const now = () => (typeof performance === 'object' ? performance.now() : Date.now())
+        /** 画布引擎快照：`#nodes` 在 shadow root 里，`document.getElementById` 拿不到。 */
+        const canvasSnapshot = () => {
+          const api = canvasApiRef.current
+          if (api === null || api === undefined || typeof api.getPerfSnapshot !== 'function') return null
+          try {
+            return api.getPerfSnapshot()
+          } catch {
+            return null
+          }
+        }
         /** `#nodes` 的稳定签名：卡高 + .body.scrollHeight + tier + world transform + measuring。 */
         const settleSignature = () => {
-          const layer = typeof document === 'undefined' ? null : document.getElementById('nodes')
-          if (layer === null) return null
-          const world = document.getElementById('world')
-          const cards = [...layer.children].map((card) => {
-            const body = card.querySelector('.body')
-            return `${card.style.height}:${body === null ? '' : String(Math.ceil(body.scrollHeight))}`
-          })
-          const tier = world === null ? '' : `${String(world.getAttribute('data-zoom-tier'))}:${String(world.style.transform ?? '')}`
-          return `${cards.join('|')}::${tier}::${layer.classList.contains('measuring') ? 'measuring' : 'idle'}`
+          const snapshot = canvasSnapshot()
+          if (snapshot === null) return null
+          const cards = snapshot.cards.map((card) => `${String(card.styleHeight)}:${String(card.bodyScrollHeight)}`)
+          return `${cards.join('|')}::${String(snapshot.tier)}:${String(snapshot.transform ?? '')}::${snapshot.measuring ? 'measuring' : 'idle'}`
         }
         /** 等 `#nodes` 连续 2 帧签名不变（且不在 measuring）+ 额外 1 帧确认。 */
         const waitSettled = async (maxFrames = 180) => {
@@ -2230,18 +2984,19 @@ window.__ModuleLoader__.load({
           const firstPaintMs = now() - startedAt
           const settle = await waitSettled()
           const settledAt = now()
-          const layer = typeof document === 'undefined' ? null : document.getElementById('nodes')
-          const cards = layer === null ? [] : [...layer.querySelectorAll('.node')]
-          // offsetHeight = 布局高，不受 #world 的 scale 影响（getBoundingClientRect 会被缩放）。
-          const cardHeight = card => card.offsetHeight
-          const leafHeights = cards.filter(card => card.querySelector('[data-act="collapse"]') === null).map(cardHeight)
-          const containerHeights = cards.filter(card => card.querySelector('[data-act="collapse"]') !== null).map(cardHeight)
+          const snapshot = canvasSnapshot()
+          const cards = snapshot === null ? [] : snapshot.cards
+          // `height` = offsetHeight：布局高，不受 #world 的 scale 影响。
+          const cardHeight = card => card.height
+          const leafHeights = cards.filter(card => card.isContainer === false).map(cardHeight)
+          const containerHeights = cards.filter(card => card.isContainer === true).map(cardHeight)
           const settledHeight = { leaf: summarize(leafHeights), container: summarize(containerHeights) }
-          // P0-7 卡片实测高口径：首次收敛（fit 前，通常 large tier）的内容高；small tier 会
+          // P0-7 卡片实测高口径：首次收敛（fit 前，通常 normal tier）的内容高；small tier 会
           // 隐藏正文/指标，收敛后高度回落到 136/124 兜底，因此两组都返回、别混用。
           let cardHeightMeasured = null
           let contentTier = null
-          const measured = diag.measuredCards
+          const measured = snapshot === null ? null : snapshot.measuredCards
+          diag.measuredCards = measured
           if (measured !== null) {
             const parentIds = new Set(built.nodes.map(node => node.parentId).filter(id => id !== null && id !== undefined))
             const contentLeaf = []
@@ -2254,8 +3009,9 @@ window.__ModuleLoader__.load({
             contentTier = measured.tier
           }
           const nodeAttrs = ['data-node-id', 'data-kind', 'data-status', 'data-state', 'data-selected', 'data-rel']
-          const missing = cards.length === 0 ? nodeAttrs.slice() : nodeAttrs.filter(attr => !cards[0].hasAttribute(attr))
-          const world = typeof document === 'undefined' ? null : document.getElementById('world')
+          const missing = cards.length === 0
+            ? nodeAttrs.slice()
+            : nodeAttrs.filter(attr => cards[0].attrs[attr] === null || cards[0].attrs[attr] === undefined)
           return {
             ok: true,
             settled: settle.settled,
@@ -2266,7 +3022,7 @@ window.__ModuleLoader__.load({
             leaves: leafHeights.length,
             containers: containerHeights.length,
             dependsEdges: built.edges.length,
-            tier: world === null ? null : world.getAttribute('data-zoom-tier'),
+            tier: snapshot === null ? null : snapshot.tier,
             /** 卡片内容实测高（首次收敛 / fit 前，P0-7 契约：leaf ≥136、container ≥124）。 */
             cardHeight: cardHeightMeasured ?? settledHeight,
             contentTier,
@@ -2286,12 +3042,15 @@ window.__ModuleLoader__.load({
         if (!panel.overlayOpen) return undefined
         const onKeyDown = (event) => {
           if (event.isComposing === true) return
-          const target = event.target
-          const typing = target instanceof Element && (
-            target.tagName === 'INPUT'
-            || target.tagName === 'TEXTAREA'
-            || target.tagName === 'SELECT'
-            || target.isContentEditable === true
+          // 画布搜索框在 shadow root 里：`event.target` 会被 retarget 成宿主 div，
+          // 必须走 composedPath 才认得出「焦点在输入框」，否则 O / Esc 会被画布抢走。
+          const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+          const origin = path.length > 0 && path[0] instanceof Element ? path[0] : event.target
+          const typing = origin instanceof Element && (
+            origin.tagName === 'INPUT'
+            || origin.tagName === 'TEXTAREA'
+            || origin.tagName === 'SELECT'
+            || origin.isContentEditable === true
           )
           if (typing) return
           const state = getPanelSnapshot()
@@ -2320,7 +3079,21 @@ window.__ModuleLoader__.load({
 
       const fabVisible = !noSelection && panelHidden
       const nodes = data.nodes
-      const projectName = data.project === null ? '未选择项目' : data.project.name
+      // 有节点才挂载 shadow 画布；加载中 / 无项目 / 项目无节点显示空态（画布骨架不挂载）。
+      // fixture（`__orchP1.perf`）不依赖真实项目数据；有画布数据就挂载。
+      const canvasReady = (data.phase === 'ready' || fixture !== null) && canvasNodes.length > 0
+      const emptyPhase = data.phase === 'ready' ? 'no-nodes' : data.phase
+      const emptyTitle = data.phase === 'loading' ? '读取编排项目…'
+        : data.phase === 'error' ? '读取失败'
+          : data.phase === 'empty' ? '当前工作区还没有编排项目'
+            : data.phase === 'idle' ? '准备中…'
+              : `项目「${data.project === null ? '未命名' : data.project.name}」还没有节点`
+      const emptyText = data.phase === 'loading' ? '正在读取当前工作区的编排项目与节点。'
+        : data.phase === 'error' ? data.error ?? '未知错误'
+          : data.phase === 'empty' ? '让 agent 用 orch_project 创建项目（action:create），或点「刷新」重读。'
+            : data.phase === 'idle' ? '打开覆盖层后读取项目。'
+              : '让 agent 用 orch_node 建根节点（kind:project，parentId:null），或点「刷新」重读。'
+      const emptyRefresh = data.phase === 'error' || data.phase === 'empty' || data.phase === 'ready'
 
       return h('div', {
         className: 'orch-overlay',
@@ -2331,101 +3104,26 @@ window.__ModuleLoader__.load({
         'aria-label': '编排台',
       },
       h('style', null, OVERLAY_CSS),
-      h('header', { className: 'orch-toolbar', 'data-orch-toolbar': 'true' },
-        h('span', { className: 'orch-title' }, '编排台'),
-        h('span', { className: 'orch-sep', 'aria-hidden': 'true' }),
-        h('span', {
-          className: 'orch-project-name',
-          'data-orch-project': data.project === null ? '' : data.project.id,
-          title: projectName,
-        }, projectName),
-        canvasNodes.length === 0
-          ? null
-          : h('span', { className: 'orch-count', 'data-orch-node-count': String(canvasNodes.length) }, `${String(canvasNodes.length)} 个节点`),
-        h('span', { style: { flex: 1 } }),
-        h('span', { className: 'orch-tools' },
-          h('span', {
-            className: 'orch-search',
-            'data-orch-placeholder': 'search',
-            title: '搜索节点（Task 7 接入 / 快捷键）',
-          }, svgIcon('search', 12), '搜索节点'),
-          h('button', {
-            type: 'button',
-            className: 'orch-btn',
-            'data-orch-tool': 'zoom-out',
-            title: '缩小',
-            disabled: canvasNodes.length === 0,
-            onClick: () => { if (canvasApiRef.current !== null) canvasApiRef.current.zoomBy(0.8) },
-          }, svgIcon('minus', 12)),
-          h('span', { ref: zoomLabelRef, className: 'orch-zoom', 'data-orch-tool': 'zoom-label' }, '100%'),
-          h('button', {
-            type: 'button',
-            className: 'orch-btn',
-            'data-orch-tool': 'zoom-in',
-            title: '放大',
-            disabled: canvasNodes.length === 0,
-            onClick: () => { if (canvasApiRef.current !== null) canvasApiRef.current.zoomBy(1.25) },
-          }, svgIcon('plus', 12)),
-          h('button', {
-            type: 'button',
-            className: 'orch-btn',
-            'data-orch-tool': 'fit',
-            title: '适应画面',
-            disabled: canvasNodes.length === 0,
-            onClick: () => { if (canvasApiRef.current !== null) canvasApiRef.current.fit() },
-          }, svgIcon('layout', 12), '适应'),
-          h('button', {
-            type: 'button',
-            className: 'orch-btn',
-            'data-orch-tool': 'collapse-all',
-            title: '折叠全部容器（本地折叠，不落库）',
-            disabled: canvasNodes.length === 0,
-            onClick: collapseAll,
-          }, svgIcon('collapseAll', 12), '折叠'),
-          h('button', {
-            type: 'button',
-            className: 'orch-btn',
-            'data-orch-tool': 'expand-all',
-            title: '展开全部节点（本地折叠，不落库）',
-            disabled: canvasNodes.length === 0,
-            onClick: expandAll,
-          }, svgIcon('expandAll', 12), '展开'),
-          h('button', {
-            type: 'button',
-            className: 'orch-btn',
-            'data-orch-tool': 'refresh',
-            title: '重新读取项目与节点',
-            onClick: refresh,
-          }, svgIcon('refresh', 12), '刷新')),
-        h('button', {
-          type: 'button',
-          className: 'orch-btn orch-return',
-          'data-orch-act': 'back',
-          title: '关闭覆盖层，回到原生对话（Esc）',
-          onClick: () => dispatchPanel({ type: 'close-overlay' }),
-        }, svgIcon('back', 12), '返回对话')),
-      h(CanvasStage, {
-        key: canvasResetKey,
-        data: { ...data, project: canvasProject, nodes: canvasNodes, edges: canvasEdges },
-        nodes: canvasNodes,
-        edges: canvasEdges,
-        selectedNodeId: fixture === null ? panel.selectedNodeId : null,
-        collapsedIds,
-        openingNodeId: fixture === null ? openingNodeId : null,
-        chatErrors: fixture === null ? chatErrors : {},
-        targets: fixture === null ? targets : {},
-        panelVisible,
-        resetKey: canvasResetKey,
-        zoomLabelRef,
-        apiRef: canvasApiRef,
-        onRefresh: refresh,
-        onSelect: selectNode,
-        onOpenChat: openNodeChat,
-        onOpenDetail: (node) => { selectNode(node, 'detail') },
-        onToggleCollapse: toggleCollapse,
-        // 画布点空白 → reducer `deselect`（清空选中并关闭面板；Task 5 已有逻辑）。
-        onDeselect: () => { dispatchPanel({ type: 'deselect' }) },
-      }),
+      canvasReady
+        ? h(PrototypeCanvasSurface, {
+          key: canvasResetKey,
+          data: canvasGraph,
+          selectedNodeId: fixture === null ? panel.selectedNodeId : null,
+          panelVisible,
+          apiRef: canvasApiRef,
+          onSelect: (nodeId) => { selectNodeById(nodeId) },
+          onOpenChat: openNodeChatById,
+          onOpenDetail: (nodeId) => { selectNodeById(nodeId, 'detail') },
+          // 画布点空白 → reducer `deselect`（清空选中并关闭面板；Task 5 已有逻辑）。
+          onDeselect: () => { dispatchPanel({ type: 'deselect' }) },
+          onCloseOverlay: () => { dispatchPanel({ type: 'close-overlay' }) },
+          onRefresh: refresh,
+        })
+        : h(CanvasEmptyState, {
+          phase: emptyPhase,
+          detail: { title: emptyTitle, text: emptyText, refresh: emptyRefresh },
+          onRefresh: refresh,
+        }),
       h(ChatFab, {
         visible: fabVisible,
         expanded: !panelHidden,
@@ -2483,8 +3181,11 @@ window.__ModuleLoader__.load({
         : null)
     }
 
-    // ───────────────────────── 覆盖层 CSS（照原型 v0.4；token 优先，字面值仅 fallback）─────────────────────────
-    const OVERLAY_CSS = `
+    // ───────────────────────── 覆盖层 CSS（只留宿主 + Task 5 面板 / FAB / 空态）─────────────────────────
+    const OVERLAY_CSS = `/* Task 6b：覆盖层只剩「承载 shadow 画布的宿主 + Task 5 的 React 面板/FAB + 空态」。
+   画布 CSS 在 shadow root 内（原型 stage 原样复用），这里不再有第二套自绘卡片/边/小地图样式。 */
+.orch-canvas-host{position:absolute;inset:0;z-index:0;display:flex;min-width:0;min-height:0}
+.orch-canvas-empty{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center}
 .orch-overlay{
   --orch-bg:var(--dsw-alias-bg-base,#ffffff);
   --orch-surface:var(--dsw-alias-bg-layer-1,#ffffff);
@@ -2510,166 +3211,25 @@ window.__ModuleLoader__.load({
   min-width:0;min-height:0;background:var(--orch-bg);color:var(--orch-text);
   font-size:13px;line-height:1.5;pointer-events:auto;
 }
-/* 覆盖层内统一 border-box（同原型全局重置）：卡片宽度 268 / 高度测量都依赖它；
-   只作用于覆盖层，避免影响宿主其它 UI。 */
 .orch-overlay,.orch-overlay *{box-sizing:border-box}
 .orch-overlay svg{display:block;flex:none}
-.orch-toolbar{flex:none;display:flex;align-items:center;gap:10px;height:48px;padding:0 16px;
-  border-bottom:1px solid var(--orch-border);background:var(--orch-bg);min-width:0;overflow:hidden}
-.orch-title{font-size:14px;font-weight:600;letter-spacing:.01em;flex:none}
-.orch-sep{width:1px;height:18px;background:var(--orch-border);flex:none}
-.orch-project-name{font-size:12px;color:var(--orch-text-2);max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.orch-count{font-size:11px;color:var(--orch-text-3);font-variant-numeric:tabular-nums;white-space:nowrap}
-.orch-tools{display:flex;align-items:center;gap:4px;min-width:0}
-.orch-search{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px;border-radius:8px;
-  border:1px dashed var(--orch-border);background:transparent;color:var(--orch-text-3);
-  font-size:11px;white-space:nowrap;cursor:not-allowed;opacity:.85;flex:none}
-.orch-zoom{font-size:10.5px;color:var(--orch-text-2);min-width:40px;text-align:center;font-variant-numeric:tabular-nums}
 .orch-btn{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:8px;
   border:1px solid var(--orch-border);background:var(--orch-surface);color:var(--orch-text-2);
   font:inherit;font-size:11px;line-height:16px;cursor:pointer;white-space:nowrap}
 .orch-btn:hover{color:var(--orch-text);border-color:var(--orch-border-strong)}
 .orch-btn:disabled{opacity:.5;cursor:not-allowed}
-.orch-return:hover{color:var(--orch-text)}
-.orch-canvas{position:relative;flex:1;min-width:0;min-height:0;overflow:hidden;background:var(--orch-canvas-bg)}
-.orch-viewport{position:absolute;inset:0;overflow:hidden;cursor:grab;touch-action:none}
-.orch-viewport.dragging{cursor:grabbing}
-.orch-canvas #world{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform;
-  background-image:radial-gradient(circle at 1px 1px,color-mix(in srgb,var(--dsw-alias-border-l2,#d5d5cf) 62%,transparent) 1.1px,transparent 0);
-  background-size:22px 22px}
-.orch-canvas #edges{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
-.orch-canvas .edge{fill:none;stroke:var(--orch-border-strong,#d9d9d3);stroke-width:1.7;transition:opacity .16s,stroke .16s}
-.orch-canvas .edge.dep{stroke-dasharray:5 5;stroke-width:1.2;opacity:.42}
-.orch-canvas .edge.up{stroke:var(--orch-amber,#8a4f08);opacity:1;stroke-width:2.2}
-.orch-canvas .edge.down{stroke:var(--orch-accent,#4d6bfe);opacity:1;stroke-width:2.2}
-.orch-canvas .edge.dep.up,.orch-canvas .edge.dep.down{stroke-dasharray:6 4}
-.orch-canvas .edge.dim{opacity:.1}
-.orch-canvas .edge.echo{display:none;stroke-width:2.2}
-.orch-canvas .edge.echo.on{display:block}
-.orch-guides{position:absolute;left:0;top:0}
-.orch-canvas .colguide{position:absolute;width:0;border-left:1px dashed var(--orch-border);pointer-events:none}
-.orch-canvas .collabel{position:absolute;font-size:11px;font-weight:600;letter-spacing:.1em;color:var(--orch-text-3);pointer-events:none;white-space:nowrap;width:max-content;
-  text-transform:uppercase;padding:3px 8px;border-radius:6px;background:color-mix(in srgb,var(--orch-canvas-bg) 82%,transparent);backdrop-filter:blur(4px)}
-.orch-canvas #nodes{position:absolute;left:0;top:0;width:0;height:0}
-.orch-canvas .node{position:absolute;width:268px;background:var(--orch-surface);border:1px solid var(--orch-border);border-radius:12px;
-  box-shadow:0 1px 2px rgba(16,24,40,.06),0 6px 16px rgba(16,24,40,.06);cursor:default;user-select:none;overflow:visible;
-  transition:box-shadow .16s,border-color .16s,opacity .18s,outline-color .16s}
-.orch-canvas .node .body{position:absolute;inset:0;padding:10px 12px;overflow:hidden;border-radius:11px}
-.orch-canvas .node:hover{border-color:var(--orch-border-strong);box-shadow:0 2px 6px rgba(16,24,40,.06),0 12px 28px rgba(16,24,40,.10);transform:translateY(-1px)}
-.orch-canvas .node:active{transform:translateY(0) scale(.994)}
-.orch-canvas .node:focus-visible{outline:2px solid var(--orch-accent);outline-offset:3px}
-.orch-canvas .node.is-disabled{opacity:.5;filter:grayscale(.35);cursor:not-allowed}
-.orch-canvas .node.is-disabled:hover{border-color:var(--orch-border);box-shadow:0 1px 2px rgba(16,24,40,.06);transform:none}
-.orch-canvas .node.is-loading .dot{background:transparent;border:2px solid color-mix(in srgb,var(--orch-accent,#4d6bfe) 28%,transparent);border-top-color:var(--orch-accent);animation:orch-spin .8s linear infinite}
-.orch-canvas .node.is-loading .metrics{opacity:.55}
-@keyframes orch-spin{to{transform:rotate(360deg)}}
-.orch-canvas .node .row1{display:flex;align-items:flex-start;gap:8px}
 .orch-kindicon{width:22px;height:22px;flex:none;border-radius:6px;display:flex;align-items:center;justify-content:center;margin-top:1px}
 .orch-kindicon svg{width:13px;height:13px}
-.orch-canvas .node .tt{flex:1;min-width:0}
-.orch-canvas .node .title{font-size:13.5px;line-height:18px;font-weight:650;color:var(--orch-text);
-  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
-.orch-canvas .node .intent{margin-top:3px;font-size:11px;line-height:15px;color:var(--orch-text-2);
-  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
-.orch-canvas .node .dot{width:8px;height:8px;border-radius:50%;flex:none;margin-top:5px;background:var(--orch-text-3)}
-.orch-canvas .node .meta{display:flex;align-items:center;gap:6px;margin-top:7px;font-size:10.5px;color:var(--orch-text-3);white-space:nowrap;min-width:0}
-.orch-canvas .node .meta .sp{opacity:.6}
-.orch-canvas .node .meta .orch-chip{margin-left:auto}
-.orch-canvas .node .metrics{display:flex;align-items:center;gap:4px;margin-top:7px;flex-wrap:wrap}
-.orch-canvas .metric{font-size:10px;line-height:17px;padding:0 6px;border-radius:5px;background:var(--orch-slate-soft);color:var(--orch-text-2);white-space:nowrap;font-variant-numeric:tabular-nums}
-.orch-canvas .metric b{font-weight:650;color:var(--orch-text)}
-.orch-canvas .metric.ok{background:var(--orch-green-soft);color:var(--orch-green)}
-.orch-canvas .metric.warn{background:var(--orch-amber-soft);color:var(--orch-amber)}
-.orch-canvas .metric.err{background:var(--orch-red-soft);color:var(--orch-red)}
-.orch-canvas .node .foot{display:flex;align-items:center;gap:4px;margin-top:7px;min-height:18px}
-.orch-canvas .node .badges{display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0}
-.orch-canvas .badge{font-size:9.5px;line-height:16px;padding:0 6px;border-radius:4px;background:var(--orch-slate-soft);color:var(--orch-text-2);white-space:nowrap}
-.orch-canvas .badge.lock{background:var(--orch-violet-soft);color:var(--orch-violet)}
-.orch-canvas .badge.gate{background:var(--orch-amber-soft);color:var(--orch-amber)}
-.orch-canvas .badge.human{background:var(--orch-slate-soft);color:var(--orch-text-2)}
-.orch-canvas .badge.muted{background:var(--orch-slate-soft);color:var(--orch-text-2)}
-.orch-canvas .node .progress{margin-top:6px;display:flex;align-items:center;gap:7px}
-.orch-canvas .node .bar{flex:1;height:5px;border-radius:3px;background:var(--orch-slate-soft);overflow:hidden}
-.orch-canvas .node .bar i{display:block;height:100%;border-radius:3px;background:var(--orch-green);transition:width .3s}
-.orch-canvas .node .num{font-size:10px;color:var(--orch-text-3);font-variant-numeric:tabular-nums}
-.orch-canvas .node .actions{display:none;gap:3px;margin-left:auto;flex:none}
-.orch-canvas .node:hover .actions,.orch-canvas .node.sel .actions,.orch-canvas .node:focus-visible .actions{display:flex}
-.orch-canvas #nodes.measuring .node .actions{display:flex}
-.orch-canvas .node .act{font-size:10.5px;padding:2px 8px;border-radius:5px;color:var(--orch-text-2);display:flex;align-items:center;gap:4px;white-space:nowrap;border:1px solid transparent;background:none;cursor:pointer}
-.orch-canvas .node .act svg{width:11px;height:11px}
-.orch-canvas .node .act:hover{background:var(--orch-accent-soft);color:var(--orch-accent)}
-.orch-canvas .node[data-chat="ready"] .act-chat{background:var(--orch-accent-soft);color:var(--orch-accent)}
-.orch-canvas .node[data-chat="opening"] .act-chat{opacity:.6;cursor:progress}
-.orch-canvas .node[data-chat="error"] .act-chat{background:var(--orch-red-soft);color:var(--orch-red)}
 .orch-chip{font-size:10px;line-height:16px;padding:0 6px;border-radius:20px;font-weight:600;white-space:nowrap;flex:none}
 .orch-chip-slate{background:var(--orch-slate-soft);color:var(--orch-slate)}
 .orch-chip-accent{background:var(--orch-accent-soft);color:var(--orch-accent)}
 .orch-chip-green{background:var(--orch-green-soft);color:var(--orch-green)}
 .orch-chip-amber{background:var(--orch-amber-soft);color:var(--orch-amber)}
 .orch-chip-red{background:var(--orch-red-soft);color:var(--orch-red)}
-.orch-canvas .node.s-running .dot{background:var(--orch-accent);animation:orch-pulse 1.8s infinite}
-.orch-canvas .node.s-running{border-color:color-mix(in srgb,var(--orch-accent,#4d6bfe) 36%,var(--orch-border))}
-@keyframes orch-pulse{0%{box-shadow:0 0 0 0 rgba(77,107,254,.4)}70%{box-shadow:0 0 0 7px rgba(77,107,254,0)}100%{box-shadow:0 0 0 0 rgba(77,107,254,0)}}
-.orch-canvas .node.s-done .dot{background:var(--orch-green)}
-.orch-canvas .node.s-ready .dot{background:transparent;box-shadow:inset 0 0 0 1.5px var(--orch-text-3)}
-.orch-canvas .node.s-blocked .dot{background:var(--orch-red)}
-.orch-canvas .node.s-stale .dot{background:var(--orch-amber)}
-.orch-canvas .node.s-awaiting-human .dot{background:var(--orch-amber)}
-.orch-canvas .node.s-failed .dot{background:var(--orch-red)}
-.orch-canvas .node.s-cancelled .dot{background:transparent;box-shadow:inset 0 0 0 1.5px var(--orch-text-3)}
-.orch-canvas .node.s-draft{border-style:dashed;background:transparent}
-.orch-canvas .node.s-draft .dot{background:transparent;box-shadow:inset 0 0 0 1.5px var(--orch-text-3)}
-.orch-canvas .node.sel{outline:2.5px solid var(--orch-accent);outline-offset:2px;border-color:transparent}
-.orch-canvas .node.rel-up{outline:2px solid var(--orch-amber);outline-offset:2px}
-.orch-canvas .node.rel-down{outline:3px double var(--orch-accent);outline-offset:2px}
-.orch-canvas .node.rel-sib{outline:2px dashed var(--orch-violet);outline-offset:2px}
-.orch-canvas .node.rel-dim{background:color-mix(in srgb,var(--orch-surface) 58%,var(--orch-canvas-bg));border-color:var(--orch-border);box-shadow:none}
-.orch-canvas .node.rel-dim .orch-kindicon{opacity:.6}
-.orch-canvas .node.rel-dim .metrics,.orch-canvas .node.rel-dim .foot{opacity:.75}
-.orch-canvas .node .collapse{position:absolute;right:-12px;top:50%;transform:translateY(-50%);height:22px;min-width:22px;padding:0 5px;border-radius:11px;
-  background:var(--orch-surface);border:1px solid var(--orch-border);color:var(--orch-text-2);display:flex;align-items:center;justify-content:center;
-  box-shadow:0 1px 2px rgba(16,24,40,.06);font-size:10.5px;line-height:1;z-index:3;font-variant-numeric:tabular-nums;font-family:inherit;cursor:pointer}
-.orch-canvas .node .collapse:hover{background:var(--orch-accent-soft);color:var(--orch-accent);border-color:transparent}
-.orch-canvas #world[data-zoom-tier="small"] .node{padding:9px 11px}
-.orch-canvas #world[data-zoom-tier="small"] .node .body{padding:9px 11px}
-.orch-canvas #world[data-zoom-tier="small"] .node .intent,
-.orch-canvas #world[data-zoom-tier="small"] .node .meta,
-.orch-canvas #world[data-zoom-tier="small"] .node .metrics,
-.orch-canvas #world[data-zoom-tier="small"] .node .progress{display:none}
-.orch-canvas #world[data-zoom-tier="small"] .node .dot{width:10px;height:10px;margin-top:3px;border-radius:50%}
-.orch-canvas #world[data-zoom-tier="small"] .node.s-blocked .dot{border-radius:2px;transform:rotate(45deg)}
-.orch-canvas #world[data-zoom-tier="small"] .node.s-stale .dot{border-radius:0;clip-path:polygon(50% 0,100% 100%,0 100%)}
-.orch-canvas #world[data-zoom-tier="small"] .node.s-done .dot{border-radius:50%}
-.orch-canvas #world[data-zoom-tier="small"] .node .badge{width:8px;height:8px;min-width:8px;padding:0;border-radius:50%;font-size:0;line-height:0;color:transparent;overflow:hidden}
-.orch-canvas #world[data-zoom-tier="small"] .badge.lock{background:var(--orch-violet)}
-.orch-canvas #world[data-zoom-tier="small"] .badge.gate{background:var(--orch-amber)}
-.orch-canvas #world[data-zoom-tier="small"] .badge.human,.orch-canvas #world[data-zoom-tier="small"] .badge.muted{background:var(--orch-slate)}
-.orch-minimap{position:absolute;left:16px;bottom:56px;width:184px;height:118px;z-index:30;background:var(--orch-surface);
-  border:1px solid var(--orch-border);border-radius:10px;box-shadow:0 2px 6px rgba(16,24,40,.06),0 12px 28px rgba(16,24,40,.10);
-  overflow:hidden;cursor:pointer}
-.orch-mm-nodes{position:absolute;inset:0}
-.orch-minimap .mm-node{position:absolute;border-radius:1.5px;opacity:.75}
-.orch-minimap .mm-view{position:absolute;border:1.5px solid var(--orch-accent);border-radius:5px;
-  background:color-mix(in srgb,var(--orch-accent) 10%,transparent);pointer-events:none}
-.orch-legend{position:absolute;left:16px;bottom:16px;z-index:30;display:flex;align-items:center;gap:10px;flex-wrap:wrap;max-width:420px;
-  padding:5px 10px;font-size:10px;color:var(--orch-text-2);background:color-mix(in srgb,var(--orch-surface) 90%,transparent);
-  border:1px solid var(--orch-border);border-radius:9px;backdrop-filter:blur(6px)}
-.orch-legend .orch-legend-item{display:inline-flex;align-items:center;white-space:nowrap}
-.orch-legend .lg-dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:4px;vertical-align:1px}
-.orch-legend .lg-run{background:var(--orch-accent)}
-.orch-legend .lg-ready{background:transparent;box-shadow:inset 0 0 0 1.5px var(--orch-text-3)}
-.orch-legend .lg-done{background:var(--orch-green)}
-.orch-legend .lg-stale{background:var(--orch-amber)}
-.orch-legend .lg-blocked{background:var(--orch-red)}
-.orch-legend .lg-line{display:inline-block;width:14px;height:9px;margin-right:4px;vertical-align:-2px}
-.orch-legend .ln-up{background:linear-gradient(var(--orch-amber),var(--orch-amber)) center/100% 2px no-repeat}
-.orch-legend .ln-down{background:linear-gradient(var(--orch-accent),var(--orch-accent)) top/100% 2px no-repeat,linear-gradient(var(--orch-accent),var(--orch-accent)) bottom/100% 2px no-repeat}
-.orch-legend .ln-sib{background:repeating-linear-gradient(90deg,var(--orch-violet) 0 3px,transparent 3px 6px) center/100% 2px no-repeat}
 .orch-empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
   padding:96px 24px 48px;text-align:center;font-size:12.5px;line-height:1.7;color:var(--orch-text-2)}
 .orch-empty strong{font-size:13px;font-weight:600;color:var(--orch-text)}
 .orch-empty .orch-btn{margin-top:4px}
-@media (prefers-reduced-motion:reduce){.orch-canvas .node,.orch-canvas .edge{transition:none}.orch-canvas .node.s-running .dot{animation:none}}
 .orch-panel{position:absolute;right:16px;top:70px;bottom:16px;width:404px;z-index:40;
   display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;
   background:var(--orch-surface);border:1px solid var(--orch-border);border-radius:14px;
@@ -2727,8 +3287,7 @@ window.__ModuleLoader__.load({
 .orch-fab:hover{box-shadow:0 18px 48px rgba(16,24,40,.2)}
 .orch-fab-dot{position:absolute;top:8px;right:9px;width:7px;height:7px;border-radius:50%;background:var(--orch-amber)}
 .orch-fab svg{width:20px;height:20px}
-@media (prefers-reduced-motion:reduce){.orch-panel{transition:none}.orch-canvas .node,.orch-canvas .edge{transition:none}}
-`
+@media (prefers-reduced-motion:reduce){.orch-panel{transition:none}}`
 
     return {
       // 只依赖画布必需的服务；`uiSession` 可能晚就绪，用 ctx.inject 等它（官方 ui-subagent 同款）。
