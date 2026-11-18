@@ -1,0 +1,54 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  NODE_SCHEMA, PROJECT_SCHEMA, validateGraph, CONTAINER_KINDS, NODE_KINDS,
+} from '../src/host/domain.js'
+
+test('project schema rejects empty name and relative cwd', () => {
+  assert.equal(PROJECT_SCHEMA.parse({ id: 'p1', name: 'x', cwd: '/tmp/x' }).ok, true)
+  assert.equal(PROJECT_SCHEMA.parse({ id: 'p1', name: '', cwd: '/tmp/x' }).ok, false)
+  assert.equal(PROJECT_SCHEMA.parse({ id: 'p1', name: 'x', cwd: 'rel' }).ok, false)
+})
+
+test('node schema normalizes status/kind and rejects unknown kind', () => {
+  const ok = NODE_SCHEMA.parse({ id: 'n1', projectId: 'p1', kind: 'feature', name: '登录', status: 'draft' })
+  assert.equal(ok.ok, true)
+  assert.equal(ok.value.status, 'draft')
+  assert.equal(NODE_SCHEMA.parse({ id: 'n1', projectId: 'p1', kind: 'nope', name: 'x' }).ok, false)
+  assert.equal(NODE_KINDS.length, 25)
+  assert.ok(CONTAINER_KINDS.has('project'))
+})
+
+test('validateGraph accepts a well-formed tree', () => {
+  const nodes = [
+    { id: 'p', projectId: 'p1', kind: 'project', name: '项目', parentId: null },
+    { id: 'ph', projectId: 'p1', kind: 'phase', name: '阶段', parentId: 'p' },
+    { id: 'l', projectId: 'p1', kind: 'feature', name: '叶子', parentId: 'ph' },
+  ]
+  assert.deepEqual(validateGraph({ nodes, edges: [] }), { ok: true })
+})
+
+test('validateGraph rejects duplicate id, missing parent, container-without-parent', () => {
+  const base = [{ id: 'p', projectId: 'p1', kind: 'project', name: '项目', parentId: null }]
+  const dup = [...base, { id: 'p', projectId: 'p1', kind: 'phase', name: 'x', parentId: 'p' }]
+  assert.equal(validateGraph({ nodes: dup, edges: [] }).code, 'duplicate-id')
+  const orphan = [...base, { id: 'a', projectId: 'p1', kind: 'phase', name: 'x', parentId: 'zz' }]
+  assert.equal(validateGraph({ nodes: orphan, edges: [] }).code, 'missing-parent')
+  const noRoot = [{ id: 'a', projectId: 'p1', kind: 'phase', name: 'x', parentId: null }]
+  assert.equal(validateGraph({ nodes: noRoot, edges: [] }).code, 'root-not-project')
+})
+
+test('validateGraph rejects cross-project node and dependency cycle', () => {
+  const nodes = [
+    { id: 'p', projectId: 'p1', kind: 'project', name: '项目', parentId: null },
+    { id: 'a', projectId: 'p1', kind: 'feature', name: 'A', parentId: 'p' },
+    { id: 'b', projectId: 'p1', kind: 'feature', name: 'B', parentId: 'p' },
+    { id: 'x', projectId: 'p2', kind: 'feature', name: 'X', parentId: 'p' },
+  ]
+  const edges = [
+    { id: 'e1', projectId: 'p1', from: 'a', to: 'b', type: 'depends' },
+    { id: 'e2', projectId: 'p1', from: 'b', to: 'a', type: 'depends' },
+  ]
+  assert.equal(validateGraph({ nodes, edges }).code, 'cross-project')
+  assert.equal(validateGraph({ nodes: nodes.slice(0, 3), edges }).code, 'dependency-cycle')
+})
