@@ -39,7 +39,14 @@
  *
  * 画布回调桥接：点节点 → reducer `select`；「对话」/双击 → `openNodeChat`（Task 5 的
  * `session/open` + `sessions.retain`）；「详情」→ 切 detail tab；点空白 → `deselect`；
- * 「返回对话」→ 关闭覆盖层；「刷新」→ 重读数据；暂停/停止是禁用占位（P1 无执行引擎）。
+ * 「返回对话」→ 关闭覆盖层；「刷新」→ 清选中 + 重读数据；暂停/停止 → 原型同款 `overlay-notice`
+ * 可见占位反馈（P1 无执行引擎，但**不是** disabled 静默）。
+ *
+ * 画布内全部可点控件按原型 v0.4 搬入并走 shadowRoot 委托（render() 重建卡片也不丢监听）：
+ * 卡片（hover/选中动作行、折叠胶囊、双击、拖拽）、项目卡（暂停/停止/适应画面/整理布局/?）、
+ * topbar（搜索+⏎、筛选、返回对话、网格、关联线、全部折叠/展开、主题、刷新）、zoombar
+ * （+/−/百分比/居中/适应）、小地图（点击/拖动导航 + 点节点选中）、图例、键盘（0/F/+/-//?/E/Esc）、
+ * 右键菜单（节点/空白）、快捷键浮层、「主题」→ 宿主 `theme.setTheme()`（不可用时画布兜底 + 提示）。
  *
  * 放大模糊修复：自绘实现曾在 `#world` 上写 `will-change:transform`，浏览器按 100%
  * 栅格化图层后整体 scale → 180% 时文字发虚。现在 `#world` 与原型一致：只有
@@ -109,7 +116,7 @@ window.__ModuleLoader__.load({
       integration: { label: '联调', icon: 'link', tone: 'accent' },
       test: { label: '测试', icon: 'check', tone: 'green' },
       review: { label: '评审', icon: 'eye', tone: 'green' },
-      gate: { label: '审批', icon: 'shield', tone: 'amber' },
+      gate: { label: '门禁', icon: 'shield', tone: 'amber' },
       bugfix: { label: '修复', icon: 'bug', tone: 'red' },
       refactor: { label: '重构', icon: 'box', tone: 'accent' },
       spike: { label: '探针', icon: 'spark', tone: 'violet' },
@@ -146,7 +153,7 @@ window.__ModuleLoader__.load({
       scale: [['path', { d: 'M8 2.5V13M3 6h10M3 6 1.8 9.2h2.4ZM13 6l-1.2 3.2h2.4Z' }]],
       lock: [['rect', { x: 3.5, y: 7, width: 9, height: 6.5, rx: 1.2 }], ['path', { d: 'M5.5 7V5a2.5 2.5 0 0 1 5 0v2' }]],
       plug: [['path', { d: 'M5.5 2.5v4M10.5 2.5v4M3.5 6.5h9v2a4.5 4.5 0 0 1-9 0ZM8 13v1' }]],
-      db: [['path', { d: 'M3 4c0-1.1 2.2-2 5-2s5 .9 5 2M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2' }]],
+      db: [['ellipse', { cx: 8, cy: 4, rx: 5, ry: 2 }], ['path', { d: 'M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2' }]],
       layout: [['rect', { x: 2.5, y: 3, width: 11, height: 10, rx: 1.2 }], ['path', { d: 'M2.5 6h11M6 6v7' }]],
       box: [['path', { d: 'M8 2.5 13.5 5v6L8 13.5 2.5 11V5Z' }], ['path', { d: 'M2.5 5 8 7.5 13.5 5M8 7.5v6' }]],
       link: [['path', { d: 'M6.5 9.5 9.5 6.5M5 11.5l-1 1a2.4 2.4 0 0 1-3.4-3.4l2.2-2.2A2.4 2.4 0 0 1 6.2 7M11 4.5l1-1a2.4 2.4 0 0 1 3.4 3.4l-2.2 2.2a2.4 2.4 0 0 1-3.4 0' }]],
@@ -470,6 +477,35 @@ window.__ModuleLoader__.load({
       if (typeof executor !== 'string') return '未指定'
       const trimmed = executor.trim()
       return trimmed === '' ? '未指定' : trimmed
+    }
+
+    function canvasCardPresentation(node) {
+      const source = node === null || typeof node !== 'object' ? {} : node
+      const disabled = source.disabled === true
+      const loading = source.loading === true
+      const status = typeof source.status === 'string' && source.status !== '' ? source.status : 'draft'
+      const visual = disabled ? 'disabled' : loading ? 'loading' : status
+      return {
+        statusClass: visual,
+        dataStatus: visual,
+        dataState: disabled ? 'disabled' : loading ? 'loading' : 'default',
+        isDisabled: disabled,
+        isLoading: loading,
+        showActions: !disabled && !loading,
+      }
+    }
+
+    function canvasLeafMetricItems(node, upstreamCount) {
+      const source = node === null || typeof node !== 'object' ? {} : node
+      const count = Number.isFinite(upstreamCount) ? upstreamCount : 0
+      const items = []
+      if (source.acc !== undefined) items.push({ label: '验收', value: source.acc, tone: '' })
+      if (source.files !== undefined && source.files > 0) items.push({ label: '文件', value: source.files, tone: '' })
+      if (count > 0) items.push({ label: '上游', value: count, tone: '' })
+      if (typeof source.attempts === 'string' && source.attempts !== '') {
+        items.push({ label: '尝试', value: source.attempts, tone: source.attempts.startsWith('0') ? '' : 'warn' })
+      }
+      return items
     }
 
     /**
@@ -1024,9 +1060,9 @@ window.__ModuleLoader__.load({
      *     `:root → :host`、`html[data-theme="dark"] → :host([data-theme="dark"])` 与 token 映射；
      *     删除 DSH 外壳（`.app/.side/.main/...`）与右侧对话面板（`.chatpanel/.chatfab/.cp-*`，
      *     面板仍由 Task 5 的 React 层渲染）；**不含任何 will-change / translateZ**；
-     *   - 标记：`#viewport/#world/#worldInside/#edges/#guides/#nodes` + project-card +
-     *     topbar-right（搜索/筛选/返回对话/折叠展开/刷新/网格/关联线）+ zoombar + minimap +
-     *     legend + hint；
+     *   - 标记：`#viewport/#world/#worldInside/#edges/#guides/#nodes` + project-card（含 ?）+
+     *     topbar-right（搜索/筛选/返回对话/网格/关联线/折叠展开/主题/刷新）+ zoombar + minimap +
+     *     legend + hint + 右键菜单 `#ctxMenu` + 快捷键浮层 `#shortcuts` + `#overlayNotice`；
      *   - JS：原型 `render/computeLayout/edges/select/relations/applyView/fitAll/minimap/
      *     filter/search/collapse/zoom/pan` 搬进 `createPrototypeCanvas(shadowRoot, data)`，
      *     数据换成 host `state` 适配后的原型节点形状，回调桥接父层（选中/对话/详情/空白/
@@ -1070,7 +1106,7 @@ window.__ModuleLoader__.load({
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   --font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
   position:absolute;inset:0;display:flex;min-width:0;min-height:0;overflow:hidden;
-  color:var(--text);background:var(--bg-canvas);font-family:var(--font);font-size:13px;line-height:1.5;
+  color:var(--text);background:var(--bg-canvas);font-family:var(--font);font-size:16px;line-height:normal;
   -webkit-font-smoothing:antialiased;
 }
 :host([data-theme="dark"]){
@@ -1256,6 +1292,38 @@ svg{display:block;flex:none}
 #world[data-zoom-tier="small"] .badge.lock{background:var(--violet)}
 #world[data-zoom-tier="small"] .badge.gate{background:var(--amber)}
 #world[data-zoom-tier="small"] .badge.human,#world[data-zoom-tier="small"] .badge.muted{background:var(--slate)}
+/* 右键菜单 / 快捷键面板 / 覆盖层提示（原型 v0.4 原样：.menu、.shortcuts、.overlay-notice） */
+.menu{position:fixed;z-index:90;background:var(--card);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow-panel);padding:5px;min-width:186px}
+.menu button{display:flex;align-items:center;gap:8px;width:100%;padding:6px 9px;border-radius:6px;font-size:12px;color:var(--text);text-align:left}
+.menu button:hover{background:var(--accent-soft);color:var(--accent)}
+.menu button svg{width:13px;height:13px;color:var(--text-3)}
+.menu button:hover svg{color:var(--accent)}
+.menu .sep{height:1px;background:var(--border);margin:4px 2px}
+.shortcuts{position:fixed;inset:0;z-index:95;background:rgba(0,0,0,.28);display:none;align-items:center;justify-content:center}
+.shortcuts.show{display:flex}
+.sc-card{width:360px;background:var(--card);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow-panel);padding:16px 18px}
+.sc-card h4{margin:0 0 10px;font-size:13px}
+.sc-row{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--text-2);padding:4px 0}
+kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border:1px solid var(--border);border-radius:5px;padding:1px 6px;color:var(--text)}
+/* 节点六态演示（快捷键面板内） */
+.states{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-top:4px}
+.state{display:flex;flex-direction:column;gap:5px}
+.state .cap{font-size:10.5px;color:var(--text-3);text-align:center}
+.demo-card{position:relative;height:56px;border:1px solid var(--border);border-radius:9px;background:var(--card);padding:8px 9px;overflow:hidden}
+.demo-card .t{display:block;font-size:11px;font-weight:650;line-height:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:12px}
+.demo-card .m{display:block;font-size:9.5px;color:var(--text-3);margin-top:3px}
+.demo-card .d{position:absolute;right:8px;top:9px;width:6px;height:6px;border-radius:50%;background:var(--green)}
+.demo-card.hover{border-color:var(--border-strong);box-shadow:var(--shadow-float);transform:translateY(-1px)}
+.demo-card.active{transform:scale(.99);box-shadow:inset 0 1px 4px rgba(16,24,40,.14);background:var(--bg-canvas)}
+.demo-card .demo-acts{position:absolute;right:6px;bottom:5px;font-size:8.5px;line-height:14px;padding:0 5px;border-radius:4px;background:var(--accent-soft);color:var(--accent);font-weight:600}
+.demo-card.disabled{opacity:.5;filter:grayscale(.35)}
+.demo-card.disabled .d{background:var(--text-3)}
+.demo-card.loading .d{background:transparent;border:2px solid color-mix(in srgb,var(--accent) 28%,transparent);border-top-color:var(--accent);animation:spin .8s linear infinite;width:8px;height:8px;right:7px;top:8px}
+.demo-card.focused{outline:2px solid var(--accent);outline-offset:2px}
+.overlay-notice{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(6px);z-index:110;background:var(--card);border:1px solid var(--border);
+  box-shadow:var(--shadow-panel);border-radius:9px;padding:6px 12px;font-size:11px;color:var(--text-2);opacity:0;pointer-events:none;
+  transition:opacity .16s,transform .16s;max-width:calc(100% - 40px);text-align:center;line-height:1.5}
+.overlay-notice.show{opacity:1;transform:translateX(-50%) translateY(0)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}`
 
     const PROTOTYPE_CANVAS_STAGE = `<div class="stage" id="stage" data-surface="shell.overlay" data-orch-stage="canvas">
@@ -1267,17 +1335,18 @@ svg{display:block;flex:none}
     </div></div>
   </div>
 
-  <!-- 左上：项目 / 运行控制（P1 只读：暂停/停止是禁用占位） -->
+  <!-- 左上：项目 / 运行控制（P1 无执行引擎：暂停/停止点击给原型同款 overlay-notice 占位反馈） -->
   <div class="float project-card">
     <div class="line1">
       <span class="pname" id="projName">未选择项目</span>
-      <span class="modechip" id="modeChip" title="P1 只读：暂无执行引擎"><span class="live"></span>只读</span>
+      <span class="modechip" id="modeChip" title="P1 只读：暂无执行引擎，暂停/停止为占位反馈"><span class="live"></span>只读</span>
       <span style="flex:1"></span>
+      <button class="iconbtn" id="shortcutBtn" title="快捷键" style="width:22px;height:22px;box-shadow:none;border-color:transparent;font-size:12px;color:var(--text-3)">?</button>
     </div>
     <div class="line2" id="projStats"></div>
     <div class="line3">
-      <button class="tbtn warn" data-action="pause" disabled aria-disabled="true" title="P1 只读：暂无执行引擎">暂停</button>
-      <button class="tbtn danger" data-action="stop" disabled aria-disabled="true" title="P1 只读：暂无执行引擎">停止</button>
+      <button class="tbtn warn" data-action="pause">暂停</button>
+      <button class="tbtn danger" data-action="stop">停止</button>
       <button class="tbtn" id="fitBtn2" data-action="fit">适应画面</button>
       <button class="tbtn" id="tidyBtn" data-action="tidy">整理布局</button>
     </div>
@@ -1302,7 +1371,8 @@ svg{display:block;flex:none}
       <button class="iconbtn on" id="depBtn" title="关联线"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6.5 9.5 9.5 6.5M5 11.5l-1 1a2.4 2.4 0 0 1-3.4-3.4l2.2-2.2A2.4 2.4 0 0 1 6.2 7M11 4.5l1-1a2.4 2.4 0 0 1 3.4 3.4l-2.2 2.2a2.4 2.4 0 0 1-3.4 0"/></svg></button>
       <button class="iconbtn" id="collapseAllBtn" title="全部折叠"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 5h10M5 8h6M6.5 11h3"/></svg></button>
       <button class="iconbtn" id="expandAllBtn" title="全部展开"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 11h10M5 8h6M6.5 5h3"/></svg></button>
-      <button class="iconbtn" id="refreshBtn" title="重新读取项目与节点"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5V5H11"/></svg></button>
+      <button class="iconbtn" id="themeBtn" title="主题"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13 9.6A5.6 5.6 0 0 1 6.4 3a5.6 5.6 0 1 0 6.6 6.6Z"/></svg></button>
+      <button class="iconbtn" id="refreshBtn" title="刷新项目与节点（重新 fit、清选中）"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5V5H11"/></svg></button>
     </div>
   </div>
 
@@ -1323,12 +1393,44 @@ svg{display:block;flex:none}
 
   <!-- 右下：缩放 / 聚焦 -->
   <div class="float zoombar">
-    <button class="iconbtn" id="zoomOut" style="box-shadow:none;border-color:transparent" title="缩小"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3.5 8h9"/></svg></button>
+    <button class="iconbtn" id="zoomOut" style="box-shadow:none;border-color:transparent"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3.5 8h9"/></svg></button>
     <span class="z" id="zoomLabel">100%</span>
-    <button class="iconbtn" id="zoomIn" style="box-shadow:none;border-color:transparent" title="放大"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3.5v9M3.5 8h9"/></svg></button>
+    <button class="iconbtn" id="zoomIn" style="box-shadow:none;border-color:transparent"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3.5v9M3.5 8h9"/></svg></button>
     <button class="iconbtn" id="focusBtn" title="居中选中节点" style="box-shadow:none;border-color:transparent"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.4"/><path d="M8 1.5v2.4M8 12.1v2.4M1.5 8h2.4M12.1 8h2.4"/></svg></button>
     <button class="iconbtn" id="fitBtn" title="适应画面" style="box-shadow:none;border-color:transparent"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg></button>
   </div>
+
+  <!-- 右键菜单 / 快捷键浮层 / 覆盖层提示（原型 v0.4 标记原样） -->
+  <div class="menu" id="ctxMenu" style="display:none"></div>
+  <div class="shortcuts" id="shortcuts">
+    <div class="sc-card">
+      <h4>画布快捷键与节点状态</h4>
+      <div class="sc-row"><span>平移画布</span><span><kbd>拖动空白</kbd> / <kbd>滚轮</kbd></span></div>
+      <div class="sc-row"><span>缩放</span><span><kbd>⌘/Ctrl</kbd> + <kbd>滚轮</kbd> / <kbd>+</kbd> <kbd>-</kbd></span></div>
+      <div class="sc-row"><span>适应画面</span><kbd>0</kbd></div>
+      <div class="sc-row"><span>居中选中节点</span><kbd>F</kbd></div>
+      <div class="sc-row"><span>展开 / 折叠</span><kbd>E</kbd></div>
+      <div class="sc-row"><span>搜索</span><kbd>/</kbd></div>
+      <div class="sc-row"><span>打开 / 收起对话面板</span><kbd>O</kbd></div>
+      <div class="sc-row"><span>取消选中 → 收起面板</span><kbd>Esc</kbd></div>
+      <div class="sc-row"><span>关闭覆盖层（回原生会话）</span><span><kbd>Esc</kbd> / 工具栏「返回对话」</span></div>
+      <div class="sc-row"><span>显示本快捷键</span><kbd>?</kbd></div>
+      <div class="sc-row"><span>双击节点</span><span>直接打开对话</span></div>
+      <div class="sc-row"><span>右键节点 / 空白</span><span>上下文菜单</span></div>
+      <div class="sc-row"><span>点击画布空白</span><span>取消选中与关联高亮</span></div>
+      <h4 style="margin:14px 0 2px;font-size:12.5px">节点六态</h4>
+      <div class="states">
+        <div class="state"><div class="demo-card"><span class="t">会员资料接口</span><span class="m">接口 · 运行中</span><span class="d"></span></div><span class="cap">默认</span></div>
+        <div class="state"><div class="demo-card hover"><span class="t">会员资料接口</span><span class="m">接口 · 运行中</span><span class="d"></span><span class="demo-acts">对话 详情</span></div><span class="cap">悬停</span></div>
+        <div class="state"><div class="demo-card active"><span class="t">会员资料接口</span><span class="m">接口 · 运行中</span><span class="d"></span></div><span class="cap">按下</span></div>
+        <div class="state"><div class="demo-card disabled"><span class="t">会员删除接口</span><span class="m">接口 · 禁用</span><span class="d"></span></div><span class="cap">禁用</span></div>
+        <div class="state"><div class="demo-card loading"><span class="t">积分规则接口</span><span class="m">接口 · 加载中</span><span class="d"></span></div><span class="cap">加载</span></div>
+        <div class="state"><div class="demo-card focused"><span class="t">会员资料接口</span><span class="m">接口 · 已聚焦</span><span class="d"></span></div><span class="cap">聚焦</span></div>
+      </div>
+      <div style="text-align:right;margin-top:12px"><button class="tbtn" id="scClose">知道了</button></div>
+    </div>
+  </div>
+  <div class="overlay-notice" id="overlayNotice" role="status" aria-live="polite"></div>
 </div>`
 
     /** 原型样式的 HTML 转义：宿主节点名/说明来自 agent 写入，必须当文本而不是标签。 */
@@ -1390,6 +1492,12 @@ svg{display:block;flex:none}
       const projStatsEl = q('#projStats')
       const searchEl = q('#search')
       const filterEls = [...root.querySelectorAll('#filters [data-f]')]
+      const ctxMenuEl = q('#ctxMenu')
+      const shortcutsEl = q('#shortcuts')
+      const overlayNoticeEl = q('#overlayNotice')
+      // 快捷键浮层要盖住 light DOM 里的 React 面板（原型 z-index:95 > 面板 40）：
+      // 打开时把整个画布宿主抬到面板之上，关闭后恢复（CSS 里 `.orch-canvas-host{z-index:0}`）。
+      const hostElement = host
 
       // 原型冻结常量（NW/GAPX/GAPY/OX/OY/LEAF_H/CONT_H）。
       const NW = 268
@@ -1427,6 +1535,12 @@ svg{display:block;flex:none}
       let measuredCards = null
       let lastData = null
       let frameId = null
+      /** 是否已按数据里的 `collapsed` 播种过折叠态（只播种一次，避免数据刷新重置用户手动折叠）。 */
+      let collapsedSeeded = false
+      /** 覆盖层提示（原型 `.overlay-notice`）的自动隐藏计时器。 */
+      let noticeTimer = null
+      /** 当前右键菜单项（菜单 DOM 每次重建，回调用这个数组查）。 */
+      let menuItems = []
 
       // ── 数据（原型 NODES 的替代：host state 经 adaptCanvasNodes 适配）──
       const childrenOf = (id) => nodes.filter(node => node.parent === id)
@@ -1571,11 +1685,12 @@ svg{display:block;flex:none}
 
       // ── 节点渲染（原型 nodeHTML / metrics / badges）──
       function leafMetrics(node) {
-        const metrics = []
-        if (node.acc !== undefined) metrics.push(`<span class="metric">验收 <b>${String(node.acc)}</b></span>`)
-        if (node.files !== undefined && node.files > 0) metrics.push(`<span class="metric">文件 <b>${String(node.files)}</b></span>`)
-        if (upCount(node.id) > 0) metrics.push(`<span class="metric">上游 <b>${String(upCount(node.id))}</b></span>`)
-        return metrics.join('')
+        const items = canvasLeafMetricItems(node, upCount(node.id))
+        // 与原型 leafMetrics 逐字对齐：验收/文件/上游是 `class="metric"`，只有「尝试」带 tone
+        // （原型 `class="metric ${n.attempts.startsWith('0')?'':'warn'}"`，空 tone 会留一个尾空格）。
+        return items.map((item) => item.label === '尝试'
+          ? `<span class="metric ${item.tone}">${escapeCanvasHtml(item.label)} <b>${escapeCanvasHtml(item.value)}</b></span>`
+          : `<span class="metric">${escapeCanvasHtml(item.label)} <b>${escapeCanvasHtml(item.value)}</b></span>`).join('')
       }
 
       function containerMetrics(node) {
@@ -1627,20 +1742,22 @@ svg{display:block;flex:none}
         const progress = container
           ? `<div class="progress"><div class="bar"><i style="width:${total ? String(Math.round(done / total * 100)) : '0'}%"></i></div><span class="num">${String(done)}/${String(total)}</span></div>`
           : ''
-        const disabled = node.disabled === true
-        const state = disabled ? 'disabled' : 'default'
-        const actions = disabled
-          ? ''
-          : `<div class="actions">
-        <button class="act" data-act="chat" data-id="${escapeCanvasHtml(node.id)}">${iconHtml('file')}对话</button>
-        <button class="act" data-act="detail" data-id="${escapeCanvasHtml(node.id)}">${iconHtml('eye')}详情</button>
+        // 原型 disabled/loading 两个演示态的 class / data-* / 动作行映射（与 shared 同款纯函数）。
+        const presentation = canvasCardPresentation(node)
+        const actions = presentation.showActions
+          ? `<div class="actions">
+        <button class="act" data-act="chat" data-action="chat" data-id="${escapeCanvasHtml(node.id)}">${iconHtml('file')}对话</button>
+        <button class="act" data-act="detail" data-action="detail" data-id="${escapeCanvasHtml(node.id)}">${iconHtml('eye')}详情</button>
       </div>`
+          : ''
         const title = escapeCanvasHtml(node.title)
         const intent = escapeCanvasHtml(node.intent)
-        return `<div class="node s-${escapeCanvasHtml(node.status)}${disabled ? ' is-disabled' : ''}"
-    data-id="${escapeCanvasHtml(node.id)}" data-node-id="${escapeCanvasHtml(node.id)}" data-kind="${escapeCanvasHtml(node.kind)}" data-status="${escapeCanvasHtml(node.status)}" data-state="${state}" data-selected="false" data-rel=""
-    role="button" aria-label="${title} · ${escapeCanvasHtml(kind.label)} · ${escapeCanvasHtml(statusLabel(node))}" aria-pressed="false"
-    tabindex="0"${disabled ? ' aria-disabled="true"' : ''} style="height:${String(height)}px">
+        const exec = node.exec === undefined || node.exec === null || node.exec === '' ? '未指定' : String(node.exec)
+        const label = statusLabel(node)
+        return `<div class="node s-${escapeCanvasHtml(presentation.statusClass)}${presentation.isDisabled ? ' is-disabled' : ''}${presentation.isLoading ? ' is-loading' : ''}"
+    data-id="${escapeCanvasHtml(node.id)}" data-node-id="${escapeCanvasHtml(node.id)}" data-kind="${escapeCanvasHtml(node.kind)}" data-status="${escapeCanvasHtml(presentation.dataStatus)}" data-state="${escapeCanvasHtml(presentation.dataState)}" data-selected="false" data-rel=""
+    role="button" aria-label="${title} · ${escapeCanvasHtml(kind.label)} · ${escapeCanvasHtml(label)}" aria-pressed="false"
+    tabindex="0"${presentation.isDisabled ? ' aria-disabled="true"' : ''} style="height:${String(height)}px">
     <div class="body">
     <div class="row1">
       <span class="kindicon" style="background:${tone.bg};color:${tone.fg}">${iconHtml(kind.icon)}</span>
@@ -1650,12 +1767,12 @@ svg{display:block;flex:none}
       </div>
       <span class="dot"></span>
     </div>
-    <div class="meta"><span>${escapeCanvasHtml(kind.label)}</span><span class="sp">·</span><span>${escapeCanvasHtml(node.exec === undefined ? '' : node.exec)}</span><span class="sp">·</span><span>${escapeCanvasHtml(statusLabel(node))}</span></div>
+    <div class="meta"><span>${escapeCanvasHtml(kind.label)}</span><span class="sp">·</span><span>${escapeCanvasHtml(exec)}</span><span class="sp">·</span><span>${escapeCanvasHtml(label)}</span></div>
     ${progress}
     <div class="metrics">${container ? containerMetrics(node) : leafMetrics(node)}</div>
     <div class="foot"><div class="badges">${badgesHTML(node)}</div>${actions}</div>
     </div>
-    ${container ? `<button class="collapse" data-collapse="${escapeCanvasHtml(node.id)}" aria-expanded="${collapsed.has(node.id) ? 'false' : 'true'}" aria-label="${collapsed.has(node.id) ? '展开' : '折叠'} ${title} 子树（${String(countDesc(node.id))} 个节点）" title="${collapsed.has(node.id) ? '展开' : '折叠'}">${collapsed.has(node.id) ? '+' + String(countDesc(node.id)) : '−'}</button>` : ''}
+    ${container ? `<button class="collapse" data-collapse="${escapeCanvasHtml(node.id)}" aria-expanded="${collapsed.has(node.id) ? 'false' : 'true'}" aria-label="${collapsed.has(node.id) ? '展开' : '折叠'} ${title} 子树（${String(countDesc(node.id))} 个节点）" title="${collapsed.has(node.id) ? '展开 ' + String(countDesc(node.id)) + ' 个节点' : '折叠'}">${collapsed.has(node.id) ? '+' + String(countDesc(node.id)) : '−'}</button>` : ''}
   </div>`
       }
 
@@ -1830,7 +1947,9 @@ svg{display:block;flex:none}
             element.dataset.selected = 'false'
             element.dataset.rel = ''
             element.setAttribute('aria-pressed', 'false')
-            element.setAttribute('data-state', element.classList.contains('is-disabled') ? 'disabled' : 'default')
+            element.setAttribute('data-state', element.classList.contains('is-disabled')
+              ? 'disabled'
+              : element.classList.contains('is-loading') ? 'loading' : 'default')
           }
           for (const edge of edgesEl.querySelectorAll('.edge[data-edge]')) paintEdge(edge, false, false, false)
           return
@@ -1850,7 +1969,11 @@ svg{display:block;flex:none}
           element.dataset.selected = isSel ? 'true' : 'false'
           element.dataset.rel = isSel ? 'self' : isUp ? 'up' : isDown ? 'down' : isSib ? 'sib' : 'dim'
           element.setAttribute('aria-pressed', isSel ? 'true' : 'false')
-          element.setAttribute('data-state', element.classList.contains('is-disabled') ? 'disabled' : isSel ? 'focused' : 'default')
+          element.setAttribute('data-state', element.classList.contains('is-disabled')
+            ? 'disabled'
+            : element.classList.contains('is-loading')
+              ? 'loading'
+              : isSel ? 'focused' : 'default')
         }
         for (const edge of edgesEl.querySelectorAll('.edge[data-child]')) {
           const child = edge.dataset.child
@@ -1940,6 +2063,30 @@ svg{display:block;flex:none}
         view.k = k
         view.x = padL + (availW - (bounds.maxX - bounds.minX) * k) / 2 - bounds.minX * k
         view.y = padT + (availH - (bounds.maxY - bounds.minY) * k) / 2 - bounds.minY * k
+        applyView()
+        hasFit = true
+        return true
+      }
+
+      /**
+       * 原型 `initialView`（首屏视图，与 `fitAll` 不同）：k 在 0.45–0.85 之间、
+       * 左缘固定 24px、纵向把选中节点（无选中时取第一个根节点）居中。
+       */
+      function initialView() {
+        const bounds = treeBounds()
+        if (bounds.minX === 1e9) return false
+        const rect = viewportRect()
+        if (rect.width < 80 || rect.height < 80) return false
+        const availW = rect.width - 24 - (panelVisible ? 430 : 24)
+        const k = Math.min(0.85, Math.max(0.45, availW / (bounds.maxX - bounds.minX)))
+        const focusId = selected !== null && pos.get(selected) !== undefined
+          ? selected
+          : (roots.length === 0 ? null : roots[0].id)
+        const point = focusId === null ? null : pos.get(focusId)
+        const height = focusId === null ? LEAF_H : (ownH.get(focusId) || LEAF_H)
+        view.k = k
+        view.x = 24 - bounds.minX * k
+        view.y = rect.height * 0.5 - ((point === null ? 0 : point.y) + height / 2) * k
         applyView()
         hasFit = true
         return true
@@ -2088,6 +2235,126 @@ svg{display:block;flex:none}
         render()
       }
 
+      // ── 覆盖层提示 / 右键菜单 / 快捷键浮层 / 工具栏动作（原型 v0.4 行为）──
+      /** 原型 `showOverlayNotice`：底部居中提示，3s 自动隐藏（暂停/停止/主题兜底都用到）。 */
+      function showOverlayNotice(text) {
+        if (overlayNoticeEl === null) return
+        overlayNoticeEl.textContent = String(text)
+        overlayNoticeEl.classList.add('show')
+        if (noticeTimer !== null) clearTimeout(noticeTimer)
+        noticeTimer = setTimeout(() => {
+          noticeTimer = null
+          if (overlayNoticeEl !== null) overlayNoticeEl.classList.remove('show')
+        }, 3000)
+      }
+
+      function hideMenu() {
+        if (ctxMenuEl !== null) ctxMenuEl.style.display = 'none'
+        menuItems = []
+      }
+
+      /** 原型 `openMenu`：菜单 DOM 每次重建；点击委托在 shadowRoot 上（回调查 `menuItems`）。 */
+      function openMenu(x, y, items) {
+        if (ctxMenuEl === null) return
+        menuItems = items
+        ctxMenuEl.innerHTML = items.map((item) => item.sep
+          ? '<div class="sep"></div>'
+          : `<button data-key="${escapeCanvasHtml(item.key)}">${item.icon || ''}<span>${escapeCanvasHtml(item.label)}</span></button>`).join('')
+        ctxMenuEl.style.display = 'block'
+        ctxMenuEl.style.left = `${String(Math.min(x, window.innerWidth - 210))}px`
+        ctxMenuEl.style.top = `${String(Math.min(y, window.innerHeight - ctxMenuEl.offsetHeight - 12))}px`
+      }
+
+      function nodeMenu(id) {
+        const node = byId[id]
+        const container = node !== undefined && isContainer(node)
+        return [
+          { key: 'chat', label: '对话', icon: iconHtml('file'), run: () => select(id, 'chat') },
+          { key: 'detail', label: '详情', icon: iconHtml('eye'), run: () => select(id, 'detail') },
+          { key: 'focus', label: '居中此节点', icon: iconHtml('layout'), run: () => { select(id); focusSelected() } },
+          { sep: true },
+          { key: 'collapse', label: container ? (collapsed.has(id) ? '展开子树' : '折叠子树') : '没有子节点', icon: iconHtml('layers'), run: () => { if (container) toggleCollapse(id) } },
+          { key: 'reset', label: '重置位置', icon: iconHtml('grid'), run: () => { offsets.delete(id); render() } },
+        ]
+      }
+
+      function canvasMenu() {
+        return [
+          { key: 'fit', label: '适应画面', icon: iconHtml('layout'), run: fitAll },
+          { key: 'focus', label: '居中选中节点', icon: iconHtml('eye'), run: focusSelected },
+          { key: 'tidy', label: '整理布局', icon: iconHtml('grid'), run: () => { offsets.clear(); render() } },
+          { sep: true },
+          { key: 'deps', label: showDeps ? '隐藏关联线' : '显示关联线', icon: iconHtml('link'), run: toggleDeps },
+          { key: 'grid', label: showGrid ? '隐藏网格' : '显示网格', icon: iconHtml('grid'), run: toggleGrid },
+        ]
+      }
+
+      function showShortcuts() {
+        if (shortcutsEl === null) return
+        shortcutsEl.classList.add('show')
+        // 原型 `.shortcuts{z-index:95}` 盖在面板（40）之上；shadow 内容受宿主层叠上下文限制，
+        // 打开时把画布宿主抬到面板之上，关闭后恢复（Open 期间画布即模态背景）。
+        if (hostElement !== null && hostElement !== undefined) hostElement.style.zIndex = '60'
+      }
+
+      function hideShortcuts() {
+        if (shortcutsEl === null) return
+        shortcutsEl.classList.remove('show')
+        if (hostElement !== null && hostElement !== undefined) hostElement.style.zIndex = ''
+      }
+
+      /** 原型 Esc 级联的前两级：先收快捷键浮层、再收右键菜单；返回「是否消费了 Esc」。 */
+      function hideTransient() {
+        if (shortcutsEl !== null && shortcutsEl.classList.contains('show')) {
+          hideShortcuts()
+          return true
+        }
+        if (ctxMenuEl !== null && ctxMenuEl.style.display !== 'none') {
+          hideMenu()
+          return true
+        }
+        return false
+      }
+
+      function toggleGrid() {
+        showGrid = !showGrid
+        const button = q('#gridBtn')
+        if (button !== null) button.classList.toggle('on', showGrid)
+        world.classList.toggle('no-grid', !showGrid)
+      }
+
+      function toggleDeps() {
+        showDeps = !showDeps
+        const button = q('#depBtn')
+        if (button !== null) button.classList.toggle('on', showDeps)
+        render()
+      }
+
+      function collapseAllNodes() {
+        for (const node of nodes) if (isContainer(node)) collapsed.add(node.id)
+        render()
+      }
+
+      function expandAllNodes() {
+        collapsed.clear()
+        render()
+      }
+
+      function toggleTheme() {
+        const result = toggleHostTheme()
+        if (result.source !== 'host') {
+          showOverlayNotice(`宿主主题服务未就绪：画布已切换为${result.theme === 'dark' ? '深色' : '浅色'}（仅本画布）`)
+        }
+        render()
+      }
+
+      function refreshAll() {
+        hideMenu()
+        hideShortcuts()
+        clearSelection()
+        if (typeof opts.onRefresh === 'function') opts.onRefresh()
+      }
+
       // ── 交互：平移 / 缩放 / 节点拖拽 / 点击（原型同款）──
       let dragging = false
       let dragStart = null
@@ -2157,20 +2424,6 @@ svg{display:block;flex:none}
       }
       const onWindowPointerUp = () => { nodeDrag = null }
 
-      const onNodesClick = (event) => {
-        const collapse = event.target.closest('[data-collapse]')
-        if (collapse !== null) {
-          toggleCollapse(collapse.dataset.collapse)
-          return
-        }
-        const act = event.target.closest('[data-act]')
-        if (act !== null) {
-          select(act.dataset.id, act.dataset.act === 'chat' ? 'chat' : 'detail')
-          return
-        }
-        const element = event.target.closest('.node')
-        if (element !== null) select(element.dataset.id)
-      }
       const onNodesKeyDown = (event) => {
         const element = event.target.closest('.node')
         if (element === null) return
@@ -2182,6 +2435,13 @@ svg{display:block;flex:none}
       const onNodesDblClick = (event) => {
         const element = event.target.closest('.node')
         if (element !== null) select(element.dataset.id, 'chat')
+      }
+      const onViewportContextMenu = (event) => {
+        event.preventDefault()
+        const target = event.target instanceof Element ? event.target : null
+        const element = target === null ? null : target.closest('.node')
+        if (element !== null) openMenu(event.clientX, event.clientY, nodeMenu(element.dataset.id))
+        else openMenu(event.clientX, event.clientY, canvasMenu())
       }
 
       // ── 工具栏 / 搜索 / 筛选（原型同款，数据换成真实节点）──
@@ -2204,51 +2464,109 @@ svg{display:block;flex:none}
         select(hit.id)
         focusSelected()
       }
-      filterEls.forEach((button) => {
-        button.addEventListener('click', () => {
-          filterMode = button.dataset.f
-          filterEls.forEach((entry) => entry.classList.toggle('on', entry === button))
+
+      /**
+       * 点击委托（原型关键：`render()` 会重建卡片，监听必须挂在 shadowRoot 上才能覆盖新增元素）：
+       * 菜单项 → 节点动作 → data-action → id 控件 → 小地图 → 筛选 → 卡片。
+       */
+      const onRootClick = (event) => {
+        const target = event.target instanceof Element ? event.target : null
+        if (target === null) return
+        // 右键菜单项（菜单 DOM 每次重建，回调按 key 从 menuItems 里查）
+        const menuButton = target.closest('#ctxMenu button[data-key]')
+        if (menuButton !== null) {
+          const key = menuButton.dataset.key
+          const item = menuItems.find((entry) => entry.key === key)
+          hideMenu()
+          if (item !== undefined && typeof item.run === 'function') item.run()
+          return
+        }
+        if (ctxMenuEl !== null && ctxMenuEl.style.display !== 'none') hideMenu()
+        // 快捷键浮层：点「知道了」/点背景关闭，浮层内其它点击不穿透
+        if (shortcutsEl !== null && shortcutsEl.classList.contains('show')) {
+          if (target.closest('#scClose') !== null || target === shortcutsEl) {
+            hideShortcuts()
+            return
+          }
+          if (target.closest('#shortcuts') !== null) return
+        }
+        if (target.closest('#shortcutBtn') !== null) {
+          showShortcuts()
+          return
+        }
+        const collapse = target.closest('[data-collapse]')
+        if (collapse !== null) {
+          toggleCollapse(collapse.dataset.collapse)
+          return
+        }
+        const act = target.closest('[data-act]')
+        if (act !== null) {
+          select(act.dataset.id, act.dataset.act === 'chat' ? 'chat' : 'detail')
+          return
+        }
+        const actionElement = target.closest('[data-action]')
+        if (actionElement !== null) {
+          const action = actionElement.dataset.action
+          if (action === 'close-overlay') {
+            if (typeof opts.onCloseOverlay === 'function') opts.onCloseOverlay()
+            return
+          }
+          if (action === 'pause') {
+            showOverlayNotice('暂停：P1 只读占位（暂无执行引擎，P2 接入后生效）')
+            return
+          }
+          if (action === 'stop') {
+            showOverlayNotice('停止：P1 只读占位（暂无执行引擎，P2 接入后生效）')
+            return
+          }
+          if (action === 'fit') {
+            fitAll()
+            return
+          }
+          if (action === 'tidy') {
+            offsets.clear()
+            render()
+            fitAll()
+            return
+          }
+        }
+        const button = target.closest('button')
+        if (button !== null) {
+          switch (button.id) {
+            case 'gridBtn': toggleGrid(); return
+            case 'depBtn': toggleDeps(); return
+            case 'collapseAllBtn': collapseAllNodes(); return
+            case 'expandAllBtn': expandAllNodes(); return
+            case 'themeBtn': toggleTheme(); return
+            case 'refreshBtn': refreshAll(); return
+            case 'zoomIn': zoomAt(1.15); return
+            case 'zoomOut': zoomAt(1 / 1.15); return
+            case 'focusBtn': focusSelected(); return
+            case 'fitBtn':
+            case 'fitBtn2': fitAll(); return
+            case 'tidyBtn': offsets.clear(); render(); fitAll(); return
+            case 'shortcutBtn': showShortcuts(); return
+            case 'scClose': hideShortcuts(); return
+            default: break
+          }
+        }
+        const minimapHit = target.closest('#minimap [data-node-id]')
+        if (minimapHit !== null) {
+          select(minimapHit.dataset.nodeId)
+          return
+        }
+        const chip = target.closest('#filters [data-f]')
+        if (chip !== null) {
+          filterMode = chip.dataset.f
+          for (const entry of filterEls) entry.classList.toggle('on', entry === chip)
           applyFilter()
-        })
-      })
-
-      const bindClick = (id, handler) => {
-        const element = q(`#${id}`)
-        if (element !== null) element.addEventListener('click', handler)
-      }
-      bindClick('gridBtn', () => {
-        showGrid = !showGrid
-        const button = q('#gridBtn')
-        if (button !== null) button.classList.toggle('on', showGrid)
-        world.classList.toggle('no-grid', !showGrid)
-      })
-      bindClick('depBtn', () => {
-        showDeps = !showDeps
-        const button = q('#depBtn')
-        if (button !== null) button.classList.toggle('on', showDeps)
-        render()
-      })
-      bindClick('collapseAllBtn', () => {
-        for (const node of nodes) if (isContainer(node)) collapsed.add(node.id)
-        render()
-      })
-      bindClick('expandAllBtn', () => {
-        collapsed.clear()
-        render()
-      })
-      bindClick('refreshBtn', () => { if (typeof opts.onRefresh === 'function') opts.onRefresh() })
-      bindClick('fitBtn', () => fitAll())
-      bindClick('fitBtn2', () => fitAll())
-      bindClick('tidyBtn', () => { offsets.clear(); render(); fitAll() })
-      bindClick('focusBtn', () => focusSelected())
-      bindClick('zoomIn', () => zoomAt(1.15))
-      bindClick('zoomOut', () => zoomAt(1 / 1.15))
-      const closeButton = root.querySelector('[data-action="close-overlay"]')
-      if (closeButton !== null) {
-        closeButton.addEventListener('click', () => { if (typeof opts.onCloseOverlay === 'function') opts.onCloseOverlay() })
+          return
+        }
+        const element = target.closest('.node')
+        if (element !== null) select(element.dataset.id)
       }
 
-      // 小地图：点击/拖动导航；点小地图里的节点选中。
+      // 小地图：pointerdown/拖动导航（点选节点在 onRootClick 委托里）。
       if (minimapEl !== null) {
         minimapEl.addEventListener('pointerdown', (event) => {
           jumpToMinimap(event)
@@ -2260,13 +2578,10 @@ svg{display:block;flex:none}
           window.addEventListener('pointermove', move)
           window.addEventListener('pointerup', up)
         })
-        minimapEl.addEventListener('click', (event) => {
-          const hit = event.target.closest('[data-node-id]')
-          if (hit !== null) select(hit.dataset.nodeId)
-        })
       }
 
-      // 快捷键：只在焦点位于画布 shadow 内时生效，避免抢面板输入框 / React 的 O、Esc。
+      // 键盘：只在焦点位于画布 shadow 内时生效，避免抢面板输入框 / React 的 O、Esc。
+      // Esc 前两级（快捷键浮层、右键菜单）在画布内消费，其余级联交给 React（Task 5 行为）。
       const onRootKeyDown = (event) => {
         if (event.isComposing === true) return
         const path = typeof event.composedPath === 'function' ? event.composedPath() : []
@@ -2275,6 +2590,19 @@ svg{display:block;flex:none}
           origin.tagName === 'INPUT' || origin.tagName === 'TEXTAREA'
           || origin.tagName === 'SELECT' || origin.isContentEditable === true)
         if (typing) return
+        if (event.key === 'Escape') {
+          if (hideTransient()) {
+            event.preventDefault()
+            event.stopPropagation()
+          }
+          return
+        }
+        if (event.key === '?') {
+          event.preventDefault()
+          event.stopPropagation()
+          showShortcuts()
+          return
+        }
         if (event.key === '0') { fitAll(); return }
         if (event.key === 'f' || event.key === 'F') { focusSelected(); return }
         if (event.key === '+' || event.key === '=') { zoomAt(1.15); return }
@@ -2290,14 +2618,15 @@ svg{display:block;flex:none}
       viewport.addEventListener('pointermove', onViewportPointerMove)
       viewport.addEventListener('pointerup', onViewportPointerUp)
       viewport.addEventListener('wheel', onViewportWheel, { passive: false })
+      viewport.addEventListener('contextmenu', onViewportContextMenu)
       nodesEl.addEventListener('pointerdown', onNodesPointerDown)
-      nodesEl.addEventListener('click', onNodesClick)
       nodesEl.addEventListener('keydown', onNodesKeyDown)
       nodesEl.addEventListener('dblclick', onNodesDblClick)
       window.addEventListener('pointermove', onWindowPointerMove)
       window.addEventListener('pointerup', onWindowPointerUp)
       window.addEventListener('pointercancel', onWindowPointerUp)
       window.addEventListener('blur', onWindowPointerUp)
+      root.addEventListener('click', onRootClick)
       root.addEventListener('keydown', onRootKeyDown)
       if (searchEl !== null) {
         searchEl.addEventListener('input', onSearchInput)
@@ -2308,7 +2637,7 @@ svg{display:block;flex:none}
       if (typeof ResizeObserver === 'function') {
         resizeObserver = new ResizeObserver(() => {
           renderMinimapView()
-          if (!hasFit) fitAll()
+          if (!hasFit) initialView()
         })
         resizeObserver.observe(viewport)
       } else {
@@ -2325,15 +2654,22 @@ svg{display:block;flex:none}
         byId = Object.create(null)
         for (const node of nodes) byId[node.id] = node
         roots = nodes.filter((node) => node.parent === null || node.parent === undefined)
+        // 原型 mock 用 `collapsed: Set([...])` 表达初始折叠；host `node.collapsed` → 首次渲染播种。
+        if (!collapsedSeeded) {
+          collapsedSeeded = true
+          for (const node of nodes) {
+            if (node.collapsed === true) collapsed.add(node.id)
+          }
+        }
         if (selected !== null && byId[selected] === undefined) selected = null
         if (world.dataset.zoomTier === undefined) world.dataset.zoomTier = 'normal'
         renderStats()
         render()
-        if (!hasFit && !fitAll() && frameId === null) {
-          // 宿主还没布局出尺寸（隐藏/首帧）：下一帧或 ResizeObserver 再 fit。
+        if (!hasFit && !initialView() && frameId === null) {
+          // 宿主还没布局出尺寸（隐藏/首帧）：下一帧或 ResizeObserver 再 initialView。
           frameId = requestAnimationFrame(() => {
             frameId = null
-            if (!destroyed) fitAll()
+            if (!destroyed) initialView()
           })
         }
       }
@@ -2384,8 +2720,8 @@ svg{display:block;flex:none}
         viewport.removeEventListener('pointermove', onViewportPointerMove)
         viewport.removeEventListener('pointerup', onViewportPointerUp)
         viewport.removeEventListener('wheel', onViewportWheel)
+        viewport.removeEventListener('contextmenu', onViewportContextMenu)
         nodesEl.removeEventListener('pointerdown', onNodesPointerDown)
-        nodesEl.removeEventListener('click', onNodesClick)
         nodesEl.removeEventListener('keydown', onNodesKeyDown)
         nodesEl.removeEventListener('dblclick', onNodesDblClick)
         window.removeEventListener('pointermove', onWindowPointerMove)
@@ -2393,7 +2729,14 @@ svg{display:block;flex:none}
         window.removeEventListener('pointercancel', onWindowPointerUp)
         window.removeEventListener('blur', onWindowPointerUp)
         window.removeEventListener('resize', renderMinimapView)
+        root.removeEventListener('click', onRootClick)
         root.removeEventListener('keydown', onRootKeyDown)
+        if (noticeTimer !== null) clearTimeout(noticeTimer)
+        noticeTimer = null
+        if (searchEl !== null) {
+          searchEl.removeEventListener('input', onSearchInput)
+          searchEl.removeEventListener('keydown', onSearchKeyDown)
+        }
         root.innerHTML = ''
       }
 
@@ -2410,25 +2753,72 @@ svg{display:block;flex:none}
         toggleCollapse,
         fit: fitAll,
         focus: focusSelected,
+        initialView,
         zoomBy: (factor) => zoomAt(factor),
         getView: () => ({ ...view }),
         getSelected: () => selected,
+        /** 原型 `?` 快捷键浮层（light DOM 的 React 全局键盘也调这个）。 */
+        showShortcuts,
+        /** 原型 Esc 级联前两级（浮层/菜单）；React 的全局 Esc 先问画布是否消费。 */
+        hideTransient,
         getPerfSnapshot,
         destroy,
       }
     }
 
-    /** 宿主主题（DSH 由宿主 token 表达，这里只给 `:host([data-theme="dark"])` 的兜底块用）。 */
+    // ───────────────────────── 宿主主题（画布 `:host([data-theme])` 与原型「主题」按钮）─────────────────────────
+    // DSH 的主题由 `theme` 服务持有（`active.colorScheme`），body 上带 `data-ds-dark-theme`；
+    // 原型 `#themeBtn` 直接切 document 主题，这里改成走宿主的唯一写入口 `theme.setTheme()`。
+    // 宿主主题服务还没就绪时退化成「只切画布」并由引擎给 overlay-notice 可见提示（不静默）。
+    let themeService = null
+    let canvasThemeOverride = null
+    const themeListeners = new Set()
+
+    /** 订阅「宿主主题变化」（`theme/change` + DOM 兜底观察都汇到这里）。 */
+    function subscribeHostTheme(listener) {
+      themeListeners.add(listener)
+      return () => {
+        themeListeners.delete(listener)
+      }
+    }
+
+    function notifyHostTheme() {
+      for (const listener of [...themeListeners]) {
+        try {
+          listener()
+        } catch (error) {
+          pushDiagError('theme-listener', error)
+        }
+      }
+    }
+
+    /**
+     * 当前宿主主题名：`theme` 服务 → `data-ds-dark-theme` → `data-theme` / class → 系统偏好。
+     * 画布 token 已由宿主 CSS 变量自动切换，这里只给 `:host([data-theme="dark"])` 兜底块用。
+     *
+     * @returns {'light'|'dark'}
+     */
     function detectHostTheme() {
+      if (canvasThemeOverride === 'dark' || canvasThemeOverride === 'light') return canvasThemeOverride
+      try {
+        const snapshot = themeService === null || typeof themeService.getTheme !== 'function' ? null : themeService.getTheme()
+        const scheme = snapshot === null || snapshot === undefined || snapshot.active === undefined ? null : snapshot.active.colorScheme
+        if (scheme === 'dark' || scheme === 'light') return scheme
+      } catch {
+        /* 服务异常时退回 DOM 探测 */
+      }
       try {
         const element = document.documentElement
         const attribute = element.getAttribute('data-theme')
         if (attribute === 'dark' || attribute === 'light') return attribute
         if (element.classList.contains('dark')) return 'dark'
-        if (document.body !== null) {
-          const bodyTheme = document.body.getAttribute('data-theme')
+        const body = document.body
+        if (body !== null) {
+          // DSH 主题 presenter 用 body[data-ds-dark-theme]（见 dsh-client-ui-theme boot-theme）。
+          if (body.hasAttribute('data-ds-dark-theme')) return 'dark'
+          const bodyTheme = body.getAttribute('data-theme')
           if (bodyTheme === 'dark' || bodyTheme === 'light') return bodyTheme
-          if (document.body.classList.contains('dark')) return 'dark'
+          if (body.classList.contains('dark')) return 'dark'
         }
       } catch {
         /* 忽略 */
@@ -2438,6 +2828,29 @@ svg{display:block;flex:none}
       } catch {
         return 'light'
       }
+    }
+
+    /**
+     * 原型 `#themeBtn`：切换浅/深色。优先写宿主 `theme` 服务（全局主题，符合原型语义）；
+     * 服务不可用/写失败时只切画布并返回 `source:'canvas'`，由引擎弹 overlay-notice 提示。
+     *
+     * @returns {{ok: boolean, theme: 'light'|'dark', source: 'host'|'canvas'}}
+     */
+    function toggleHostTheme() {
+      const next = detectHostTheme() === 'dark' ? 'light' : 'dark'
+      if (themeService !== null && typeof themeService.setTheme === 'function') {
+        try {
+          themeService.setTheme(next)
+          canvasThemeOverride = null
+          notifyHostTheme()
+          return { ok: true, theme: next, source: 'host' }
+        } catch {
+          /* 服务写失败：退化成只切画布，不能静默 */
+        }
+      }
+      canvasThemeOverride = next
+      notifyHostTheme()
+      return { ok: true, theme: next, source: 'canvas' }
     }
 
     /**
@@ -2494,7 +2907,8 @@ svg{display:block;flex:none}
         if (engineRef.current !== null) engineRef.current.setPanelVisible(panelVisible)
       }, [panelVisible])
 
-      // 主题跟随宿主：宿主切 dark/light 时同步 `:host([data-theme])`（只影响兜底 token 块）。
+      // 主题跟随宿主：`theme/change`（theme 服务）+ DOM 兜底（data-ds-dark-theme / data-theme /
+      // class / 系统偏好）都汇到 subscribeHostTheme，同步 `:host([data-theme])`（只影响兜底 token 块）。
       React.useEffect(() => {
         const host = hostRef.current
         if (host === null) return undefined
@@ -2504,12 +2918,13 @@ svg{display:block;flex:none}
           host.setAttribute('data-theme', theme)
         }
         apply()
+        const unsubscribe = subscribeHostTheme(apply)
         let observer = null
         if (typeof MutationObserver === 'function') {
           observer = new MutationObserver(apply)
-          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class'] })
+          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'data-ds-theme-source'] })
           if (document.body !== null) {
-            observer.observe(document.body, { attributes: true, attributeFilter: ['data-theme', 'class'] })
+            observer.observe(document.body, { attributes: true, attributeFilter: ['data-theme', 'class', 'data-ds-dark-theme'] })
           }
         }
         let media = null
@@ -2518,6 +2933,7 @@ svg{display:block;flex:none}
           if (typeof media.addEventListener === 'function') media.addEventListener('change', apply)
         }
         return () => {
+          unsubscribe()
           if (observer !== null) observer.disconnect()
           if (media !== null && typeof media.removeEventListener === 'function') media.removeEventListener('change', apply)
         }
@@ -3036,8 +3452,8 @@ svg{display:block;flex:none}
       }, [])
 
       // 全局快捷键（只在本覆盖层打开且焦点不在输入框时生效）：
-      //   Esc  先收起面板（若可见），再关闭覆盖层（原型级联）；
-      //   O    切换面板（收起 ↔ 展开）。
+      //   Esc  原型级联：先收画布浮层/右键菜单 → 再收起面板 → 最后关闭覆盖层；
+      //   O    切换面板（收起 ↔ 展开）；? 打开原型快捷键浮层。
       React.useEffect(() => {
         if (!panel.overlayOpen) return undefined
         const onKeyDown = (event) => {
@@ -3054,13 +3470,28 @@ svg{display:block;flex:none}
           )
           if (typing) return
           const state = getPanelSnapshot()
+          // 画布内的 Esc 前两级（快捷键浮层 / 右键菜单）在画布 shadowRoot 里就消费并 stopPropagation；
+          // 焦点在 light DOM（面板）时这里补问一次，保证「? 浮层 → 菜单 → 面板 → 覆盖层」的级联一致。
           if (event.key === 'Escape') {
+            const canvas = canvasApiRef.current
+            if (canvas !== null && typeof canvas.hideTransient === 'function' && canvas.hideTransient()) {
+              event.preventDefault()
+              return
+            }
             event.preventDefault()
             if (state.selectedNodeId !== null && state.open && !state.collapsed) {
               dispatchPanel({ type: 'collapse' })
               return
             }
             if (state.overlayOpen) dispatchPanel({ type: 'close-overlay' })
+            return
+          }
+          if (event.key === '?') {
+            const canvas = canvasApiRef.current
+            if (canvas !== null && typeof canvas.showShortcuts === 'function') {
+              event.preventDefault()
+              canvas.showShortcuts()
+            }
             return
           }
           if (event.metaKey === true || event.ctrlKey === true || event.altKey === true) return
@@ -3299,6 +3730,19 @@ svg{display:block;flex:none}
           uiSessionService = scope.uiSession
           return () => { uiSessionService = undefined }
         }, 'orchestrator: uiSession reference'))
+
+        // 宿主 `theme` 服务（原型「主题」按钮走它的唯一写入口 setTheme；不可用时画布兜底并给提示）。
+        ctx.inject(['theme'], (scope) => scope.effect(() => {
+          themeService = scope.theme
+          canvasThemeOverride = null
+          const dispose = typeof scope.on === 'function' ? scope.on('theme/change', notifyHostTheme) : undefined
+          notifyHostTheme()
+          return () => {
+            if (typeof dispose === 'function') dispose()
+            themeService = null
+            notifyHostTheme()
+          }
+        }, 'orchestrator: ui theme reference'))
 
         // 1) 侧栏底部「编排台」入口（list slot，owner props 只有 `{ wide }`）。
         ctx.effect(() => ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({

@@ -28,6 +28,8 @@ const ADAPTER_FUNCTIONS = Object.freeze([
   'canvasStatusOf',
   'canvasStatusText',
   'canvasExecutorLabel',
+  'canvasCardPresentation',
+  'canvasLeafMetricItems',
   'canvasBadgesFor',
   'adaptCanvasNodes',
   'canvasProjectSummary',
@@ -170,11 +172,17 @@ test('shadow stage markup reuses the prototype structure', () => {
     'class="float zoombar"',
     'class="float hint"',
     'data-action="close-overlay"',
+    // Task 6c：原型可点的浮层也要搬进来（右键菜单 / 快捷键浮层 / overlay 提示）。
+    'id="ctxMenu"',
+    'id="shortcuts"',
+    'id="scClose"',
+    'id="shortcutBtn"',
+    'id="overlayNotice"',
   ]) {
     assert.ok(stage.includes(required), `shadow stage 缺少原型结构：${required}`)
   }
   // 面板 / FAB / 原型 mock 面板不进 shadow（Task 5 的 React 层负责）。
-  for (const forbidden of ['chatpanel', 'chatfab', 'id="ctxMenu"', 'native-mock']) {
+  for (const forbidden of ['chatpanel', 'chatfab', 'native-mock']) {
     assert.equal(stage.includes(forbidden), false, `shadow stage 不应包含 ${forbidden}`)
   }
 })

@@ -76,6 +76,60 @@ export function canvasExecutorLabel(executor) {
 }
 
 /**
+ * 原型卡片的 class / data-* / 动作行映射（原型 `nodeHTML` 的 `disabled`/`loading` 分支）。
+ *
+ * 原型只有 `disabled` / `loading` 两个演示态与六个视觉档位：禁用节点渲染
+ * `class="node s-disabled is-disabled"` + `data-status="disabled"` + `data-state="disabled"`，
+ * 加载节点渲染 `s-loading is-loading` + `data-state="loading"`，两者都不出动作行；其余状态
+ * 直接透传视觉档位。host 侧 `cancelled` 映射成视觉 `draft` + `disabled:true`，因此渲染时必须
+ * 走这里而不能直接拼 `s-${status}`（否则禁用卡片会多出草稿的虚线边框）。
+ *
+ * @param {{status?: string, disabled?: boolean, loading?: boolean}|null|undefined} node 原型节点形状
+ * @returns {{statusClass: string, dataStatus: string, dataState: string,
+ *   isDisabled: boolean, isLoading: boolean, showActions: boolean}}
+ */
+export function canvasCardPresentation(node) {
+  const source = node === null || typeof node !== 'object' ? {} : node
+  const disabled = source.disabled === true
+  const loading = source.loading === true
+  const status = typeof source.status === 'string' && source.status !== '' ? source.status : 'draft'
+  const visual = disabled ? 'disabled' : loading ? 'loading' : status
+  return {
+    statusClass: visual,
+    dataStatus: visual,
+    dataState: disabled ? 'disabled' : loading ? 'loading' : 'default',
+    isDisabled: disabled,
+    isLoading: loading,
+    showActions: !disabled && !loading,
+  }
+}
+
+/**
+ * 原型叶子卡片指标项（原型 `leafMetrics`；顺序 = 渲染顺序）。
+ *
+ * - 验收：`acc !== undefined`；
+ * - 文件：`files > 0`；
+ * - 上游：依赖数 `> 0`；
+ * - 尝试：`attempts` 非空字符串，非 `0` 开头时用 `warn` 档（原型 `startsWith('0')` 判据）。
+ *
+ * @param {{acc?: number, files?: number, attempts?: string}|null|undefined} node 原型节点形状
+ * @param {number} upstreamCount 上游依赖数
+ * @returns {Array<{label: string, value: string|number, tone: string}>} 指标项
+ */
+export function canvasLeafMetricItems(node, upstreamCount) {
+  const source = node === null || typeof node !== 'object' ? {} : node
+  const count = Number.isFinite(upstreamCount) ? upstreamCount : 0
+  const items = []
+  if (source.acc !== undefined) items.push({ label: '验收', value: source.acc, tone: '' })
+  if (source.files !== undefined && source.files > 0) items.push({ label: '文件', value: source.files, tone: '' })
+  if (count > 0) items.push({ label: '上游', value: count, tone: '' })
+  if (typeof source.attempts === 'string' && source.attempts !== '') {
+    items.push({ label: '尝试', value: source.attempts, tone: source.attempts.startsWith('0') ? '' : 'warn' })
+  }
+  return items
+}
+
+/**
  * 原型卡片徽章，只由真实字段派生（顺序 = 渲染顺序）。
  *
  * @param {{kind?: string, status?: string}} node host 节点

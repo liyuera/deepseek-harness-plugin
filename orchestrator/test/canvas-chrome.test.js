@@ -1,0 +1,167 @@
+/**
+ * Task 6c：原型画布「视觉 + 可点行为」对齐守卫。
+ *
+ * 用户反馈（2026-11-18）：图例/项目卡/topbar 与原型不匹配、控件看起来可点却没效果、
+ * 卡片选中态不对。本轮的原则是**直接取原型标记**（不照截图手抄），所以这里把
+ * `docs/superpowers/mocks/orchestrator-ui.html` 与 `client.js` 的 shadow stage 做逐块比对：
+ *
+ *   - 图例：`<div class="float legend">` 整块 markup 与原型逐字一致（顺序/符号/线型样式）；
+ *   - 项目卡：`line3` 四个 `tbtn` 与原型一致，且暂停/停止**不是** disabled（点击给 overlay-notice）；
+ *   - topbar：原型 5 个工具按钮顺序一致，「刷新」是唯一追加的 P1 按钮；
+ *   - 快捷键浮层 / 右键菜单 / overlay-notice：原型标记原样搬入；
+ *   - 卡片 class / data-* / 动作行可见性：`canvasCardPresentation` 纯函数（client 有逐字内联副本）；
+ *   - 叶子指标：`canvasLeafMetricItems` 的顺序与「尝试」warn 档。
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  canvasCardPresentation,
+  canvasLeafMetricItems,
+} from '../src/shared/canvas-data.js'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const CLIENT_TEXT = readFileSync(join(HERE, '..', 'client.js'), 'utf8')
+const PROTOTYPE_TEXT = readFileSync(join(HERE, '..', '..', 'docs', 'superpowers', 'mocks', 'orchestrator-ui.html'), 'utf8')
+
+/** 归一化空白，让「复制原型标记」只受缩进影响。 */
+const norm = (value) => value.replace(/\s+/g, ' ').trim()
+
+/** 取出 client 里某个 ``const NAME = `…` `` 模板字符串的内容。 */
+function clientTemplate (name) {
+  const marker = `const ${name} = \``
+  const start = CLIENT_TEXT.indexOf(marker)
+  assert.notEqual(start, -1, `client.js 缺少 ${marker}`)
+  const bodyStart = start + marker.length
+  const bodyEnd = CLIENT_TEXT.indexOf('`', bodyStart)
+  assert.notEqual(bodyEnd, -1, `${marker} 未闭合`)
+  return CLIENT_TEXT.slice(bodyStart, bodyEnd)
+}
+
+/** 从 `text` 里切出 `startMarker` 之后、第一个 `</div>` 为止的块（这些块内没有嵌套 div）。 */
+function blockAt (text, startMarker) {
+  const start = text.indexOf(startMarker)
+  assert.notEqual(start, -1, `缺少 ${startMarker}`)
+  const end = text.indexOf('</div>', start)
+  assert.notEqual(end, -1, `${startMarker} 缺少收尾 </div>`)
+  return text.slice(start, end + '</div>'.length)
+}
+
+const prototypeBlock = (startMarker) => blockAt(PROTOTYPE_TEXT, startMarker)
+const stageBlock = (startMarker) => blockAt(STAGE, startMarker)
+
+const STAGE = clientTemplate('PROTOTYPE_CANVAS_STAGE')
+
+test('图例整块 markup 与原型逐字一致（运行中/就绪/完成/过期/受阻 | 上游/下游/兄弟）', () => {
+  const protoLegend = prototypeBlock('<div class="float legend">')
+  const stageLegend = stageBlock('<div class="float legend">')
+  assert.equal(norm(stageLegend), norm(protoLegend), '图例必须直接取原型标记（顺序/符号/线型一致）')
+  // 逐项文本顺序 = 原型。
+  const labels = [...stageLegend.matchAll(/<span[^>]*>(?:<i[^>]*><\/i>)?([^<]+)<\/span>/g)].map((match) => match[1].trim())
+  assert.deepEqual(labels, ['运行中', '就绪', '完成', '过期', '受阻', '|', '上游', '下游', '兄弟'])
+})
+
+test('项目卡 line3 = 原型 4 个按钮；暂停/停止可点（非 disabled，靠 overlay-notice 反馈）', () => {
+  const protoLine3 = prototypeBlock('<div class="line3">')
+  const stageLine3 = stageBlock('<div class="line3">')
+  assert.equal(norm(stageLine3), norm(protoLine3), '项目卡按钮组必须直接取原型标记')
+  assert.equal(/data-action="pause"[^>]*disabled/.test(stageLine3), false, '暂停不能是 disabled 静默占位')
+  assert.equal(/data-action="stop"[^>]*disabled/.test(stageLine3), false, '停止不能是 disabled 静默占位')
+  // 点击反馈入口：overlay-notice（原型 v0.4 标记）与 handleAction 接线。
+  assert.ok(STAGE.includes('id="overlayNotice"'), '缺少原型 overlay-notice 元素')
+  assert.ok(CLIENT_TEXT.includes("showOverlayNotice('暂停：P1 只读占位"), '暂停没有 overlay-notice 反馈')
+  assert.ok(CLIENT_TEXT.includes("showOverlayNotice('停止：P1 只读占位"), '停止没有 overlay-notice 反馈')
+  assert.ok(STAGE.includes('id="shortcutBtn"'), '项目卡缺少原型「?」快捷键按钮')
+})
+
+test('topbar：原型 5 个工具按钮顺序一致，只追加 P1「刷新」', () => {
+  const protoStart = PROTOTYPE_TEXT.indexOf('<div class="toolgroup">')
+  const protoEnd = PROTOTYPE_TEXT.indexOf('</div>', protoStart)
+  const protoButtons = [...PROTOTYPE_TEXT.slice(protoStart, protoEnd).matchAll(/id="([A-Za-z0-9]+)"/g)].map((match) => match[1])
+  const stageStart = STAGE.indexOf('<div class="toolgroup">')
+  const stageEnd = STAGE.indexOf('</div>', stageStart)
+  const stageButtons = [...STAGE.slice(stageStart, stageEnd).matchAll(/id="([A-Za-z0-9]+)"/g)].map((match) => match[1])
+  assert.deepEqual(protoButtons, ['gridBtn', 'depBtn', 'collapseAllBtn', 'expandAllBtn', 'themeBtn'])
+  assert.deepEqual(stageButtons, [...protoButtons, 'refreshBtn'], '工具组必须保持原型顺序，只追加刷新')
+  // 原型的搜索 / 筛选 / 返回对话也必须原样保留。
+  for (const required of ['id="search"', 'id="filters"', 'data-action="close-overlay"', 'placeholder="搜索节点…（⏎ 定位）"']) {
+    assert.ok(STAGE.includes(required), `topbar 缺少原型结构：${required}`)
+  }
+})
+
+test('快捷键浮层与右键菜单标记来自原型（行文案 / 六态演示 / 菜单项）', () => {
+  const protoShortcutRows = [...PROTOTYPE_TEXT.matchAll(/<div class="sc-row">([\s\S]*?)<\/div>/g)].map((match) => norm(match[1]))
+  const stageShortcutRows = [...STAGE.matchAll(/<div class="sc-row">([\s\S]*?)<\/div>/g)].map((match) => norm(match[1]))
+  assert.ok(protoShortcutRows.length >= 10, '原型快捷键行解析失败')
+  assert.deepEqual(stageShortcutRows, protoShortcutRows, '快捷键浮层每一行必须与原型一致')
+  const protoCaps = [...PROTOTYPE_TEXT.matchAll(/<span class="cap">([^<]+)<\/span>/g)].map((match) => match[1])
+  assert.deepEqual([...STAGE.matchAll(/<span class="cap">([^<]+)<\/span>/g)].map((match) => match[1]), protoCaps)
+  assert.deepEqual(protoCaps, ['默认', '悬停', '按下', '禁用', '加载', '聚焦'], '原型六态演示必须是 6 张卡')
+
+  assert.ok(STAGE.includes('id="ctxMenu"') && STAGE.includes('class="menu"'), '缺少原型右键菜单容器')
+  const menuSource = CLIENT_TEXT.slice(CLIENT_TEXT.indexOf('function nodeMenu('), CLIENT_TEXT.indexOf('function showShortcuts('))
+  for (const label of ['对话', '详情', '居中此节点', '折叠子树', '展开子树', '重置位置', '适应画面', '居中选中节点', '整理布局', '隐藏关联线', '显示关联线', '隐藏网格', '显示网格']) {
+    assert.ok(menuSource.includes(label), `右键菜单缺少原型项：${label}`)
+  }
+  // 点击委托必须挂在 shadowRoot（render() 重建卡片后监听不能丢）。
+  assert.ok(CLIENT_TEXT.includes('root.addEventListener(\'click\', onRootClick)'), '点击委托必须挂在 shadowRoot 上')
+  assert.ok(CLIENT_TEXT.includes("root.addEventListener('keydown', onRootKeyDown)"), '键盘监听必须挂在 shadowRoot 上')
+})
+
+test('shadow CSS 模板完整（没被注释里的反引号截断）且包含新增浮层样式', () => {
+  const css = clientTemplate('PROTOTYPE_CANVAS_CSS')
+  // 尾块必须存在：模板若在注释处被反引号截断，这些规则会静默丢失（曾导致图例/浮层样式缺失）。
+  for (const tail of [
+    '@media (prefers-reduced-motion:reduce)',
+    '.overlay-notice.show{',
+    '.shortcuts{position:fixed',
+    '.menu{position:fixed',
+    '.legend .ln-sib{',
+    '.minimap{',
+  ]) {
+    assert.ok(css.includes(tail), `shadow CSS 缺少规则：${tail}`)
+  }
+  // 模板内部不能出现反引号（否则 client.js 会在运行期变成 tagged template 表达式）。
+  assert.equal(/`/.test(css), false, 'PROTOTYPE_CANVAS_CSS 模板内不能出现反引号')
+  assert.equal(/`/.test(STAGE), false, 'PROTOTYPE_CANVAS_STAGE 模板内不能出现反引号')
+  // 浮层样式与原型一致（原型 v0.4 的 z-index/圆角/背景）。
+  for (const declaration of ['z-index:90', 'z-index:95', '.sc-card{', 'kbd{', '.demo-card.loading', '.overlay-notice{']) {
+    assert.ok(css.includes(declaration), `shadow CSS 缺少原型浮层声明：${declaration}`)
+  }
+})
+
+test('卡片 class / data-* / 动作行映射与原型 disabled/loading 分支一致', () => {
+  const cases = [
+    { node: { status: 'running' }, expected: { statusClass: 'running', dataStatus: 'running', dataState: 'default', isDisabled: false, isLoading: false, showActions: true } },
+    { node: { status: 'draft' }, expected: { statusClass: 'draft', dataStatus: 'draft', dataState: 'default', showActions: true } },
+    { node: { status: 'draft', disabled: true }, expected: { statusClass: 'disabled', dataStatus: 'disabled', dataState: 'disabled', isDisabled: true, isLoading: false, showActions: false } },
+    { node: { status: 'running', loading: true }, expected: { statusClass: 'loading', dataStatus: 'loading', dataState: 'loading', isDisabled: false, isLoading: true, showActions: false } },
+    { node: {}, expected: { statusClass: 'draft', dataStatus: 'draft', dataState: 'default' } },
+    { node: null, expected: { statusClass: 'draft', dataStatus: 'draft', dataState: 'default', showActions: true } },
+  ]
+  for (const { node, expected } of cases) {
+    assert.deepEqual(canvasCardPresentation(node), { ...canvasCardPresentation(node), ...expected })
+  }
+  // 渲染层必须用映射（不能再直接拼 `s-${status}`）+ 选中态保留 loading/disabled 的 data-state。
+  assert.ok(CLIENT_TEXT.includes('canvasCardPresentation(node)'), 'nodeHTML 必须走 canvasCardPresentation')
+  const styleBlock = CLIENT_TEXT.slice(CLIENT_TEXT.indexOf('function renderSelection('))
+  assert.ok(styleBlock.includes("element.classList.contains('is-loading')"), 'renderSelection 未保留 loading data-state')
+})
+
+test('叶子指标顺序与「尝试」warn 档符合原型 leafMetrics', () => {
+  assert.deepEqual(canvasLeafMetricItems({ acc: 3, files: 2, attempts: '1/2' }, 1), [
+    { label: '验收', value: 3, tone: '' },
+    { label: '文件', value: 2, tone: '' },
+    { label: '上游', value: 1, tone: '' },
+    { label: '尝试', value: '1/2', tone: 'warn' },
+  ])
+  // files:0 不渲染；attempts 以 0 开头不再 warn（原型 startsWith('0') 判据）。
+  assert.deepEqual(canvasLeafMetricItems({ acc: 0, files: 0, attempts: '0/2' }, 0), [
+    { label: '验收', value: 0, tone: '' },
+    { label: '尝试', value: '0/2', tone: '' },
+  ])
+  assert.deepEqual(canvasLeafMetricItems({ attempts: '' }, 2), [{ label: '上游', value: 2, tone: '' }])
+  assert.deepEqual(canvasLeafMetricItems(null, 0), [])
+})
