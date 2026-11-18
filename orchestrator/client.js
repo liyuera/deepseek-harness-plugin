@@ -44,8 +44,19 @@
  *   - 选中节点即打开面板（chat tab）；无选中时面板是 `no-selection` 空态（tabs 禁用）；
  *   - 收起（`collapse`）只加隐藏 class：**不** unmount、**不** release，滚动位置与
  *     原生 Chat 状态保留；关闭（`close-panel`）/ 换节点 / 退出覆盖层才 release；
+ *   - `deselect`（画布点空白 / Task 6）清空选中并关闭面板，回到 no-selection 空态；
+ *   - 隐藏面板（收起/关闭后仍 mounted）加 `inert`（React 18.2 下 `inert=""`；ref 兜底
+ *     直接 setAttribute），收起时 focus FAB、展开时 focus 面板容器，避免 Tab 进隐藏面板；
  *   - `O` 切换面板（输入框内不触发）；`Esc` 先收起面板、再关闭覆盖层（原型级联）；
  *   - `返回对话` 按钮关闭覆盖层。
+ *
+ * 权限 UI（Task 5 修复轮）：节点子会话的 `/permission` 在宿主里不生效——权限由编排台
+ * 创建会话时 pin 成 `workspace-write`（`src/host/sessions.js`）。因此面板内隐藏原生
+ * Chat composer 的权限选择器（`conversation.input.permission` → 宿主
+ * `dsh-client-ui-permission-presets` 的 `PermissionSelect`，触发器是
+ * `button[aria-label="访问模式，当前：…"]` 这类多语言文案），并在面板头部放一个**不可点**
+ * 的静态 chip「权限：工作区内修改（编排台固定）」（`data-orch-permission="pinned"`）。
+ * 识别谓词见 `src/shared/permission-ui.js`（client 内联同款）。
  *
  * 诊断：`window.__orchP1 = { state(), panel(), dispatch(action), errors[] }`。只暴露
  * 布尔/名称/节点 id 前缀，不打印会话 id（不写 console、不落盘）。
@@ -174,6 +185,33 @@ window.__ModuleLoader__.load({
       return (typeof status === 'string' ? STATUS_META[status] : undefined) ?? DEFAULT_STATUS_META
     }
 
+    // ───────────────────────── 权限选择器识别（内联 `src/shared/permission-ui.js`）─────────────────────────
+    // 原生 Chat composer 的 `conversation.input.permission` 槽由宿主
+    // `dsh-client-ui-permission-presets` 的 `PermissionSelect` 渲染，触发器是
+    // `button[aria-label={t('mode', { name })}]`；对编排台创建的子会话该切换不生效
+    //（权限在创建时 pin 成 workspace-write），所以面板里必须隐藏，避免「看着可点却没效果」。
+    // 关键字来自宿主 `permission.access` 的 8 个 locale `mode` 文案 + 権限/权限 兜底；
+    // 改关键字时与 shared 模块同步（client 不能相对 require）。
+    const PERMISSION_TRIGGER_KEYWORDS = Object.freeze([
+      '访问模式',
+      'access mode',
+      'アクセスモード',
+      'modo de acceso',
+      "mode d'accès",
+      'zugriffsmodus',
+      'режим доступа',
+      '権限',
+      '权限',
+    ])
+
+    /** true = 该 `aria-label` 属于权限选择器，面板内要隐藏（对应 shared `isPermissionTriggerLabel`）。 */
+    function isPermissionTriggerLabelInlined(label) {
+      if (typeof label !== 'string') return false
+      const normalized = label.trim().toLowerCase().replaceAll('\u2019', "'")
+      if (normalized === '') return false
+      return PERMISSION_TRIGGER_KEYWORDS.some(keyword => normalized.includes(keyword))
+    }
+
     // ───────────────────────── 面板状态机（内联 `src/shared/panel-state.js`）─────────────────────────
     // client 运行在浏览器模块加载器里，拿不到仓库相对 import，所以这份 reducer 是内联副本；
     // `orchestrator/test/panel-state.test.js` 跑的是 shared 模块。改规则时两处必须同步。
@@ -209,6 +247,11 @@ window.__ModuleLoader__.load({
           return state.open ? { ...state, collapsed: true } : state
         case 'expand':
           return state.selectedNodeId === null ? state : { ...state, open: true, collapsed: false }
+        case 'deselect':
+          // 无选中且面板已收起时是 no-op（保持快照稳定）；否则清空选中并关闭面板。
+          return state.selectedNodeId === null && state.open === false && state.collapsed === false
+            ? state
+            : { ...state, selectedNodeId: null, open: false, collapsed: false }
         case 'set-tab':
           return { ...state, tab: action.tab }
         default:
@@ -255,6 +298,7 @@ window.__ModuleLoader__.load({
       driverKnown: false,
       chatPhase: 'idle',
       hasReference: false,
+      permissionTriggersHidden: 0,
     }
 
     /** 记录一条静态化错误（最多 20 条；`error.message` 可能含宿主动态文本，但宿主错误都是静态短句）。 */
@@ -553,7 +597,7 @@ window.__ModuleLoader__.load({
     function ChatPanel(props) {
       const {
         panel, panelHidden, selectedNode, nodes, target, opening, error,
-        sessions: sessionsService, SessionProvider, renderFactorySlot,
+        sessions: sessionsService, SessionProvider, renderFactorySlot, panelRef,
         onSetTab, onClose, onCollapse, onOpenChat,
       } = props
       const noSelection = panel.selectedNodeId === null
@@ -564,6 +608,49 @@ window.__ModuleLoader__.load({
       const subline = selectedNode === null
         ? '编排台 · 画布'
         : `${meta.label} · L${String(level)} · ${selectedNode.executor === '' || selectedNode.executor === undefined ? 'worker' : selectedNode.executor}`
+
+      // 隐藏面板（收起 / 关闭后仍 mounted）不能被 Tab / 读屏访问。宿主所有 client-ui 包的
+      // react peerDeps 是 ^18.2.0，React 18 里 `inert` 作为字符串属性透传（`inert=''`）；
+      // 这里再用 ref 兜底 setAttribute，避免 React 19 把空字符串当 false 时失效。
+      React.useEffect(() => {
+        const root = panelRef === null || panelRef === undefined ? null : panelRef.current
+        if (root === null) return
+        if (panelHidden) root.setAttribute('inert', '')
+        else root.removeAttribute('inert')
+      }, [panelHidden, panelRef])
+
+      // 权限选择器隐藏：原生 Chat composer 的 `conversation.input.permission` 触发
+      // 对子会话无效（权限由编排台 pin），命中 `isPermissionTriggerLabelInlined` 的
+      // `button[aria-label]` 一律隐藏并打标记；聊天内容异步渲染，用 MutationObserver 跟进。
+      React.useEffect(() => {
+        const root = panelRef === null || panelRef === undefined ? null : panelRef.current
+        if (root === null) return undefined
+        const applyHiding = () => {
+          for (const node of root.querySelectorAll('button[aria-label]')) {
+            const label = node.getAttribute('aria-label')
+            if (!isPermissionTriggerLabelInlined(label)) continue
+            if (node.getAttribute('data-orch-permission-trigger') === 'hidden') continue
+            node.setAttribute('data-orch-permission-trigger', 'hidden')
+            node.setAttribute('hidden', '')
+            node.setAttribute('tabindex', '-1')
+            node.style.display = 'none'
+          }
+          diag.permissionTriggersHidden = root.querySelectorAll('[data-orch-permission-trigger="hidden"]').length
+        }
+        applyHiding()
+        if (typeof MutationObserver !== 'function') return undefined
+        const observer = new MutationObserver(() => { applyHiding() })
+        observer.observe(root, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['aria-label'],
+        })
+        return () => {
+          observer.disconnect()
+          diag.permissionTriggersHidden = 0
+        }
+      }, [panelRef])
 
       const tabButton = (tab, label) => h('button', {
         type: 'button',
@@ -632,6 +719,9 @@ window.__ModuleLoader__.load({
 
       return h('section', {
         id: 'orch-chat-panel',
+        ref: panelRef,
+        tabIndex: -1,
+        inert: panelHidden ? '' : undefined,
         className: `orch-panel${noSelection ? ' orch-no-selection' : ''}${panelHidden ? ' orch-hidden' : ''}`,
         'data-orch-panel': 'chat',
         'data-native-chat': 'true',
@@ -660,7 +750,12 @@ window.__ModuleLoader__.load({
               : h('span', {
                 className: `orch-chip orch-chip-${status.tone}`,
                 'data-orch-status': selectedNode.status,
-              }, status.label))),
+              }, status.label),
+            h('span', {
+              className: 'orch-cp-perm',
+              'data-orch-permission': 'pinned',
+              title: '节点子会话权限由编排台创建时固定为 workspace-write，面板内不可切换',
+            }, '权限：工作区内修改（编排台固定）'))),
         h('span', {
           className: 'orch-cp-badge',
           'data-native-chat': 'true',
@@ -698,8 +793,9 @@ window.__ModuleLoader__.load({
     }
 
     /** 收起/关闭后出现的 FAB（原型 `.chatfab`）。 */
-    function ChatFab({ visible, expanded, onExpand }) {
+    function ChatFab({ visible, expanded, buttonRef, onExpand }) {
       return h('button', {
+        ref: buttonRef,
         className: `orch-fab${visible ? ' show' : ''}`,
         'data-orch-panel': 'fab',
         type: 'button',
@@ -867,6 +963,10 @@ window.__ModuleLoader__.load({
       const renderFactorySlot = slotProps.renderFactorySlot
       const SessionProvider = slotProps.SessionProvider
       const panel = usePanelState()
+      const noSelection = panel.selectedNodeId === null
+      // 无选中：面板以 no-selection 空态显示（tabs 禁用）。选中后由 open/collapsed 决定隐藏。
+      const panelHidden = !noSelection && (!panel.open || panel.collapsed)
+      const panelVisible = panel.overlayOpen && !panelHidden
 
       const [data, setData] = React.useState({
         phase: 'idle',
@@ -886,6 +986,24 @@ window.__ModuleLoader__.load({
       const [reloadToken, setReloadToken] = React.useState(0)
       const loadedDriverRef = React.useRef(null)
       const openingRef = React.useRef(null)
+      /** 面板 section 与 FAB 的 DOM ref（inert/focus 迁移用）。 */
+      const panelRef = React.useRef(null)
+      const fabRef = React.useRef(null)
+      /** 上一次「面板可见」快照：null = 尚未观察过（首次挂载不抢焦点）。 */
+      const wasPanelVisibleRef = React.useRef(null)
+
+      // 收起/关闭时把焦点交给 FAB；展开时把焦点放回面板容器（tabIndex=-1），
+      // 避免 Tab 顺序停在 opacity:0 / inert 的隐藏面板里。
+      React.useEffect(() => {
+        const previous = wasPanelVisibleRef.current
+        wasPanelVisibleRef.current = panelVisible
+        if (previous === null) return
+        if (panelVisible && previous === false) {
+          panelRef.current?.focus?.()
+        } else if (!panelVisible && previous === true) {
+          fabRef.current?.focus?.()
+        }
+      }, [panelVisible])
 
       // 数据层：打开覆盖层时读 driver session → project list → state（只读，不回写）。
       React.useEffect(() => {
@@ -906,6 +1024,18 @@ window.__ModuleLoader__.load({
           diag.driverKnown = true
           diag.dataPhase = 'loading'
           setData(previous => ({ ...previous, phase: 'loading', error: null }))
+
+          // driver 变了（用户在原生会话间切换后再开覆盖层）：**在请求返回前**就清掉上一
+          // driver 的节点会话绑定，否则重开覆盖层会先渲染旧 driver 的 ghost reference。
+          if (loadedDriverRef.current !== null && loadedDriverRef.current !== driverId) {
+            setTargets({})
+            setChatErrors({})
+            setOpeningNodeId(null)
+            openingRef.current = null
+            // 选中节点属于上一 driver 的项目视图：一起清掉，重开覆盖层回到 no-selection。
+            dispatchPanel({ type: 'deselect' })
+          }
+          loadedDriverRef.current = driverId
 
           const listBody = await postJson(API.project, { sessionId: driverId, action: 'list' })
           if (cancelled) return
@@ -930,14 +1060,6 @@ window.__ModuleLoader__.load({
             setData({ phase: 'error', driverId, project, projects, nodes: [], edges: [], error: errorText(stateBody) })
             return
           }
-          // driver 变了（用户在原生会话间切换后再开覆盖层）：上一 driver 的节点会话绑定不再适用。
-          if (loadedDriverRef.current !== null && loadedDriverRef.current !== driverId) {
-            setTargets({})
-            setChatErrors({})
-            setOpeningNodeId(null)
-            openingRef.current = null
-          }
-          loadedDriverRef.current = driverId
           diag.dataPhase = 'ready'
           setData({
             phase: 'ready',
@@ -1091,9 +1213,6 @@ window.__ModuleLoader__.load({
 
       if (!panel.overlayOpen) return null
 
-      const noSelection = panel.selectedNodeId === null
-      // 无选中：面板以 no-selection 空态显示（tabs 禁用）。选中后由 open/collapsed 决定隐藏。
-      const panelHidden = !noSelection && (!panel.open || panel.collapsed)
       const fabVisible = !noSelection && panelHidden
       const nodes = data.nodes
       const projectName = data.project === null ? '未选择项目' : data.project.name
@@ -1142,6 +1261,13 @@ window.__ModuleLoader__.load({
         className: 'orch-stage',
         'data-orch-stage': 'placeholder',
         style: { paddingRight: panelHidden ? 24 : 436 },
+        // 画布点空白取消选中（原型 clearSelection；Task 6 画布沿用同一 action）。
+        onClick: (event) => {
+          const target = event.target
+          if (target instanceof Element
+            && (target.closest('[data-node-id]') !== null || target.closest('[data-orch-panel]') !== null)) return
+          dispatchPanel({ type: 'deselect' })
+        },
       },
       h(Stage, {
         data,
@@ -1157,6 +1283,7 @@ window.__ModuleLoader__.load({
       h(ChatFab, {
         visible: fabVisible,
         expanded: !panelHidden,
+        buttonRef: fabRef,
         onExpand: () => dispatchPanel({ type: 'expand' }),
       }),
       h(ChatPanel, {
@@ -1170,6 +1297,7 @@ window.__ModuleLoader__.load({
         sessions,
         SessionProvider,
         renderFactorySlot,
+        panelRef,
         onSetTab: (tab) => dispatchPanel({ type: 'set-tab', tab }),
         onClose: () => dispatchPanel({ type: 'close-panel' }),
         onCollapse: () => dispatchPanel({ type: 'collapse' }),
@@ -1291,6 +1419,7 @@ window.__ModuleLoader__.load({
   box-shadow:0 18px 48px rgba(16,24,40,.16);transition:opacity .16s,transform .16s}
 .orch-panel.orch-hidden{opacity:0;transform:translateY(8px) scale(.98);pointer-events:none}
 .orch-panel.orch-no-selection .orch-cp-tabs{opacity:.35;pointer-events:none}
+.orch-panel:focus{outline:none}
 .orch-cp-head{display:flex;align-items:flex-start;gap:8px;padding:11px 12px 9px;border-bottom:1px solid var(--orch-border);flex:none}
 .orch-cp-head .orch-kindicon{width:24px;height:24px;border-radius:7px;margin-top:0}
 .orch-cp-title{flex:1;min-width:0}
@@ -1298,6 +1427,9 @@ window.__ModuleLoader__.load({
 .orch-cp-sub{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;font-size:10.5px;color:var(--orch-text-3)}
 .orch-cp-badge{flex:none;align-self:flex-start;margin-top:1px;font-size:9.5px;line-height:15px;padding:0 6px;
   border-radius:5px;background:var(--orch-green-soft);color:var(--orch-green);font-weight:650;letter-spacing:.02em}
+.orch-cp-perm{font-size:10px;line-height:15px;padding:0 6px;border-radius:5px;background:var(--orch-amber-soft);
+  color:var(--orch-amber);font-weight:600;white-space:nowrap;cursor:default}
+.orch-panel[data-orch-panel='chat'] [data-orch-permission-trigger='hidden']{display:none!important}
 .orch-cp-btn{width:24px;height:24px;flex:none;display:flex;align-items:center;justify-content:center;
   border:none;border-radius:6px;background:transparent;color:var(--orch-text-3);cursor:pointer;padding:0}
 .orch-cp-btn:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary,#1f1f1f) 6%,transparent);color:var(--orch-text)}
@@ -1393,6 +1525,7 @@ window.__ModuleLoader__.load({
               driverKnown: diag.driverKnown,
               chatPhase: describeChatPhase(),
               hasReference: diag.hasReference,
+              permissionTriggersHidden: diag.permissionTriggersHidden,
               errorCount: diag.errors.length,
             }
           },
@@ -1406,6 +1539,7 @@ window.__ModuleLoader__.load({
               surface: 'shell.overlay',
               nativeChat: true,
               approval: 'placeholder',
+              permission: 'pinned',
             }
           },
           dispatch: (action) => dispatchPanel(action),

@@ -44,3 +44,17 @@ test('closing overlay keeps selection but hides panel', () => {
   assert.equal(s.open, false)
   assert.equal(s.selectedNodeId, 'n1')
 })
+
+test('deselect clears the selection and closes the panel', () => {
+  let s = reducePanel(base, { type: 'select', nodeId: 'n1' })
+  s = reducePanel(s, { type: 'collapse' })
+  s = reducePanel(s, { type: 'deselect' })
+  assert.equal(s.selectedNodeId, null)
+  assert.equal(s.open, false)
+  assert.equal(s.collapsed, false)
+})
+
+test('deselect without selection is a no-op', () => {
+  const s = reducePanel(base, { type: 'deselect' })
+  assert.equal(s, base)
+})

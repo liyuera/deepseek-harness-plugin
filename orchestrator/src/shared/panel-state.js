@@ -20,6 +20,7 @@
  *   - `collapse` 只在 panel open 时有效；收起**不** release 会话（DOM 保留、只加隐藏 class）；
  *   - `expand` 恢复 open=true 且 collapsed=false；无选中时是 no-op；
  *   - `select` 选中即打开面板：重置 `collapsed`、`tab:'chat'`；
+ *   - `deselect` 清空选中并关闭面板（回到 no-selection 空态；画布点空白 / Task 6 用）；
  *   - `close-overlay` 同时隐藏面板，但保留 selected（重开覆盖层时恢复上次节点面板）。
  */
 
@@ -63,6 +64,11 @@ export function reducePanel(state, action) {
       return state.open ? { ...state, collapsed: true } : state
     case 'expand':
       return state.selectedNodeId === null ? state : { ...state, open: true, collapsed: false }
+    case 'deselect':
+      // 无选中且面板已收起时是 no-op（保持快照稳定），否则清空选中并关闭面板。
+      return state.selectedNodeId === null && state.open === false && state.collapsed === false
+        ? state
+        : { ...state, selectedNodeId: null, open: false, collapsed: false }
     case 'set-tab':
       return { ...state, tab: action.tab }
     default:
