@@ -1,7 +1,7 @@
 /**
- * 编排台 client 半边 —— P1 Task 6b：覆盖层内的画布**直接复用原型 v0.4**
- * （`docs/superpowers/mocks/orchestrator-ui.html`）的 stage 标记 + CSS + 画布 JS，
- * 装进 Shadow DOM；Task 5 的入口 / 权限 / 面板逻辑保持不变。
+ * 编排台 client 半边 —— P1 Task 6g：编排台是侧栏一级面板（main panel），不再是全屏覆盖层。
+ * 主面板内画布**直接复用原型 v0.4**（`docs/superpowers/mocks/orchestrator-ui.html`）的
+ * stage 标记 + CSS + 画布 JS，装进 Shadow DOM；Task 5 的权限 / 面板逻辑保持不变。
  *
  * 为什么用 shadow root：原型 CSS 是一套完整 stage（`.stage/#world/.node/.edge/.float/
  * .minimap/.legend`…），直接放进宿主页面会污染全局类名；shadow 隔离后可以**原样沿用**
@@ -16,23 +16,34 @@
  *
  * 画布 DOM 由 `createPrototypeCanvas` 直接操作（非 React），父层只做数据/回调桥接。
  *
- * 结构：
- *   1. `sidebar.footer.action`（id `@liyuera/dsh-orchestrator.entry`）：侧栏底部「编排台」
- *      按钮，切换覆盖层；
- *   2. `shell.overlay`（id `@liyuera/dsh-orchestrator.overlay`，`kind:'list'`、root 作用域）：
- *      全屏覆盖层 `data-orch-surface="shell.overlay"`，内部是画布宿主
- *      `<div data-orch-surface="canvas">`（shadow root 里是原型 stage：
- *      `#viewport/#world/#edges/#nodes` + project-card + topbar-right + zoombar + minimap +
- *      legend + hint）与 Task 5 的悬浮面板 / FAB。注册时声明
+ * 结构（Task 6g 迁移后）：
+ *   1. `main`（`kind:'keyed'`，key = `PANEL_KEY` = `orchestrator`）：编排台主面板。选中时
+ *      占据中间主区域（左侧栏保持可见），根容器 `position:relative` 填满 main 面板，
+ *      **不再** `fixed` / `z-index:1000`；根上有 `data-surface="main.panel"`。注册时声明
  *      `children: { 'orchestrator.anchor': { kind:'single', scope:'session' } }`
  *      **只为拿到 `SessionProvider` 注入**（渲染器对声明了非 root 子槽的 entry 才注入
  *      `SessionProvider`；`renderFactorySlot` 对所有 entry 都注入），该子槽不渲染；
- *   3. 悬浮面板（`data-orch-panel="chat"`、`data-native-chat="true"`，React 渲染）：
+ *   2. `sidebar.panellist`（id = `PANEL_KEY`、order 11、label「编排台」）：侧栏面板行，
+ *      紧跟在「自动化任务」（`schedules`，order 10）之后。注册的组件只是行图标
+ *      （内联 SVG，`size` 16/18 + `active` 高亮）；点击行由 shell 调
+ *      `ctx.layout.selectPanel('orchestrator')`；
+ *   3. 主面板内部：画布宿主 `<div data-orch-surface="canvas">`（shadow root 里是原型 stage：
+ *      `#viewport/#world/#edges/#nodes` + project-card + topbar-right + zoombar + minimap +
+ *      legend + hint）与 Task 5 的悬浮面板 / FAB；
+ *   4. 悬浮面板（`data-orch-panel="chat"`、`data-native-chat="true"`，React 渲染）：
  *      头部（kind 图标 / 标题 / kind·level·executor + 状态 chip / 收起 / 关闭）、
  *      「对话 / 详情」tabs、对话 tab 体是**宿主原生 Chat**（`SessionProvider` +
  *      `renderFactorySlot('conversation.content', …)`），详情 tab 是占位
  *      （name/kind/status/acceptance/scope + 禁用的「批准计划（占位）」按钮）；
- *   4. FAB（`data-orch-panel="fab"`）：面板收起/关闭后出现，点击恢复。
+ *   5. FAB（`data-orch-panel="fab"`）：面板收起/关闭后出现，点击恢复。
+ *
+ * 打开/关闭语义（Task 6g）：
+ *   - 面板是否挂载由 shell 的 main 槽选中决定；挂载时把状态机置为「面板打开」
+ *     （`open-overlay`，保留上次选中），卸载时置回关闭（`close-overlay`）——
+ *     卸载会让整棵 React 树 unmount，对话体 cleanup 里 release 会话；
+ *   - 「返回对话」/Esc（顶层）→ `dispatchPanel({type:'close-overlay'})` +
+ *     `ctx.layout.selectPanel(null)` 回 conversation（`src/shared/panel-surface.js`
+ *     的 `returnToConversation` 内联副本）。
  *
  * 画布数据流：
  *   - `POST /api/orchestrator/project { sessionId, action:'list' }` → 取第一个项目；
@@ -46,11 +57,11 @@
  *
  * 画布回调桥接：点节点 → reducer `select`；「对话」/双击 → `openNodeChat`（Task 5 的
  * `session/open` + `sessions.retain`）；「详情」→ 切 detail tab；点空白 → `deselect`；
- * 「返回对话」→ 关闭覆盖层；「刷新」→ 清选中 + 重读数据；暂停/停止 → 切换 modechip
+ * 「返回对话」→ 回 conversation 面板；「刷新」→ 清选中 + 重读数据；暂停/停止 → 切换 modechip
  * 「已暂停/已停止」（再点恢复）+ 可见 toast（P1 无执行引擎，但**不是** disabled 静默）。
  *
  * 点击反馈（Task 6d）：shadow 内的提示会被 light DOM 面板/层叠裁掉，因此所有反馈统一走
- * 引擎的 `onNotice(text)` 回调 → 覆盖层 React 层的 **light DOM toast**（`data-orch-toast`，
+ * 引擎的 `onNotice(text)` 回调 → 主面板 React 层的 **light DOM toast**（`data-orch-toast`，
  * `role="status"`，底部居中，2.6s 自动消失，z-index 高于面板）。每个可点控件要么产生真实
  * 状态变化（选中/折叠/缩放/筛选/主题/重读…），要么弹 toast 说明 P1 占位，不再有静默 no-op。
  *
@@ -70,20 +81,20 @@
  *   - 面板头部**只有一个「关闭」icon**，点击 = 缩小（`collapse`）：面板隐藏 + 右下角 FAB，
  *     **不** release 会话（对话 tab 保持 mounted）；有选中/无选中语义一致（空态面板也收起）；
  *   - 点 FAB（`expand`）恢复面板：有选中重开对话面板，无选中恢复空态面板；
- *   - **只有关闭覆盖层**（返回对话 / Esc 级联到关层）才 unmount 面板、release 会话；
+ *   - **只有离开编排台主面板**（返回对话 / Esc 级联到顶层）才 unmount 面板、release 会话；
  *     换节点同样会 release 上一个节点的会话；
  *   - `deselect`（画布点空白）清空选中并打开回 no-selection 空态面板；
  *   - 隐藏面板加 `inert`；收起时 focus FAB、展开时 focus 面板容器；
- *   - `O` 切换面板（输入框内不触发）；`Esc` 先收起面板、再关闭覆盖层（原型级联）；
+ *   - `O` 切换面板（输入框内不触发）；`Esc` 先收起面板、再离开主面板（原型级联）；
  *   - 画布键盘快捷键（0/F/+/-//）只在焦点位于画布 shadow 内时生效，不抢面板输入。
  *
  * 命中区域（Task 6e 真机修复）：项目卡四个按钮「只有边缘可 hover/click」的根因是
  * macOS Desktop 的窗口拖动区——页头 `[data-window-drag]` 行会声明 Electron
- * `-webkit-app-region:drag`，而**窗口区域不按绘制层级/遮挡裁剪**，编排台覆盖层虽然画在
- * 页头之上（z-index 1000），页头矩形仍会吞掉其下方按钮中心的鼠标事件。覆盖层渲染在
- * `#root` 内（`shell.overlay` → `.overlayLayer`），拿不到 base.css 的
- * `body>:not(#root){no-drag}` 排除；shadow DOM 里的 `<button>` 也匹配不到
- * `[data-window-drag] :is(button,…)` 的控件排除。修复：覆盖层根加 DSH 0.2.2-rc.1 起
+ * `-webkit-app-region:drag`，而**窗口区域不按绘制层级/遮挡裁剪**，编排台主面板虽然画在
+ * 页头之上，页头矩形仍会吞掉其下方按钮中心的鼠标事件。主面板渲染在 `#root` 内的
+ * main 槽（中间列），拿不到 base.css 的 `body>:not(#root){no-drag}` 排除；
+ * shadow DOM 里的 `<button>` 也匹配不到
+ * `[data-window-drag] :is(button,…)` 的控件排除。修复：主面板根加 DSH 0.2.2-rc.1 起
  * 要求的 `data-window-drag-exclude`（ui-web base.css → no-drag），并在 OVERLAY_CSS /
  * shadow `:host` / `.float` / `button` 上再显式 `-webkit-app-region:no-drag` 兜底。
  *
@@ -99,8 +110,9 @@
  * 的静态 chip「权限：工作区内修改（编排台固定）」（`data-orch-permission="pinned"`）。
  * 识别谓词见 `src/shared/permission-ui.js`（client 内联同款）。
  *
- * 诊断：`window.__orchP1 = { state(), panel(), canvas(), dispatch(action), errors[],
- * perf(count) }`。只暴露布尔/名称/节点 id 前缀，不打印会话 id（不写 console、不落盘）。
+ * 诊断：`window.__orchP1 = { state(), panel(), canvas(), dispatch(action),
+ * backToConversation(), errors[], perf(count) }`。只暴露布尔/名称/节点 id 前缀，
+ * 不打印会话 id（不写 console、不落盘）。
  *
  * 约束：不 require 宿主 UI 包（只用 slot props + `react`）；画布颜色只用原型 v0.4 字面色板
  * （不映射 DSH token），React 面板仍用 `--dsw-alias-*`；不改 host 文件；不重启 DSH。
@@ -111,12 +123,27 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     const ID = '@liyuera/dsh-orchestrator'
-    /** 侧栏底部入口（list slot，owner props 只有 `{ wide }`）。 */
-    const ENTRY_ID = `${ID}.entry`
-    /** 全屏覆盖层（root 作用域 list slot）。 */
-    const OVERLAY_ID = `${ID}.overlay`
+    /** 侧栏一级面板契约（内联 `src/shared/panel-surface.js`；改契约时两处同步）。 */
+    const PANEL_SURFACE = 'main.panel'
+    /** `main` 槽的 key，同时是 `sidebar.panellist` 行的 id（shell 点击行时按同名 id 选面板）。 */
+    const PANEL_KEY = 'orchestrator'
+    /** 侧栏面板行元数据：`order` 11 = 紧跟「自动化任务」（schedules，order 10）。 */
+    const PANEL_ROW = Object.freeze({ id: PANEL_KEY, order: 11, label: '编排台' })
     /** 只为拿 `SessionProvider` 注入而声明的 session 作用域子槽（不渲染）。 */
     const ANCHOR_SLOT = 'orchestrator.anchor'
+
+    /**
+     * 回到 conversation 面板（内联 `src/shared/panel-surface.js#returnToConversation`）。
+     * `layout` 服务不可用时返回 false 而不抛错（早期加载 / 可选服务缺席不打断面板渲染）。
+     *
+     * @param {{selectPanel?: (id: string | null) => void} | null | undefined} layout `ctx.layout`
+     * @returns {boolean} 是否真的把 main 槽切回 conversation
+     */
+    function returnToConversation(layout) {
+      if (layout === null || layout === undefined || typeof layout.selectPanel !== 'function') return false
+      layout.selectPanel(null)
+      return true
+    }
 
     /** Task 4 已注册的只读路由（全部走官方 `connection.fetch` 通道）。 */
     const API = {
@@ -264,7 +291,7 @@ window.__ModuleLoader__.load({
       selectedNodeId: null,
       open: false,
       collapsed: false,
-      /** 无选中时空态面板被「关闭」隐藏（Task 6e）；`select` / 重开覆盖层恢复。 */
+      /** 无选中时空态面板被「关闭」隐藏（Task 6e）；`select` / 重进主面板恢复。 */
       emptyHidden: false,
       tab: 'chat',
     })
@@ -397,7 +424,7 @@ window.__ModuleLoader__.load({
       measuredCards: null,
     }
 
-    /** `window.__orchP1.perf(count)` 的实现（由 OverlayRoot 挂载；Task 8 清理调试入口时删除）。 */
+    /** `window.__orchP1.perf(count)` 的实现（由 MainPanelRoot 挂载；Task 8 清理调试入口时删除）。 */
     let perfRunner = null
     /** 当前挂载的画布引擎（`__orchP1.canvas()` 读实时运行态/最近提示；空态时为 null）。 */
     let canvasEngine = null
@@ -414,6 +441,22 @@ window.__ModuleLoader__.load({
       const state = panelStore.state
       if (state.selectedNodeId === null) return 'idle'
       return diag.chatPhase
+    }
+
+    /**
+     * 「返回对话」/ Esc 顶层：先按状态机收起面板（`close-overlay`），再让 shell 把 main 槽
+     * 换回 conversation（`layout.selectPanel(null)`）。shell 换槽会 unmount 编排台主面板，
+     * 对话体 cleanup 里 release 会话（本次选中保留，重进编排台恢复面板）。
+     *
+     * @returns {boolean} layout 是否可用（false = 状态机已关闭但没能切回 conversation）
+     */
+    function exitToConversation() {
+      dispatchPanel({ type: 'close-overlay' })
+      const returned = returnToConversation(layoutService)
+      if (!returned) {
+        pushDiagError('layout', 'layout.selectPanel 不可用：编排台主面板已关闭，但没能切回 conversation')
+      }
+      return returned
     }
 
     // ───────────────────────── 通用请求 ─────────────────────────
@@ -471,6 +514,8 @@ window.__ModuleLoader__.load({
     /** 模块级 `sessions` 服务（retain 用）与 `uiSession` 服务（读当前 on-screen 会话 id）。 */
     let sessions
     let uiSessionService
+    /** 模块级 `layout` 服务（「返回对话」→ `layout.selectPanel(null)`；由 ctx.inject 捕获）。 */
+    let layoutService = null
 
     /**
      * 当前 driver session id：`ctx.uiSession.adapter.current.getSnapshot().key`
@@ -793,7 +838,7 @@ window.__ModuleLoader__.load({
     /**
      * 面板「对话」tab 的会话持有者：target（parentSessionId/childSessionId）变化时先 release
      * 旧 reference，再 `sessions.retain(SubagentAddress)` 新 reference，失败可重试。
-     * 只有关闭面板 / 换节点 / 退出覆盖层会 unmount（= release）；收起不 unmount。
+     * 只有关闭面板 / 换节点 / 退出主面板会 unmount（= release）；收起不 unmount。
      */
     function PanelChatBody({ parentSessionId, childSessionId, sessions: sessionsService, SessionProvider, renderFactorySlot }) {
       const [held, setHeld] = React.useState({ key: null, reference: null })
@@ -860,7 +905,7 @@ window.__ModuleLoader__.load({
       if (SessionProvider === undefined || typeof renderFactorySlot !== 'function') {
         return h(PanelPlaceholder, {
           title: '原生 Chat 注入缺失',
-          detail: 'SessionProvider / renderFactorySlot 未注入（覆盖层 children 声明未生效）。',
+          detail: 'SessionProvider / renderFactorySlot 未注入（main 面板 children 声明未生效）。',
           danger: true,
         })
       }
@@ -1026,7 +1071,7 @@ window.__ModuleLoader__.load({
 
       // 「对话」tab 体：open 时始终 mounted（切到详情 tab 也保持 mounted，不 release）；
       // 头部「关闭」= collapse 时 `open` 仍为 true，因此对话体保持 mounted（只加隐藏 class）
-      // ——release 只发生在换节点 / 退出覆盖层（unmount）。
+      // ——release 只发生在换节点 / 退出主面板（unmount）。
       let chatBody = null
       if (!noSelection && panel.open) {
         let inner
@@ -1126,7 +1171,7 @@ window.__ModuleLoader__.load({
         }, '原生 Chat'),
         // 用户 2026-11-18 明确语义：头部只保留**一个**「关闭」icon，点击 = 缩小（collapse）——
         // 面板隐藏到右下角 FAB，不释放会话（对话 tab 保持 mounted）；有选中/无选中一致。
-        // 只有关闭覆盖层（返回对话 / Esc 级联到关层）才 unmount 面板并 release。
+        // 只有离开编排台主面板（返回对话 / Esc 级联到顶层）才 unmount 面板并 release。
         h('button', {
           type: 'button',
           className: 'orch-cp-btn',
@@ -1211,7 +1256,7 @@ window.__ModuleLoader__.load({
   color:var(--text);background:var(--bg-canvas);font-family:var(--font);font-size:16px;line-height:normal;
   -webkit-font-smoothing:antialiased;
   /* Task 6e（macOS Desktop 命中区域）：页头 [data-window-drag] 的拖动区不按绘制层级裁剪，
-     会盖住画布顶部按钮。shadow 宿主/浮层/卡片/按钮全部显式 no-drag；覆盖层根另有
+     会盖住画布顶部按钮。shadow 宿主/浮层/卡片/按钮全部显式 no-drag；主面板根另有
      [data-window-drag-exclude]（ui-web base.css 的官方排除机制）。 */
   -webkit-app-region:no-drag;
 }
@@ -1437,7 +1482,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .overlay-notice.show{opacity:1;transform:translateX(-50%) translateY(0)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}`
 
-    const PROTOTYPE_CANVAS_STAGE = `<div class="stage" id="stage" data-surface="shell.overlay" data-orch-stage="canvas">
+    const PROTOTYPE_CANVAS_STAGE = `<div class="stage" id="stage" data-surface="canvas" data-orch-stage="canvas">
   <div id="viewport">
     <div id="world"><div id="worldInside">
       <svg id="edges"></svg>
@@ -1484,7 +1529,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       <button class="iconbtn" id="themeBtn" title="主题"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13 9.6A5.6 5.6 0 0 1 6.4 3a5.6 5.6 0 1 0 6.6 6.6Z"/></svg></button>
       <button class="iconbtn" id="refreshBtn" title="刷新项目与节点（重新 fit、清选中）"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5V5H11"/></svg></button>
     </div>
-    <button class="overlay-exit" data-action="close-overlay" title="关闭覆盖层，回到原生会话（Esc）"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13 8H3M7 4 3 8l4 4"/></svg>返回对话</button>
+    <button class="overlay-exit" data-action="close-overlay" title="返回对话：回到原生会话（Esc）"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13 8H3M7 4 3 8l4 4"/></svg>返回对话</button>
   </div>
 
   <!-- 左下：小地图 + 图例 -->
@@ -1577,10 +1622,10 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
      * @param {(id: string) => void} [options.onOpenChat] 「对话」/双击 → 父层开节点会话
      * @param {(id: string) => void} [options.onDetail] 「详情」→ 父层切 detail tab
      * @param {() => void} [options.onDeselect] 点空白 → 父层 deselect
-     * @param {() => void} [options.onCloseOverlay] 「返回对话」→ 父层关覆盖层
+     * @param {() => void} [options.onCloseOverlay] 「返回对话」→ 父层回 conversation
      * @param {() => void} [options.onRefresh] 「刷新」→ 父层重读数据
      * @param {(text: string) => void} [options.onNotice] 画布内任何动作的可见提示 →
-     *   覆盖层 React 层的 light DOM toast（`data-orch-toast`）；shadow 内的 `#overlayNotice`
+     *   主面板 React 层的 light DOM toast（`data-orch-toast`）；shadow 内的 `#overlayNotice`
      *   只作为没有宿主回调时的兜底（会被 light DOM 面板/层叠裁剪，不能依赖）。
      * @param {(diag: object) => void} [options.onDiag] 画布诊断快照（`__orchP1.canvas`）
      * @returns {object} 引擎 API（setData/setSelected/setPanelVisible/getPerfSnapshot/destroy…）
@@ -2364,7 +2409,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 
       // ── 覆盖层提示 / 右键菜单 / 快捷键浮层 / 工具栏动作（原型 v0.4 行为）──
       /**
-       * 统一提示入口（Task 6d）：优先走 `opts.onNotice` → 覆盖层 React 的 light DOM toast
+       * 统一提示入口（Task 6d）：优先走 `opts.onNotice` → 主面板 React 的 light DOM toast
        * （`data-orch-toast`，2.6s，z-index 高于面板，一定可见）；没有宿主回调时（harness /
        * 无 React 层）才退回 shadow 内的原型 `.overlay-notice`，避免任何动作静默。
        *
@@ -3153,7 +3198,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           onDeselect: () => { const callback = callbacksRef.current.onDeselect; if (typeof callback === 'function') callback() },
           onCloseOverlay: () => { const callback = callbacksRef.current.onCloseOverlay; if (typeof callback === 'function') callback() },
           onRefresh: () => { const callback = callbacksRef.current.onRefresh; if (typeof callback === 'function') callback() },
-          // 画布内一切动作的可见反馈 → 覆盖层 light DOM toast（不依赖 shadow 层叠，一定可见）。
+          // 画布内一切动作的可见反馈 → 主面板 light DOM toast（不依赖 shadow 层叠，一定可见）。
           onNotice: (text) => { const callback = callbacksRef.current.onNotice; if (typeof callback === 'function') callback(text) },
           onDiag: (info) => { diag.canvas = info },
         })
@@ -3277,8 +3322,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       return { project, nodes, edges }
     }
 
-    /** 覆盖层级 error boundary：覆盖层自身渲染异常时给出可关闭的错误面板（不白屏）。 */
-    class OverlayBoundary extends React.Component {
+    /** 编排台主面板 error boundary：面板自身渲染异常时给出可关闭的错误面板（不白屏）。 */
+    class MainPanelBoundary extends React.Component {
       constructor(props) {
         super(props)
         this.state = { error: null }
@@ -3289,23 +3334,26 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       }
 
       componentDidCatch(error) {
-        pushDiagError('overlay-render', error)
+        pushDiagError('panel-render', error)
       }
 
       render() {
         if (this.state.error === null) return this.props.children
         const message = this.state.error instanceof Error ? this.state.error.message : String(this.state.error)
         return h('div', {
-          'data-orch-surface': 'shell.overlay',
+          'data-surface': PANEL_SURFACE,
+          'data-orch-surface': PANEL_SURFACE,
           style: {
-            position: 'fixed', inset: 0, zIndex: 1001, display: 'flex', flexDirection: 'column',
+            // Task 6g：主面板占中间列，错误面板填满它（不再 fixed 全屏 / 盖住侧栏）。
+            position: 'relative', flex: '1 1 auto', minHeight: 0, width: '100%',
+            display: 'flex', flexDirection: 'column',
             alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24,
             textAlign: 'center', font: '13px/1.6 system-ui, sans-serif', overflowWrap: 'anywhere',
             color: 'var(--dsw-alias-state-error-primary, #c0392b)',
             background: 'var(--dsw-alias-bg-base, #ffffff)',
           },
         },
-        h('strong', null, '编排台覆盖层渲染出错'),
+        h('strong', null, '编排台主面板渲染出错'),
         h('div', null, message),
         h('button', {
           type: 'button',
@@ -3316,24 +3364,36 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           type: 'button',
           style: { padding: '6px 12px', borderRadius: 8, cursor: 'pointer' },
           onClick: () => {
-            dispatchPanel({ type: 'close-overlay' })
+            exitToConversation()
             this.setState({ error: null })
           },
-        }, '关闭覆盖层'))
+        }, '返回对话'))
       }
     }
 
     /**
-     * 覆盖层根：数据层（project list / state）+ 顶栏 + 舞台 + 悬浮面板 + FAB + 快捷键。
+     * 编排台主面板（`main` keyed，key = `orchestrator`）：数据层（project list / state）+
+     * 顶栏 + 舞台 + 悬浮面板 + FAB + 快捷键。
      *
-     * 关闭时 `return null`（面板 unmount → release 会话），但组件本身常驻，选中/已打开
-     * 的节点会话绑定（targets）与面板状态在模块级 store / 本组件 state 里保留，重开后恢复。
+     * 挂载 = 侧栏行选中了编排台（shell 把 main 槽切到本 key）；卸载 = 切回 conversation /
+     * 其它面板。`return null` 的 gate 仍保留给「状态机认为 surface 已关」的一帧（退出动画前
+     * 的同步收尾）：整棵树 unmount → 对话体 cleanup release 会话，选中与面板状态在模块级
+     * store / 本组件 state 里保留，重进主面板恢复。
      */
-    function OverlayRoot(props) {
+    function MainPanelRoot(props) {
       const slotProps = props === null || typeof props !== 'object' ? {} : props
       const renderFactorySlot = slotProps.renderFactorySlot
       const SessionProvider = slotProps.SessionProvider
       const panel = usePanelState()
+
+      // Task 6g：main 面板挂载/卸载 = 编排台打开/关闭。挂载同步打开状态机（保留上次选中，
+      // 重进恢复面板）；卸载同步关闭（下一帧会 unmount 整棵树 → PanelChatBody cleanup release）。
+      // 用 layout effect：首帧 `overlayOpen` 还是 false（gate 返回 null），这里派发后在同一帧
+      // 重渲染，用户看不到空帧。
+      React.useLayoutEffect(() => {
+        dispatchPanel({ type: 'open-overlay' })
+        return () => { dispatchPanel({ type: 'close-overlay' }) }
+      }, [])
       // Task 6e：面板隐藏 / 可见 / FAB 可见统一由 `derivePanelVisibilityInlined` 派生——
       // 无选中看空态 `emptyHidden`（空态 × 关闭），有选中看 open/collapsed；
       // FAB 只在「有选中 + 面板隐藏」出现（空态关闭不出现，没有可重开的会话）。
@@ -3388,7 +3448,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         }
       }, [panelVisible])
 
-      // 数据层：打开覆盖层时读 driver session → project list → state（只读，不回写）。
+      // 数据层：主面板挂载时读 driver session → project list → state（只读，不回写）。
       React.useEffect(() => {
         if (!panel.overlayOpen) return undefined
         let cancelled = false
@@ -3408,14 +3468,14 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           diag.dataPhase = 'loading'
           setData(previous => ({ ...previous, phase: 'loading', error: null }))
 
-          // driver 变了（用户在原生会话间切换后再开覆盖层）：**在请求返回前**就清掉上一
-          // driver 的节点会话绑定，否则重开覆盖层会先渲染旧 driver 的 ghost reference。
+          // driver 变了（用户在原生会话间切换后再进主面板）：**在请求返回前**就清掉上一
+          // driver 的节点会话绑定，否则重进主面板会先渲染旧 driver 的 ghost reference。
           if (loadedDriverRef.current !== null && loadedDriverRef.current !== driverId) {
             setTargets({})
             setChatErrors({})
             setOpeningNodeId(null)
             openingRef.current = null
-            // 选中节点属于上一 driver 的项目视图：一起清掉，重开覆盖层回到 no-selection。
+            // 选中节点属于上一 driver 的项目视图：一起清掉，重进主面板回到 no-selection。
             dispatchPanel({ type: 'deselect' })
           }
           loadedDriverRef.current = driverId
@@ -3559,7 +3619,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       }, [])
 
       /**
-       * 画布可见反馈入口（Task 6d）：覆盖层 light DOM toast。重复文案用 nonce 重置计时，
+       * 画布可见反馈入口（Task 6d）：主面板 light DOM toast。重复文案用 nonce 重置计时，
        * 保证连点同一个按钮也每次都能看到提示。
        */
       const showToast = React.useCallback((text) => {
@@ -3663,7 +3723,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             diag.measuredCards = null
             return { ok: true, cleared: true, settled: true }
           }
-          // 调试便利：覆盖层没开时先打开，否则没有 #nodes 可测。
+          // 调试便利：主面板没挂载时先打开，否则没有 #nodes 可测。
           if (getPanelSnapshot().overlayOpen !== true) dispatchPanel({ type: 'open-overlay' })
           const built = buildPerfFixture(count)
           diag.measuredCards = null
@@ -3728,8 +3788,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         return () => { perfRunner = null }
       }, [])
 
-      // 全局快捷键（只在本覆盖层打开且焦点不在输入框时生效）：
-      //   Esc  原型级联：先收画布浮层/右键菜单 → 再收起面板 → 最后关闭覆盖层；
+      // 全局快捷键（只在编排台主面板挂载且焦点不在输入框时生效）：
+      //   Esc  原型级联：先收画布浮层/右键菜单 → 再收起面板 → 最后离开主面板；
       //   O    切换面板（收起 ↔ 展开）；? 打开原型快捷键浮层。
       React.useEffect(() => {
         if (!panel.overlayOpen) return undefined
@@ -3748,7 +3808,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           if (typing) return
           const state = getPanelSnapshot()
           // 画布内的 Esc 前两级（快捷键浮层 / 右键菜单）在画布 shadowRoot 里就消费并 stopPropagation；
-          // 焦点在 light DOM（面板）时这里补问一次，保证「? 浮层 → 菜单 → 面板 → 覆盖层」的级联一致。
+          // 焦点在 light DOM（面板）时这里补问一次，保证「? 浮层 → 菜单 → 面板 → 返回对话」的级联一致。
           if (event.key === 'Escape') {
             const canvas = canvasApiRef.current
             if (canvas !== null && typeof canvas.hideTransient === 'function' && canvas.hideTransient()) {
@@ -3757,12 +3817,13 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             }
             event.preventDefault()
             // Esc 级联：面板可见（有选中或空态）→ 先收起面板（FAB 出现，不 release）；
-            // 面板已收起 → 再关闭覆盖层（此时才 unmount 面板并 release 会话）。
+            // 面板已收起 → 再离开主面板（此时才 unmount 面板并 release 会话）。
             if (derivePanelVisibilityInlined(state).panelVisible) {
               dispatchPanel({ type: 'collapse' })
               return
             }
-            if (state.overlayOpen) dispatchPanel({ type: 'close-overlay' })
+            // Task 6g：Esc 级联到顶层 = 离开编排台主面板、回 conversation。
+            if (state.overlayOpen) exitToConversation()
             return
           }
           if (event.key === '?') {
@@ -3805,22 +3866,21 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const emptyText = data.phase === 'loading' ? '正在读取当前工作区的编排项目与节点。'
         : data.phase === 'error' ? data.error ?? '未知错误'
           : data.phase === 'empty' ? '让 agent 用 orch_project 创建项目（action:create），或点「刷新」重读。'
-            : data.phase === 'idle' ? '打开覆盖层后读取项目。'
+            : data.phase === 'idle' ? '切换到编排台后读取项目。'
               : '让 agent 用 orch_node 建根节点（kind:project，parentId:null），或点「刷新」重读。'
       const emptyRefresh = data.phase === 'error' || data.phase === 'empty' || data.phase === 'ready'
 
       return h('div', {
-        className: 'orch-overlay',
-        'data-orch-surface': 'shell.overlay',
-        'data-surface': 'shell.overlay',
-        // Task 6e：macOS Desktop 的窗口拖动区（Electron `-webkit-app-region:drag`）来自页头
-        // `[data-window-drag]` 行；本覆盖层在 `#root` 内、覆盖了这些行，但**窗口区域不是按
+        className: 'orch-main',
+        'data-orch-surface': PANEL_SURFACE,
+        'data-surface': PANEL_SURFACE,
+        // Task 6e/6g：macOS Desktop 的窗口拖动区（Electron `-webkit-app-region:drag`）来自页头
+        // `[data-window-drag]` 行；本主面板在 `#root` 内、盖住了这些行，但**窗口区域不是按
         // 绘制层级裁剪的**，所以页头矩形会继续吞掉画布顶部（项目卡四个按钮中心）的鼠标事件，
         // 只剩按钮边缘可点。DSH 0.2.2-rc.1 起要求自定义浮层显式排除自己的可见矩形：
-        // `data-window-drag-exclude`（ui-web base.css → no-drag）。这里在整块覆盖层上排除。
+        // `data-window-drag-exclude`（ui-web base.css → no-drag）。这里在整块主面板上排除。
         'data-window-drag-exclude': '',
-        role: 'dialog',
-        'aria-modal': 'true',
+        role: 'region',
         'aria-label': '编排台',
       },
       h('style', null, OVERLAY_CSS),
@@ -3836,7 +3896,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           onOpenDetail: (nodeId) => { selectNodeById(nodeId, 'detail') },
           // 画布点空白 → reducer `deselect`（清空选中并关闭面板；Task 5 已有逻辑）。
           onDeselect: () => { dispatchPanel({ type: 'deselect' }) },
-          onCloseOverlay: () => { dispatchPanel({ type: 'close-overlay' }) },
+          onCloseOverlay: () => { exitToConversation() },
           onRefresh: refresh,
           onNotice: showToast,
         })
@@ -3864,7 +3924,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         renderFactorySlot,
         panelRef,
         onSetTab: (tab) => dispatchPanel({ type: 'set-tab', tab }),
-        // 头部唯一按钮 = 缩小（`collapse`）：面板隐藏 + FAB，不 release；只有关覆盖层才 release。
+        // 头部唯一按钮 = 缩小（`collapse`）：面板隐藏 + FAB，不 release；只有离开主面板才 release。
         onCollapse: () => dispatchPanel({ type: 'collapse' }),
         onOpenChat: () => { if (selectedNode !== null) openNodeChat(selectedNode) },
       }),
@@ -3877,50 +3937,54 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           'data-orch-toast': 'true',
           'data-orch-toast-text': toast.text,
           'data-theme': hostTheme,
+          // Task 6g：主面板只占中间列，toast 改成相对主面板居中（CSS 的 left/bottom/
+          // transform 不变，只把 fixed 换成 absolute——否则会按整个窗口居中、偏向侧栏）。
+          style: { position: 'absolute' },
           role: 'status',
           'aria-live': 'polite',
         }, toast.text))
     }
 
-    // ───────────────────────── 侧栏底部入口 ─────────────────────────
+    // ───────────────────────── 侧栏面板行图标 ─────────────────────────
 
-    /** 侧栏底部「编排台」入口（rail 宽度下只显示图标）。样式内联：覆盖层 CSS 只在覆盖层内生效。 */
-    function EntryButton(props) {
-      const wide = props !== null && typeof props === 'object' && props.wide === true
-      const panel = usePanelState()
-      const open = panel.overlayOpen
-      return h('button', {
-        'data-orch-entry': 'true',
-        'data-orch-entry-open': open ? 'true' : 'false',
-        type: 'button',
-        title: open ? '关闭编排台覆盖层' : '打开编排台覆盖层',
-        'aria-pressed': open,
-        onClick: () => { dispatchPanel({ type: 'toggle-overlay' }) },
-        style: {
-          display: 'inline-flex', alignItems: 'center', justifyContent: wide ? 'flex-start' : 'center',
-          gap: 8, width: wide ? '100%' : 36, height: wide ? 42 : 36,
-          margin: wide ? '8px 0 0' : '0', padding: wide ? '0 10px 0 8px' : 0,
-          border: 'none', borderRadius: wide ? 12 : 999,
-          background: open ? 'var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.06))' : 'transparent',
-          color: 'var(--dsw-alias-label-primary, #1f1f1f)',
-          font: 'inherit', fontSize: 14, cursor: 'pointer', overflow: 'hidden',
-        },
+    /**
+     * `sidebar.panellist` 行的图标（Task 6g）。侧栏行本体/点击/选中态由 shell 负责：
+     * 它把 `{ size, active }` 传给本组件——宽栏 `size=16`、收成 56px rail 时 `size=18`；
+     * `active` 是当前 main 槽是否选中编排台。图形复用 `icon.svg` 的编排节点语义
+     * （两个上层节点 + 一个下层节点 + 连线），内联 SVG 不依赖宿主图标包。
+     *
+     * @param {{size?: number, active?: boolean}} props 侧栏图标展示参数
+     */
+    function OrchestratorPanelIcon(props) {
+      const options = props !== null && typeof props === 'object' ? props : {}
+      const size = typeof options.size === 'number' && options.size > 0 ? options.size : 16
+      const active = options.active === true
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.4,
+        strokeLinecap: 'round',
+        'aria-hidden': 'true',
+        'data-orch-icon': 'sidebar',
+        'data-orch-icon-active': active ? 'true' : 'false',
+        style: { display: 'block', width: size, height: size, flex: 'none' },
       },
-      h('span', { 'aria-hidden': 'true', style: { fontSize: 16, lineHeight: 1, flex: 'none' } }, '▦'),
-      wide
-        ? h('span', {
-          style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-        }, '编排台')
-        : null)
+      h('rect', { x: 2.5, y: 3, width: 4, height: 4, rx: 1 }),
+      h('rect', { x: 9.5, y: 3, width: 4, height: 4, rx: 1 }),
+      h('rect', { x: 6, y: 9.5, width: 4, height: 4, rx: 1 }),
+      h('path', { d: 'M4.5 7v2.5h7V7M8 9.5V11' }))
     }
 
-    // ───────────────────────── 覆盖层 CSS（只留宿主 + Task 5 面板 / FAB / 空态）─────────────────────────
-    const OVERLAY_CSS = `/* Task 6b：覆盖层只剩「承载 shadow 画布的宿主 + Task 5 的 React 面板/FAB + 空态」。
+    // ───────────────────────── 主面板 CSS（只留宿主 + Task 5 面板 / FAB / 空态）─────────────────────────
+    const OVERLAY_CSS = `/* Task 6b/6g：主面板只剩「承载 shadow 画布的宿主 + Task 5 的 React 面板/FAB + 空态」。
    画布 CSS 在 shadow root 内（原型 stage 原样复用），这里不再有第二套自绘卡片/边/小地图样式。 */
 .orch-canvas-host{position:absolute;inset:0;z-index:0;display:flex;min-width:0;min-height:0;
   pointer-events:auto;-webkit-app-region:no-drag}
 .orch-canvas-empty{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center}
-.orch-overlay{
+.orch-main{
   --orch-bg:var(--dsw-alias-bg-base,#ffffff);
   --orch-surface:var(--dsw-alias-bg-layer-1,#ffffff);
   --orch-border:var(--dsw-alias-border-l1,#e7e7e2);
@@ -3941,15 +4005,18 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
   --orch-violet:var(--dsw-alias-brand-primary,#7b61ff);
   --orch-violet-soft:color-mix(in srgb,var(--dsw-alias-brand-primary,#7b61ff) 12%,transparent);
   --orch-canvas-bg:color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 97%,var(--dsw-alias-label-primary,#1f1f1f) 3%);
-  position:fixed;inset:0;z-index:1000;display:flex;flex-direction:column;
-  min-width:0;min-height:0;background:var(--orch-bg);color:var(--orch-text);
+  /* Task 6g：主面板占满 main 槽（中间列），**不是**全屏覆盖层——
+     .mainPanel 是 flex 列，这里用相对定位 + flex:1 填满它；absolute 子元素（画布宿主/
+     面板/FAB）相对本容器定位，左上角不再压住左侧栏。 */
+  position:relative;flex:1 1 auto;width:100%;height:100%;display:flex;flex-direction:column;
+  min-width:0;min-height:0;overflow:hidden;background:var(--orch-bg);color:var(--orch-text);
   font-size:13px;line-height:1.5;pointer-events:auto;
-  /* Task 6e：覆盖层整块声明 no-drag（与 [data-window-drag-exclude] 双保险），
+  /* Task 6e/6g：主面板整块声明 no-drag（与 [data-window-drag-exclude] 双保险），
      避免 macOS 页头拖动区继续吞掉画布顶部控件的 hover/click。 */
   -webkit-app-region:no-drag;
 }
-.orch-overlay,.orch-overlay *{box-sizing:border-box}
-.orch-overlay svg{display:block;flex:none}
+.orch-main,.orch-main *{box-sizing:border-box}
+.orch-main svg{display:block;flex:none}
 .orch-btn{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:8px;
   border:1px solid var(--orch-border);background:var(--orch-surface);color:var(--orch-text-2);
   font:inherit;font-size:11px;line-height:16px;cursor:pointer;white-space:nowrap}
@@ -4060,36 +4127,46 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           }
         }, 'orchestrator: ui theme reference'))
 
-        // 1) 侧栏底部「编排台」入口（list slot，owner props 只有 `{ wide }`）。
-        ctx.effect(() => ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
-          name: 'sidebar.footer.action',
-          id: ENTRY_ID,
-          order: 40,
-        }, (entryProps) => h(EntryButton, entryProps))), 'orchestrator: sidebar footer entry')
+        // 宿主 `layout` 服务：「返回对话」/Esc 顶层要 `layout.selectPanel(null)` 回 conversation。
+        // 可能晚就绪（与 uiSession/theme 同款），用 ctx.inject 等它。
+        ctx.inject(['layout'], (scope) => scope.effect(() => {
+          layoutService = scope.layout
+          return () => { layoutService = null }
+        }, 'orchestrator: layout service'))
 
-        // 2) `shell.overlay` 全屏覆盖层（root 作用域 list slot，位于 conversation factory 树外）。
+        // 1) `main` 主面板（keyed，key = PANEL_KEY）。面板是否挂载由 shell 的 main 槽选中
+        //    决定：点侧栏「编排台」行 → `ctx.layout.selectPanel('orchestrator')`。
         //    `children` 声明是这个 entry 被注入 `SessionProvider` 的唯一前提：
         //    `scoped-slots.tsx` 的 standardKit 只在 entry.children 里出现非 root 作用域时才注入
         //    SessionProvider；声明 children 即注入 renderSlot；renderFactorySlot 对所有 entry
         //    都注入。该子槽只为注入而声明，不在 UI 里渲染（面板直接 renderFactorySlot）。
-        ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-          name: 'shell.overlay',
-          id: OVERLAY_ID,
-          order: 200,
+        ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: PANEL_KEY,
           children: { [ANCHOR_SLOT]: { kind: 'single', scope: 'session' } },
-        }, (overlayProps) => h(OverlayBoundary, null,
-          h(OverlayRoot, { ...overlayProps, sessions })))), 'orchestrator: shell overlay')
+        }, (mainProps) => h(MainPanelBoundary, null,
+          h(MainPanelRoot, { ...mainProps, sessions })))), 'orchestrator: main panel')
+
+        // 2) 侧栏面板行（`sidebar.panellist`，id 与 main key 同名）：shell 渲染行按钮 +
+        //    调 `selectPanel(id)`；行文字取 options.label，图标取这里注册的组件
+        //    （`{ size, active }`）。order 11 = 紧跟「自动化任务」（schedules，order 10）。
+        ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: PANEL_ROW.id,
+          order: PANEL_ROW.order,
+          label: () => PANEL_ROW.label,
+        }, (iconProps) => h(OrchestratorPanelIcon, iconProps))), 'orchestrator: sidebar panel row')
 
         // 3) P1 诊断（临时；Task 8 再决定去留）。只暴露布尔/名称/节点 id，不暴露会话 id。
         window.__orchP1 = {
           version: '0.2.0-p1',
-          entryId: ENTRY_ID,
-          overlayId: OVERLAY_ID,
+          panelKey: PANEL_KEY,
+          panelRow: { id: PANEL_ROW.id, order: PANEL_ROW.order, label: PANEL_ROW.label },
           state: () => {
             const state = panelStore.state
             const visibility = derivePanelVisibilityInlined(state)
             return {
-              surface: 'shell.overlay',
+              surface: PANEL_SURFACE,
               overlayOpen: state.overlayOpen,
               selectedNodeId: state.selectedNodeId,
               open: state.open,
@@ -4130,16 +4207,18 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
               fabVisible: visibility.fabVisible,
               tab: state.tab,
               node: state.selectedNodeId,
-              surface: 'shell.overlay',
+              surface: PANEL_SURFACE,
               nativeChat: true,
               approval: 'placeholder',
               permission: 'pinned',
             }
           },
           dispatch: (action) => dispatchPanel(action),
+          /** 「返回对话」/Esc 顶层：回 conversation 面板（自动化复测/单测用真实退出路径）。 */
+          backToConversation: () => exitToConversation(),
           /** 200 节点性能基准（合成 fixture，不落库）；传 0 清除。 */
           perf: (count) => (perfRunner === null
-            ? Promise.resolve({ ok: false, reason: 'overlay-not-mounted' })
+            ? Promise.resolve({ ok: false, reason: 'main-panel-not-mounted' })
             : perfRunner(count)),
           errors: diag.errors,
         }

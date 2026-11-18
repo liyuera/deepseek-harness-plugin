@@ -8,8 +8,8 @@
  * 状态形状（照原型 v0.4 的 `.chatpanel` / `.chatfab`）：
  *
  *   {
- *     overlayOpen: false,        // shell.overlay 是否可见
- *     selectedNodeId: null,      // 当前选中节点（覆盖层关闭后保留，重开恢复面板）
+ *     overlayOpen: false,        // 编排台 surface 是否打开（Task 6g 后 = main 面板是否挂载）
+ *     selectedNodeId: null,      // 当前选中节点（离开主面板后保留，重进恢复面板）
  *     open: false,               // 面板是否「打开」（无选中时永远 false）
  *     collapsed: false,          // 面板打开但收起成 FAB（保持 mounted，不 release 会话）
  *     emptyHidden: false,        // 无选中时的空态面板收起成 FAB（保持 mounted，不 release）
@@ -21,12 +21,12 @@
  *       有选中 → open 保持 true、collapsed=true（对话 tab 保持 mounted，**不** release）；
  *       无选中 → `emptyHidden:true`（空态面板也保持 mounted，不 release）；
  *     FAB 在两种情况下都出现，点击 FAB = `expand` 恢复面板（有选中 open=true；无选中 emptyHidden=false）；
- *   - **只有关闭覆盖层**（`close-overlay` / 返回对话 / Esc 级联到关层）才 unmount 面板并 release 会话；
+ *   - **只有离开编排台主面板**（`close-overlay` / 返回对话 / Esc 级联到顶层）才 unmount 面板并 release 会话；
  *   - `close-panel` 为旧 action，语义等同于 `collapse`（保留兼容，不再有独立 release 路径）；
  *   - `collapse` 对无选中是「隐藏空态面板」，对有选中是「collapsed=true」；均不 release 会话；
  *   - `select` 选中即打开面板：重置 `collapsed`、`emptyHidden`、`tab:'chat'`；
  *   - `deselect` 清空选中并关闭面板（回到 no-selection 空态；画布点空白 / Task 6 用）；
- *   - `close-overlay` 同时隐藏面板，但保留 selected（重开覆盖层时恢复上次节点面板）。
+ *   - `close-overlay` 同时隐藏面板，但保留 selected（重进主面板时恢复上次节点面板）。
  */
 
 /** 覆盖层的初始面板状态（overlay 关闭、无选中）。 */
@@ -112,11 +112,11 @@ export function reducePanel(state, action) {
  * 面板可见性派生（reducer 之外的纯派生；client 内联同款，测试与 `__orchP1` 诊断共用一套规则）：
  *
  *   - `panelHidden`：无选中时看 `emptyHidden`（空态面板收起），有选中时看 `open/collapsed`；
- *   - `panelVisible`：覆盖层打开且面板没有隐藏；
- *   - `fabVisible`：覆盖层打开且面板隐藏就显示（**不要求有选中**）——头部唯一「关闭」按钮
+ *   - `panelVisible`：编排台 surface 打开（主面板挂载）且面板没有隐藏；
+ *   - `fabVisible`：surface 打开且面板隐藏就显示（**不要求有选中**）——头部唯一「关闭」按钮
  *     收起后，空态面板也要能通过 FAB 恢复（用户 2026-11-18 明确语义）。
  *
- * 收起（header 关闭 / `collapse`）保持对话 tab mounted（不 release）；只有关闭覆盖层
+ * 收起（header 关闭 / `collapse`）保持对话 tab mounted（不 release）；只有离开主面板
  * （`close-overlay`）才 unmount 面板并 release。FAB 的 `expand` 两种状态都能恢复。
  *
  * @param {object} state 面板状态（形状见文件头）
