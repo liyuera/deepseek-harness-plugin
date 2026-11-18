@@ -39,7 +39,7 @@ test('orch_project create/list/open', async () => {
   assert.equal((await handlers.project({ action: 'open', projectId: 'missing' }, workspace)).code, 'unknown-project')
 })
 
-test('orch_node create root then child; update; has-children; unauthorized workspace', async () => {
+test('orch_node create root then child; partial update; has-children; unauthorized workspace', async () => {
   const { handlers } = harness()
   await handlers.project({ action: 'create', name: '演示', cwd: '/tmp/demo' }, workspace)
   const projectId = (await handlers.project({ action: 'list' }, workspace)).data.projects[0].id
@@ -55,13 +55,19 @@ test('orch_node create root then child; update; has-children; unauthorized works
     node: { id: 'ph', kind: 'phase', name: '阶段', parentId: 'root' },
   }, workspace)
   assert.equal(phase.ok, true)
+
+  // update 是 merge 语义：只发改动字段（不重发 kind/name）也应成功并保留原值。
   const updated = await handlers.node({
     action: 'update',
     projectId,
-    node: { id: 'ph', kind: 'phase', name: '阶段（改）', parentId: 'root' },
+    node: { id: 'ph', status: 'running', acceptance: ['验收一'] },
   }, workspace)
   assert.equal(updated.ok, true)
-  assert.equal(updated.data.node.name, '阶段（改）')
+  assert.equal(updated.data.node.kind, 'phase')
+  assert.equal(updated.data.node.name, '阶段')
+  assert.equal(updated.data.node.status, 'running')
+  assert.deepEqual(updated.data.node.acceptance, ['验收一'])
+
   assert.equal((await handlers.node({ action: 'delete', projectId, nodeId: 'root', cascade: false }, workspace)).code, 'has-children')
 
   // 归属校验：另一个工作区既看不到项目，也不能按 id 读写它。
@@ -71,7 +77,45 @@ test('orch_node create root then child; update; has-children; unauthorized works
   assert.equal((await handlers.node({ action: 'delete', projectId, nodeId: 'ph' }, other)).code, 'unknown-project')
 })
 
-test('tool definitions resolve the workspace from exec.agent', async () => {
+test('orch_node create is strict: required fields, no upsert, update needs an existing node', async () => {
+  const { handlers } = harness()
+  await handlers.project({ action: 'create', name: '演示' }, workspace)
+  const projectId = (await handlers.project({ action: 'list' }, workspace)).data.projects[0].id
+  await handlers.node({ action: 'create', projectId, node: { id: 'root', kind: 'project', name: '演示' } }, workspace)
+  await handlers.node({ action: 'create', projectId, node: { id: 'ph', kind: 'phase', name: '阶段', parentId: 'root' } }, workspace)
+
+  // create 缺少 kind/name → invalid-node（JSON Schema 故意把两者留作可选，
+  // 以便 update 只发改动字段；必填在这里由 handler 负责）。
+  for (const node of [{ id: 'x', name: '缺 kind' }, { id: 'x', kind: 'phase' }]) {
+    const created = await handlers.node({ action: 'create', projectId, node }, workspace)
+    assert.equal(created.code, 'invalid-node')
+  }
+
+  // create 已存在 id → duplicate-id（不静默 upsert 覆盖原节点）。
+  const duplicate = await handlers.node({
+    action: 'create',
+    projectId,
+    node: { id: 'ph', kind: 'phase', name: '覆盖试试', parentId: 'root' },
+  }, workspace)
+  assert.equal(duplicate.code, 'duplicate-id')
+  assert.equal((await handlers.node({ action: 'delete', projectId }, workspace)).code, 'invalid-arguments')
+  const stored = await handlers.node({
+    action: 'update',
+    projectId,
+    node: { id: 'ph' },
+  }, workspace)
+  assert.equal(stored.data.node.name, '阶段')
+
+  // update 不存在的节点 → unknown-node。
+  const missing = await handlers.node({
+    action: 'update',
+    projectId,
+    node: { id: 'ghost', status: 'done' },
+  }, workspace)
+  assert.equal(missing.code, 'unknown-node')
+})
+
+test('tool definitions resolve the workspace from exec.agent and reject unknown args', async () => {
   const store = createStore(fakeDomain())
   const definitions = makeToolDefinitions({
     store,
@@ -86,11 +130,17 @@ test('tool definitions resolve the workspace from exec.agent', async () => {
     assert.equal(definition.parameters.additionalProperties, false)
     assert.equal(typeof definition.execute, 'function')
   }
+  const nodeTool = definitions.find((definition) => definition.name === 'orch_node')
+  // kind/name 不是 schema 必填（update 只发改动字段），由 handler 在 create 时校验。
+  assert.equal(nodeTool.parameters.properties.node.required, undefined)
 
   const project = definitions.find((definition) => definition.name === 'orch_project')
   const exec = { agent: { id: 'driver-1', session: { header: { cwd: '/tmp/demo' } } } }
   assert.equal((await project.execute({ action: 'create', name: '演示' }, exec)).ok, true)
   assert.equal((await project.execute({ action: 'list' }, exec)).data.projects.length, 1)
+  // 宿主普通注册不做参数预校验：execute 自己拒绝未知字段（含嵌套 node 字段）。
+  assert.equal((await project.execute({ action: 'list', bogus: 1 }, exec)).code, 'invalid-arguments')
+  assert.equal((await nodeTool.execute({ action: 'list', node: { bogus: 1 } }, exec)).code, 'invalid-arguments')
   // 没有调用方 agent（工具上下文缺失）时返回静态错误码，而不是抛。
   const missing = await project.execute({ action: 'list' }, {})
   assert.equal(missing.ok, false)

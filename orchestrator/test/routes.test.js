@@ -98,6 +98,13 @@ test('static 400/404 errors: unknown action, bad node data, cross-workspace proj
     body: { action: 'create', projectId, node: { id: 'root', kind: 'project', name: '演示' } },
   })
   assert.equal(root.status, 200)
+  // 已存在的 id 再 create → 409，不静默 upsert。
+  const duplicate = await call(routes.node, {
+    sessionId: 'driver-1',
+    body: { action: 'create', projectId, node: { id: 'root', kind: 'project', name: '覆盖试试' } },
+  })
+  assert.equal(duplicate.status, 409)
+  assert.equal((await bodyOf(duplicate)).code, 'duplicate-id')
   const orphan = await call(routes.node, {
     sessionId: 'driver-1',
     body: { action: 'create', projectId, node: { id: 'orphan', kind: 'phase', name: '孤儿', parentId: 'missing' } },

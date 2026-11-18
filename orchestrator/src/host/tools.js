@@ -16,11 +16,14 @@
  * The workspace is the calling agent's session header cwd (`exec.agent.session
  * .header.cwd` + `exec.agent.id` as sessionId, wired in `index.js`). Every
  * project lookup asserts `project.cwd === workspace.cwd`, so one workspace can
- * never read or write another workspace's project by guessing its id. Tool
- * arguments are validated twice on purpose: the host enforces the registered
- * JSON Schema (`additionalProperties:false`, real types) before dispatch, and
- * the handlers re-check the minimal fields they depend on so the same functions
- * stay safe when called directly (tests, future routes).
+ * never read or write another workspace's project by guessing its id.
+ *
+ * The handlers are the real validation boundary: DSH's ordinary
+ * `tools.register` path does NOT pre-validate arguments (see the P0 probe and
+ * `mr-loop/src/host/tools.js`), so `execute` rejects unknown fields itself and
+ * the handlers re-check every field they depend on. The registered JSON Schema
+ * still declares the accepted shape and `additionalProperties:false` (for
+ * clients that validate it, and as machine-readable documentation).
  */
 import { NODE_KINDS, NODE_STATUSES } from './domain.js'
 
@@ -59,7 +62,7 @@ const nodeInputSchema = objectSchema({
   order: { type: 'number', description: '同级排序' },
   chatSessionId: { ...nullableString, description: '节点会话 id' },
   chatParentSessionId: { ...nullableString, description: '节点会话的父会话 id' },
-}, ['kind', 'name'])
+})
 
 /** Parameters registered with the host; also the shape the model sees. */
 export const TOOL_PARAMETERS = Object.freeze({
@@ -183,12 +186,17 @@ export function makeToolHandlers({ store } = {}) {
           const result = await store.putNode({ ...existing, ...body, projectId })
           return result.ok ? { ok: true, data: { node: result.node } } : result
         }
-        const candidate = {
-          ...body,
-          projectId,
-          id: nonEmptyString(body.id) ? body.id : nextId('node'),
+        // create: `kind`/`name` are required here even though the JSON Schema
+        // leaves them optional (an update must be able to send only the fields
+        // it changes; the schema cannot express that condition).
+        if (!nonEmptyString(body.kind) || !nonEmptyString(body.name)) {
+          return fail('invalid-node', '创建节点需要 kind 和 name')
         }
-        const result = await store.putNode(candidate)
+        const id = nonEmptyString(body.id) ? body.id : nextId('node')
+        if (store.getNode(projectId, id) !== undefined) {
+          return fail('duplicate-id', `节点 id 已存在：${id}`)
+        }
+        const result = await store.putNode({ ...body, projectId, id })
         return result.ok ? { ok: true, data: { node: result.node } } : result
       }
 
@@ -228,6 +236,16 @@ const text = (value) => [{
   text: typeof value === 'string' ? value : JSON.stringify(value, null, 2),
 }]
 
+/** Reject unknown arguments; the host's ordinary registration path does not do it for us. */
+const unknownArgument = (parameters, args) => {
+  if (!isPlainObject(args)) return null
+  const allowed = new Set(Object.keys(parameters?.properties ?? {}))
+  for (const key of Object.keys(args)) {
+    if (!allowed.has(key)) return key
+  }
+  return null
+}
+
 /**
  * Build the host tool definitions (`ctx.tools.register` input).
  *
@@ -256,6 +274,13 @@ export function makeToolDefinitions({ store, workspaceOf } = {}) {
       }
       if (workspace === undefined || workspace === null) {
         return fail('workspace-unavailable', '当前调用缺少会话工作区')
+      }
+      const unknown = unknownArgument(parameters, args)
+      if (unknown !== null) return fail('invalid-arguments', `未知参数：${unknown}`)
+      const nested = parameters?.properties?.node
+      if (nested !== undefined && isPlainObject(args?.node)) {
+        const unknownNode = unknownArgument(nested, args.node)
+        if (unknownNode !== null) return fail('invalid-arguments', `未知节点参数：${unknownNode}`)
       }
       try {
         return await invoke(args, workspace)

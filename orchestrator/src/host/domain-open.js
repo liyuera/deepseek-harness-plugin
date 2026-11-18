@@ -15,17 +15,19 @@
  * context is fresh per fiber, so a failed open is cached only for the fiber
  * that produced it.
  *
- * Two bare specifiers are imported here and declared in the bundle's
- * `peerDependencies`: `zod` (durable record validation) and
- * `@deepseek-ai/dsh-storage-domain` (`defineDomain`). The running DSH host
- * resolves both from its own installation, which is what keeps error identity
- * and schema behavior on the host copy. The schema declarations themselves live
- * in the dependency-free `domain-schema.js`, so the Electron-as-node verifier
- * can rebuild the exact same spec (see `scripts/verify-domain-schema.mjs`).
+ * The domain declaration needs the host's `zod` and
+ * `@deepseek-ai/dsh-storage-domain` (both are declared as peer dependencies).
+ * They are imported LAZILY (`hostDomainDeclaration()`), never at module load:
+ * plain Node cannot resolve those bare specifiers, and a static import would
+ * make this module — and its single-flight/retry/close logic — untestable under
+ * `node --test`. Tests inject a sentinel `spec` instead (see
+ * `openDomain(storageCtx, options)`), while `index.js` passes nothing and gets
+ * the real host declaration on the first open.
+ *
+ * The schema declarations themselves live in the dependency-free
+ * `domain-schema.js`, so the Electron-as-node verifier rebuilds the exact same
+ * spec with the installed app.asar's own zod/defineDomain.
  */
-import { defineDomain } from '@deepseek-ai/dsh-storage-domain'
-import { z } from 'zod'
-
 import {
   DOMAIN_NAME,
   DOMAIN_VERSION,
@@ -36,15 +38,9 @@ import {
 
 export { DOMAIN_NAME, DOMAIN_VERSION, TABLE_NAMES }
 
-/** `already-open` retry budget for a fiber racing its predecessor's close. */
-const OPEN_ATTEMPTS = 10
-const OPEN_RETRY_MS = 100
-
-/** The exact schemas the domain declaration uses (exported for diagnostics/tests). */
-export const domainSchemas = buildValueSchemas({ z })
-
-/** The single declaration instance shared by every open of this domain. */
-export const domainSpec = buildDomainSpec({ z, defineDomain, schemas: domainSchemas })
+/** Default `already-open` retry budget for a fiber racing its predecessor's close. */
+export const OPEN_ATTEMPTS = 10
+export const OPEN_RETRY_MS = 100
 
 /** Per-caller open state; `pending` caches both a success and a failure. */
 const openStates = new WeakMap()
@@ -53,14 +49,62 @@ const handleOwners = new WeakMap()
 /** Handles already closed through this module; repeat closes are no-ops. */
 const closedHandles = new WeakSet()
 
+let hostDeclarationPromise
+let hostDeclaration
+
+/**
+ * Lazily import the host's peer dependencies and build the domain declaration
+ * once per module instance. A rejection is cached: a broken host import will
+ * not be retried on every open.
+ *
+ * @returns {Promise<{z: object, defineDomain: Function, schemas: object, spec: object}>}
+ */
+export function hostDomainDeclaration() {
+  if (hostDeclaration !== undefined) return Promise.resolve(hostDeclaration)
+  hostDeclarationPromise ??= (async () => {
+    const [zodModule, domainModule] = await Promise.all([
+      import('zod'),
+      import('@deepseek-ai/dsh-storage-domain'),
+    ])
+    hostDeclaration = makeDomainDeclaration({
+      z: zodModule.z,
+      defineDomain: domainModule.defineDomain,
+    })
+    return hostDeclaration
+  })()
+  return hostDeclarationPromise
+}
+
+/**
+ * Build one declaration from an injected dependency pair (host imports, or a
+ * test's zod/defineDomain doubles).
+ *
+ * @param {{z: object, defineDomain: Function}} deps
+ * @returns {{schemas: object, spec: object}}
+ */
+export function makeDomainDeclaration({ z, defineDomain } = {}) {
+  if (typeof defineDomain !== 'function') {
+    throw new TypeError('makeDomainDeclaration({ defineDomain }) requires the storage-domain defineDomain helper')
+  }
+  const schemas = buildValueSchemas({ z })
+  const spec = buildDomainSpec({ z, defineDomain, schemas })
+  return { schemas, spec }
+}
+
 /**
  * Open the `orchestrator` domain once per plugin fiber.
  *
  * @param {object} storageCtx context that carries `storageDomain` (the
  *   `ctx.inject(['storageDomain', ...])` child context), or the facility itself
+ * @param {object} [options] test seams; `index.js` passes nothing
+ * @param {object} [options.spec] prebuilt domain spec (skips the host import)
+ * @param {object} [options.z] zod namespace + `options.defineDomain` to build a spec
+ * @param {number} [options.openAttempts] retry budget override
+ * @param {number} [options.openRetryMs] retry delay override
+ * @param {(ms: number) => Promise<void>} [options.delay] delay override
  * @returns {Promise<{domain: object, openedAt: number}>} the opened domain handle
  */
-export function openDomain(storageCtx) {
+export function openDomain(storageCtx, options = {}) {
   const facility = facilityOf(storageCtx)
   if (facility === undefined) {
     return Promise.reject(domainFailure('storage-service', 'ctx.storageDomain 服务不可用'))
@@ -75,7 +119,8 @@ export function openDomain(storageCtx) {
   // `pending` stays assigned on failure, so the rejection is cached for this
   // fiber and later requests do not retry a broken medium.
   state.pending = (async () => {
-    const domain = await openWithRetry(facility)
+    const declaration = await resolveDeclaration(options)
+    const domain = await openWithRetry(facility, declaration.spec, options)
     const handle = { domain, openedAt: Date.now() }
     handleOwners.set(handle, storageCtx)
     return handle
@@ -86,8 +131,8 @@ export function openDomain(storageCtx) {
 
 /**
  * Close a handle returned by {@link openDomain}. Idempotent: a second close of
- * the same handle (or a handle whose close already failed and was retried) is a
- * no-op, and a fresh fiber is free to open the domain again.
+ * the same handle is a no-op, and a fresh fiber is free to open the domain
+ * again.
  *
  * @param {object|undefined} handle result of `openDomain()`
  * @returns {Promise<void>}
@@ -135,15 +180,37 @@ function facilityOf(storageCtx) {
   }
 }
 
-async function openWithRetry(facility) {
+async function resolveDeclaration(options) {
+  if (options !== null && options !== undefined && typeof options === 'object') {
+    if (options.spec !== undefined) return { spec: options.spec }
+    if (options.z !== undefined && options.defineDomain !== undefined) {
+      return makeDomainDeclaration(options)
+    }
+  }
+  return hostDomainDeclaration()
+}
+
+function retryOptions(options) {
+  const attempts = Number.isInteger(options?.openAttempts) && options.openAttempts > 0
+    ? options.openAttempts
+    : OPEN_ATTEMPTS
+  const retryMs = Number.isFinite(options?.openRetryMs) && options.openRetryMs >= 0
+    ? options.openRetryMs
+    : OPEN_RETRY_MS
+  const delayFn = typeof options?.delay === 'function' ? options.delay : delay
+  return { attempts, retryMs, delayFn }
+}
+
+async function openWithRetry(facility, spec, options) {
+  const { attempts, retryMs, delayFn } = retryOptions(options)
   let lastError
-  for (let attempt = 1; attempt <= OPEN_ATTEMPTS; attempt += 1) {
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      return await facility.open(domainSpec)
+      return await facility.open(spec)
     } catch (error) {
       lastError = error
-      if (error?.code !== 'already-open' || attempt === OPEN_ATTEMPTS) break
-      await delay(OPEN_RETRY_MS)
+      if (error?.code !== 'already-open' || attempt === attempts) break
+      await delayFn(retryMs)
     }
   }
 

@@ -190,11 +190,15 @@ export function makeRouteHandlers({ store, lookupWorkspace } = {}) {
         if (existing === undefined) return staticError(404, 'unknown-node', '节点不存在')
         input = { ...existing, ...payload.node, projectId }
       } else {
-        input = {
-          ...payload.node,
-          projectId,
-          id: nonEmptyString(payload.node.id) ? payload.node.id : `node-${Date.now().toString(36)}-${uniqueSuffix()}`,
+        const id = nonEmptyString(payload.node.id)
+          ? payload.node.id
+          : `node-${Date.now().toString(36)}-${uniqueSuffix()}`
+        // create never upserts: a client-supplied id that already exists is a
+        // conflict, not a silent overwrite of another node's record.
+        if (store.getNode(projectId, id) !== undefined) {
+          return staticError(409, 'duplicate-id', '节点 id 已存在')
         }
+        input = { ...payload.node, projectId, id }
       }
       const result = await store.putNode(input)
       return result.ok ? ok({ node: result.node }) : storeError(400, result)
