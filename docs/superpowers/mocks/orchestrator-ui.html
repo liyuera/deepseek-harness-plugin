@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>编排台 · UI 原型 v3</title>
+<title>编排台 · UI 原型 v4</title>
 <script>try{const q=new URLSearchParams(location.search).get("theme");const sys=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.dataset.theme=(q==="dark"||q==="light")?q:sys;document.documentElement.dataset.themeMode=q?"manual":"auto"}catch(e){}</script>
 <style>
 /* ============================================================
-   编排台 UI 原型 v3（2026-11-17 评审后同步）
+   编排台 UI 原型 v4（2026-11-18 U5 同步；画布视觉与 v3 相同）
    - 画布：无限面板 / 横向树 / 平移缩放 / 小地图 / 层级参考线
    - 节点：大卡片，关键信息全部可见；按钮只有 对话 / 详情
    - 右侧：悬浮 DSH 风格对话面板，可缩到右下角 FAB
@@ -16,6 +16,11 @@
            / 键盘选中 / 面板收起 inert / 三轴 data-* / 搜索循环 / 折叠选中上移
            / 折叠胶囊完整外挂（内容裁剪下移到 .body，卡片 overflow:visible）
            / 卡片高度按内容自适应（含动作行），对话-详情 不再被裁
+   - v0.4（U5）：画布 = shell.overlay 覆盖层（data-surface）
+           / 面板「对话」tab = 100% 原生 DSH Chat（data-native-chat 徽标）
+           / 工具栏「返回对话」退出覆盖层 / 左栏「编排台」入口
+           / 详情 tab 补审批面占位（data-approval="placeholder"）
+           / 取消「编排台」view tab（画布不再占 conversation.view）
    ============================================================ */
 :root{
   --bg:#ffffff; --bg-app:#f6f6f4; --bg-side:#f2f2ef; --bg-canvas:#fafaf8;
@@ -261,6 +266,9 @@ html[data-theme="dark"] .iconbtn:hover{background:rgba(255,255,255,.06)}
 .statuschip.done{background:var(--green-soft);color:var(--green)}
 .statuschip.stale{background:var(--amber-soft);color:var(--amber)}
 .statuschip.blocked{background:var(--red-soft);color:var(--red)}
+/* v0.4：面板「对话」tab 体由宿主原生 Chat 渲染 */
+.cp-badge{flex:none;align-self:flex-start;margin-top:1px;font-size:9.5px;line-height:15px;padding:0 6px;border-radius:5px;
+  background:var(--green-soft);color:var(--green);font-weight:650;letter-spacing:.02em}
 .cp-btn{width:24px;height:24px;border-radius:6px;color:var(--text-3);display:flex;align-items:center;justify-content:center}
 .cp-btn:hover{background:rgba(0,0,0,.05);color:var(--text)}
 html[data-theme="dark"] .cp-btn:hover{background:rgba(255,255,255,.07)}
@@ -300,6 +308,9 @@ html[data-theme="dark"] .cp-body::-webkit-scrollbar-thumb{background:rgba(255,25
 .check .b{flex:none;color:var(--green)}
 .scopelist{display:flex;flex-direction:column;gap:3px}
 .scopelist code{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);padding:2px 6px;border-radius:5px;color:var(--text-2);width:fit-content}
+.apvnote{font-size:11.5px;line-height:1.6;color:var(--text-2)}
+.apvnote code{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);padding:1px 4px;border-radius:4px}
+.tbtn[disabled]{opacity:.55;cursor:not-allowed}
 .depchips{display:flex;flex-wrap:wrap;gap:4px}
 .evidence{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--text-2)}
 .evidence .stat{font-family:var(--mono);font-size:10.5px}
@@ -316,6 +327,25 @@ html[data-theme="dark"] .cp-body::-webkit-scrollbar-thumb{background:rgba(255,25
 .send{width:26px;height:26px;border-radius:8px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center}
 .send svg{width:13px;height:13px}
 .tiny{font-size:10px;color:var(--text-3)}
+
+/* ---------------- v0.4：覆盖层入口 / 退出 / 关闭示意 ---------------- */
+.overlay-exit{display:flex;align-items:center;gap:4px;font-size:11px;padding:4px 10px;border-radius:8px;border:1px solid var(--border);
+  background:var(--card);color:var(--text-2);box-shadow:var(--shadow-float);white-space:nowrap}
+.overlay-exit svg{width:12px;height:12px}
+.overlay-exit:hover{color:var(--text);border-color:var(--border-strong)}
+.overlay-notice{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(6px);z-index:110;background:var(--card);border:1px solid var(--border);
+  box-shadow:var(--shadow-panel);border-radius:9px;padding:6px 12px;font-size:11px;color:var(--text-2);opacity:0;pointer-events:none;
+  transition:opacity .16s,transform .16s;max-width:calc(100% - 40px);text-align:center;line-height:1.5}
+.overlay-notice.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.side-foot .foot-entry{display:flex;align-items:center;gap:4px;padding:3px 7px;border-radius:6px;color:var(--text-2);font-size:11px}
+.side-foot .foot-entry:hover{background:rgba(0,0,0,.05);color:var(--text)}
+html[data-theme="dark"] .side-foot .foot-entry:hover{background:rgba(255,255,255,.06)}
+.native-mock{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:var(--bg-app);padding:24px}
+.native-mock[hidden]{display:none}
+.nm-card{max-width:440px;text-align:center;background:var(--card);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow-panel);padding:22px 24px}
+.nm-card .nm-title{font-size:14px;font-weight:650;color:var(--text)}
+.nm-card .nm-sub{font-size:11px;color:var(--text-3);margin-top:4px}
+.nm-card p{font-size:12px;line-height:1.7;color:var(--text-2);margin:10px 0 14px}
 
 /* 右键菜单 / 快捷键面板 */
 .menu{position:fixed;z-index:90;background:var(--card);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow-panel);padding:5px;min-width:186px}
@@ -378,23 +408,22 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       <div class="session"><span class="grow">插件市场调研</span><span class="when">3 天</span></div>
       <div class="session"><span class="grow">wx-mp 截图工具排错</span><span class="when">上周</span></div>
     </div>
-    <div class="side-foot"><span>⌘</span><span>新会话</span><span style="flex:1"></span><span>设置</span></div>
+    <div class="side-foot"><span>⌘</span><span>新会话</span><span style="flex:1"></span><button class="foot-entry" data-action="open-overlay" title="编排台（shell.overlay 覆盖层）">▦ 编排台</button><span>设置</span></div>
   </aside>
 
   <main class="main">
     <div class="tabsbar">
       <div class="crumb"><span class="t">长任务编排系统</span><span class="sep">/</span><span>会员中心 2.0</span></div>
       <div class="viewtabs">
-        <button class="viewtab">对话</button>
+        <button class="viewtab on">对话</button>
         <button class="viewtab">轨迹</button>
-        <button class="viewtab on">编排台</button>
         <button class="viewtab">统计</button>
       </div>
       <div class="spacer"></div>
       <span class="chip-mini" id="tipChip">画布：拖动平移 · ⌘/Ctrl+滚轮缩放 · 右键菜单</span>
     </div>
 
-    <div class="stage" id="stage">
+    <div class="stage" id="stage" data-surface="shell.overlay">
       <div id="viewport">
         <div id="world"><div id="worldInside">
           <svg id="edges"></svg>
@@ -433,6 +462,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           <button class="fchip" data-f="blocked">异常</button>
           <button class="fchip" data-f="done">完成</button>
         </div>
+        <button class="overlay-exit" data-action="close-overlay" title="关闭覆盖层，回到原生会话（Esc）"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13 8H3M7 4 3 8l4 4"/></svg>返回对话</button>
         <div class="toolgroup">
           <button class="iconbtn on" id="gridBtn" title="网格"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 6h12M2 10h12M6 2v12M10 2v12"/></svg></button>
           <button class="iconbtn on" id="depBtn" title="关联线"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6.5 9.5 9.5 6.5M5 11.5l-1 1a2.4 2.4 0 0 1-3.4-3.4l2.2-2.2A2.4 2.4 0 0 1 6.2 7M11 4.5l1-1a2.4 2.4 0 0 1 3.4 3.4l-2.2 2.2a2.4 2.4 0 0 1-3.4 0"/></svg></button>
@@ -477,6 +507,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             <h3 id="cpTitle">会员资料接口</h3>
             <div class="sub"><span id="cpKind">api · L3 · worker</span><span class="statuschip" id="cpStatus">运行中 02:41</span></div>
           </div>
+          <span class="cp-badge" data-native-chat="true" title="面板「对话」tab 由宿主原生 DSH Chat 渲染：消息/输入/流式/工具行全部宿主负责">原生 Chat</span>
           <button class="cp-btn" id="cpMin" title="收起到底部"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3.5 8h9"/></svg></button>
           <button class="cp-btn" id="cpClose" title="关闭"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
         </div>
@@ -484,7 +515,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           <button class="cptab on" data-t="chat" role="tab" aria-selected="true">对话</button>
           <button class="cptab" data-t="detail" role="tab" aria-selected="false">详情</button>
           <span style="flex:1"></span>
-          <span class="tiny" id="cpHint">作用域：本节点</span>
+          <span class="tiny" id="cpHint">原生 DSH 对话 · 本节点</span>
         </div>
         <div class="cp-body" id="cpBody"></div>
         <div class="cp-composer">
@@ -517,6 +548,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           <div class="sc-row"><span>搜索</span><kbd>/</kbd></div>
           <div class="sc-row"><span>打开 / 收起对话面板</span><kbd>O</kbd></div>
           <div class="sc-row"><span>取消选中 → 收起面板</span><kbd>Esc</kbd></div>
+          <div class="sc-row"><span>关闭覆盖层（回原生会话）</span><span><kbd>Esc</kbd> / 工具栏「返回对话」</span></div>
           <div class="sc-row"><span>显示本快捷键</span><kbd>?</kbd></div>
           <div class="sc-row"><span>双击节点</span><span>直接打开对话</span></div>
           <div class="sc-row"><span>右键节点 / 空白</span><span>上下文菜单</span></div>
@@ -534,6 +566,18 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         </div>
       </div>
     </div>
+
+    <!-- v0.4：关闭覆盖层后的原生会话占位（原型示意；真实产品里是宿主对话视图） -->
+    <div class="native-mock" id="nativeMock" hidden>
+      <div class="nm-card">
+        <div class="nm-title">长任务编排系统</div>
+        <div class="nm-sub">覆盖层已关闭 · 原生 DSH 会话（原型示意）</div>
+        <p>画布与面板随覆盖层一起卸载并 release 会话；<br/>原生会话历史与 composer 由宿主原样渲染。点左栏「编排台」可重新打开。</p>
+        <button class="tbtn primary" data-action="open-overlay">重新打开编排台</button>
+      </div>
+    </div>
+
+    <div class="overlay-notice" id="overlayNotice" role="status" aria-live="polite"></div>
   </main>
 </div>
 
@@ -1239,6 +1283,11 @@ function renderDetail(n){
         <span class="k">上游</span><span class="v">${(n.deps||[]).map(x=>byId[x]?byId[x].title:x).join('、')||'—'}</span>
         <span class="k">下游</span><span class="v">${NODES.filter(x=>(x.deps||[]).includes(n.id)).map(x=>x.title).join('、')||'—'}</span>
       </div></div>
+      <div class="dsec" data-approval="placeholder">
+        <div class="h">审批</div>
+        <div class="apvnote">唯一审批面：计划 / 门禁 / 影响审批都在此处（P1 只读占位，P2 接 <code>sys:plan-approval-v*</code>）。</div>
+        <button class="tbtn" data-action="approve-plan" disabled aria-disabled="true" title="P1 占位，暂不可用">批准计划（占位）</button>
+      </div>
       <button class="tbtn" data-goto-parent="1">查看父节点</button>
     </div>`;
     return;
@@ -1261,6 +1310,11 @@ function renderDetail(n){
     <div class="dsec"><div class="h">证据</div><div class="evidence"><span class="stat">${d.evidence.files} 文件</span><span class="stat add">+${d.evidence.add}</span><span class="stat del">−${d.evidence.del}</span></div>
       <div class="kv">${d.evidence.checks.map(c=>`<span class="k">验收</span><span class="v">${c}</span>`).join('')}</div>
     </div>
+    <div class="dsec" data-approval="placeholder">
+      <div class="h">审批</div>
+      <div class="apvnote">唯一审批面：计划 / 门禁 / 影响审批都在此处（P1 只读占位，P2 接 <code>sys:plan-approval-v*</code>）。</div>
+      <button class="tbtn" data-action="approve-plan" disabled aria-disabled="true" title="P1 占位，暂不可用">批准计划（占位）</button>
+    </div>
     <button class="tbtn" data-action="retry">重新派发</button>
   </div>`;
   body.querySelectorAll('[data-goto]').forEach(el=>el.onclick=()=>select(el.dataset.goto));
@@ -1270,6 +1324,43 @@ document.getElementById('cpClose').onclick=minimizePanel;
 document.getElementById('chatFab').onclick=()=>{restorePanel();renderPanel()};
 document.getElementById('clearScope').onclick=()=>{const n=byId[selected];if(n)document.getElementById('scopePill').innerHTML=`● ${n.title}`};
 document.querySelectorAll('.cptab').forEach(b=>b.onclick=()=>{if(!selected)return;panelTab=b.dataset.t;renderPanel()});
+
+/* ============================================================
+   v0.4：shell.overlay 覆盖层开/关（原型示意，状态进 DX API）
+   ============================================================ */
+let overlayOpen=true,noticeTimer=null;
+const stageEl=document.getElementById('stage');
+const nativeMock=document.getElementById('nativeMock');
+const overlayNotice=document.getElementById('overlayNotice');
+function showOverlayNotice(text){
+  overlayNotice.textContent=text;overlayNotice.classList.add('show');
+  clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>overlayNotice.classList.remove('show'),3000);
+}
+function getSurface(){
+  return {surface:'shell.overlay',open:overlayOpen,entry:'sidebar.footer.action',nativeChat:true,approval:'placeholder'};
+}
+function closeOverlay(){
+  if(overlayOpen){
+    overlayOpen=false;
+    stageEl.hidden=true;nativeMock.hidden=false;
+    showOverlayNotice('已关闭覆盖层（shell.overlay，release 面板会话）→ 回到原生会话；点左栏「编排台」重新打开');
+  }else{
+    showOverlayNotice('覆盖层已关闭：当前是原生 DSH 会话（原型示意）');
+  }
+  return getSurface();
+}
+function openOverlay(){
+  overlayOpen=true;
+  stageEl.hidden=false;nativeMock.hidden=true;
+  showOverlayNotice('已打开编排台覆盖层（shell.overlay）');
+  return getSurface();
+}
+document.addEventListener('click',e=>{
+  const t=e.target.closest&&e.target.closest('[data-action]');
+  if(!t)return;
+  if(t.dataset.action==='close-overlay')closeOverlay();
+  else if(t.dataset.action==='open-overlay')openOverlay();
+});
 
 /* ============================================================
    工具栏 / 搜索 / 筛选 / 主题
@@ -1319,7 +1410,8 @@ window.addEventListener('keydown',e=>{
     if(shortcuts.classList.contains('show')){shortcuts.classList.remove('show');return}
     if(ctxMenu.style.display==='block'){hideMenu();return}
     if(selected){clearSelection();return}
-    minimizePanel();return
+    if(panelOpen){minimizePanel();return}
+    closeOverlay();return
   }
   if(e.key==='?'){shortcuts.classList.add('show');return}
   if(e.key==='o'||e.key==='O'){e.preventDefault();panelOpen?minimizePanel():restorePanel();return}
@@ -1346,7 +1438,7 @@ function renderStats(){
 }
 /* 对外调试 / 自动化接口（DX + AX）：稳定的读状态与可重复的驱动入口 */
 window.orchestratorUI = {
-  version: '0.3.0',
+  version: '0.4.0',
   states: ['default','hover','active','disabled','loading','focused'],
   axes: { state:['default','disabled','loading','focused'], selected:['true','false'], rel:['self','up','down','sib','dim'] },
   select(id,tab){ const r=select(id,tab); return r; },
@@ -1354,7 +1446,10 @@ window.orchestratorUI = {
   fit: fitAll, focus: focusSelected, initialView,
   getSelected(){return selected},
   getView(){return {...view}},
-  getPanel(){return {open:panelOpen,tab:panelTab,node:selected}},
+  getPanel(){return {open:panelOpen,tab:panelTab,node:selected,surface:'shell.overlay',nativeChat:true,approval:'placeholder'}},
+  getSurface,
+  closeOverlay, openOverlay,
+  state(){return {surface:getSurface(),panel:{open:panelOpen,tab:panelTab,node:selected,surface:'shell.overlay',nativeChat:true,approval:'placeholder'},selected,view:{...view},theme:document.documentElement.dataset.theme,themeMode:document.documentElement.dataset.themeMode}},
   getNodeState(id){const el=document.querySelector(`.node[data-node-id="${id}"]`);if(!el)return null;return {id,status:el.dataset.status,state:el.dataset.state,selected:el.dataset.selected,rel:el.dataset.rel}},
   getNodes(){return NODES.map(n=>({id:n.id,parent:n.parent,kind:n.kind,status:n.status,title:n.title}))},
   getDemoNodes(){return ['api-profile','api-export','api-delete'].map(id=>({id,status:byId[id]&&byId[id].status}))},

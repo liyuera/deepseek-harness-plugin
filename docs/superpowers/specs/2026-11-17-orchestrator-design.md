@@ -1,16 +1,16 @@
 # 编码长任务编排系统（Orchestrator）设计
 
-> **状态**：v0.3.1（P0 结论回写，2026-11-18；取代 v0.3 草案；P1 计划的输入）
+> **状态**：v0.4.0（U5 方案同步，2026-11-18；取代 v0.3.1；P1 计划的输入）
 > **日期**：2026-11-17
 > **评审依据**：[2026-11-17-orchestrator-review.md](docs/superpowers/specs/2026-11-17-orchestrator-review.md)（105 条原始发现 → 45 条去重结论）
-> **冻结的 UI 契约**：`docs/superpowers/mocks/orchestrator-ui.html`（原型 v0.3.0，含 `window.orchestratorUI` 0.3.0 契约）+ 截图 `shot-orchestrator-v03-focus.jpg`（选中/关系/动作行）、`shot-orchestrator-v03-deselected.jpg`（空白取消）、`shot-orchestrator-v03-lowzoom.jpg`（低缩放降级）、`shot-orchestrator-v03-states.jpg`（六态/快捷键）、`shot-orchestrator-v03-light.jpg`（浅色对比度）、`shot-orchestrator-v03-downstream.jpg`（下游双线）、`shot-orchestrator-v03-container-actions.jpg`（容器动作行/胶囊）。§11 是原型的文字转写，冲突以原型为准并回写本节
+> **冻结的 UI 契约**：`docs/superpowers/mocks/orchestrator-ui.html`（原型 **v0.4.0**，含 `window.orchestratorUI` 0.4.0 契约）+ 截图 `shot-orchestrator-v04-open.jpg`（面板打开/对话 tab）、`shot-orchestrator-v04-collapsed.jpg`（收起 FAB）、`shot-orchestrator-v04-detail.jpg`（详情 tab/审批占位）、`shot-orchestrator-v04-dark.jpg`（暗色）；画布几何/卡片/关系/低缩放/浅色等未受 U5 影响的冻结细节仍以 v0.3.0 七张截图（`shot-orchestrator-v03-focus.jpg` 选中/关系/动作行、`-deselected.jpg` 空白取消、`-lowzoom.jpg` 低缩放降级、`-states.jpg` 六态/快捷键、`-light.jpg` 浅色对比度、`-downstream.jpg` 下游双线、`-container-actions.jpg` 容器动作行/胶囊）为准。§11 是原型的文字转写，冲突以原型为准并回写本节
 > **目标运行环境**：DeepSeek Harness 0.2.2-rc.2（desktop profile）；事实依据为本机 `app.asar` 解包源码与运行实例实测
 > **插件位置**：`deepseek-harness-plugin/orchestrator/`；npm 包名 `@liyuera/dsh-orchestrator`；界面名「编排台」
 > **参考实现**：`bug-workflow/`（子代理 + storageDomain + 路由）、`code-review/`（preset 只读子代理 + tools.guard + 结构化输出）、`mr-loop/`（宿主只读聚合 + 轮询）、官方 `dsh-client-ui-subagent/`（子会话聊天参照）、`dsh-client-ui-trajectory/`（composer overlay 参照）
 >
 > **v0.3 相对 v0.2 的修订**（评审驱动，含用户决策）
 > 1. **执行模型改持久会话（D1）**：`startActivation` 每次调用都会新建 continuable 子会话，不能代表"在已有节点会话里跑一个 turn"。节点会话只创建一次；attempt = 该会话上的一个 turn（热 `agent.followup`，冷 `agents.resume` + followup）；结构化结果改用常驻工具 `orch_submit_result`，不再依赖 `outputSchema`。
-> 2. **面板改内嵌宿主 Chat（D2）**：404 外壳 / 头部 / tab / 作用域行 / composer 自绘并冻结；消息流、工具行、流式由宿主 Chat 渲染；影响卡通过 `uiConversation.events.register` 注册自定义事件节点；发送走宿主 action → `followup`。
+> 2. **面板改内嵌宿主 Chat（D2）**（历史；已被 P0 证伪、E 被 U5 取代）：404 外壳 / 头部 / tab / 作用域行 / composer 自绘并冻结；消息流、工具行、流式由宿主 Chat 渲染；影响卡通过 `uiConversation.events.register` 注册自定义事件节点；发送走宿主 action → `followup`。
 > 3. **安全基线全套（D3/D5）**：人工动作走 `ctx.connection.fetch` + 启动期 bearer + `expectedVersion` CAS + 会话→工作区归属校验；节点会话创建即 `setSandboxMode('workspace-write')`；checks 全量进计划审批页并冻结（human-only）；越界证据改基线快照 + 路径 hash + GIT 环境净化；渲染层禁 innerHTML。
 > 4. **领域模型补硬缺口**：新增 `attempts` / `notifications` 表；Project 加 `approvedPlanVersion/planApprovals/statusReason/budgetUsed/settings`；Node 加 `activeSessionId/chatSessionId/lastAttemptId/checks/targetNodeId/freezeState/frozenVersion/system/deletedAt`；Edge 加 `pinnedVersion`；proposals 补生命周期与 snooze。
 > 5. **状态机补分支**：新增 `awaiting-human`；补 `stale→queued`、`done→blocked`；审批通过后**全部叶子置 `ready`**、派发由 §8.1 门控；driver 不 live 不进调度、不计 attempt/预算；`rhythm` 停机用 `awaiting-continue`。
@@ -21,6 +21,7 @@
 >
 > **v0.3.1（2026-11-18）：P0 结论回写**（只改被 P0 实测证伪/细化的部分；证据见
 > `docs/superpowers/spikes/2026-11-17-orchestrator-p0-findings.md`）
+> **v0.4.0 说明：本段 E（右栏宿主 Chat）路线已被 U5 取代，E 相关表述作废；D1/会话 API/沙箱/容量/基线等实测事实继续有效。**
 > 1. **D2 → E（视图形态）**：rc.2 渲染器禁止在 `conversation.view` 内递归渲染 `conversation.content`（实测
 >    `recursive render of factory 'conversation.content'`），原「面板内嵌宿主 Chat」作废。改为 **E：画布主视图 +
 >    右栏宿主 Chat**——`conversation.view` 只承载画布；节点会话对话在 `sidebar.right.pane.tab`（`kind:'orchchat'`）
@@ -43,6 +44,18 @@
 >    （fail-open 成 `provider-error`）；P1 需先修/复验；节点会话保持 `origin:'subagent'` 以获得自动审查跳过。
 > 8. **200 节点性能**：实测达标（render 18.4ms / pan 81.3fps / relUpdate 0.3ms JS-only，含一次强制布局读
 >    4.4ms）；P1 建议 `will-change:transform` 或视口裁剪，低缩放 tier 切换防抖。
+>
+> **v0.4.0（2026-11-18）：U5 方案同步**（用户真机验证 U5 成立；证据见
+> `docs/superpowers/spikes/2026-11-18-orchestrator-u5-overlay-chat.md` 与
+> `docs/superpowers/spikes/2026-11-17-orchestrator-p0-findings.md` 的 U5 节）
+> 1. **画布改 `shell.overlay`（U5）**：画布注册为 root 作用域的全屏覆盖层，由左侧栏底部「编排台」按钮打开、关闭按钮/`Esc` 回原生会话；**取消 `conversation.view` 画布**（原「编排台」view tab 取消），也不再需要 `conversation.composer` chain 托管。
+> 2. **节点对话 = 悬浮面板内 100% 原生 Chat**：面板「对话」tab 经 `sessions.retain` + `SessionProvider` + `renderFactorySlot('conversation.content', {variant:'embedded'})` 渲染宿主 Chat（消息/输入/流式/工具/markdown/停止）；编排台**不自绘聊天 UI**。
+> 3. **E 右栏节点对话退役**：`sidebar.right.pane.tab` 的 `kind:'orchchat'` 不再作为 v1 承载；E 只保留为历史证据。
+> 4. **404 悬浮面板 + 收起 FAB 回归 v1 主方案**：v0.3.1 的「移除/降级 v1.5」条目作废；单面板跟随选中节点，收起保持 mounted（FAB 恢复），关闭 release；详情/审批在面板「详情」tab。
+> 5. **U5 多实例已证**：真机 3 张卡片同屏 3 份原生 DSH Chat（顶栏 `U5 instances: 3 / overlays 1`，原生输入框/token 统计正常）；v1 产品形态仍是**单悬浮面板**，多开记为已验证的扩展能力。
+> 6. **入口与快捷键**：`sidebar.footer.action` 的「编排台」按钮开覆盖层；`O` 只控制面板开合，覆盖层开关用按钮/`Esc`；选中不持久化（用户决定，刷新后重新选节点）。
+> 7. **未验证项**：overlay 与其它宿主浮层的 z-index、多实例内存与焦点互扰、关闭覆盖层后节点会话的继续运行策略——见 §16 与 findings U5。
+> 8. **P1 计划需相应重排**：P1 的「画布 + 右栏对话 pane（E）」改为「`shell.overlay` 画布 + 悬浮面板原生 Chat + 详情 tab」；P2 审批接 `sys:plan-approval-v*`，P1 详情 tab 先只读 + 审批动作占位。
 
 ## 0. 已确认的产品选择
 
@@ -51,10 +64,13 @@
 | 项目归属 | **工作区级**：一个项目绑定工作区目录，任何会话都能打开同一棵树 | v0.1 |
 | 推进自主度 | **全自动循环**：拆解 → 执行 → 验证 → 自动修复一路推进，只在异常、门禁、预算耗尽时停 | v0.1 |
 | 节点对话 | **一节点一会话 + 持久会话**：节点会话只建一次，attempt 用 `followup`/`resume` 续跑；重试默认复用同一会话（可「新会话重试」） | D1 |
-| 面板实现 | **画布主视图 + 右栏宿主 Chat（E）**：`conversation.view` 只承载画布；节点会话对话在右栏 tab 内复用宿主 Chat（消息/流式/工具/composer/停止），不再在视图内内嵌 | D2 → E（P0） |
+| 画布承载 | **`shell.overlay` 全屏覆盖层**：左侧栏底部「编排台」按钮打开，关闭/`Esc` 回原生会话；**取消 `conversation.view` 画布**（原「编排台」view tab 取消） | U5 |
+| 面板实现 | **悬浮面板 + 100% 原生 DSH Chat**：面板「对话」tab 用 `sessions.retain` + `SessionProvider` + `renderFactorySlot('conversation.content', {variant:'embedded'})` 渲染宿主 Chat，编排台不自绘聊天 UI；**右栏节点对话 tab（E）退役** | U5（D2 阻断后） |
+| 详情/审批承载 | **悬浮面板「详情」tab**：节点详情 + 唯一审批面（P2 接 `sys:plan-approval-v*`；P1 先只读 + 审批动作占位） | U5 |
 | 安全基线 | **全套**：`connection.fetch` + 启动期 bearer + `expectedVersion` CAS + 显式 pin `workspace-write`（`session.append('sandbox/mode')`）+ checks 审批冻结 + 基线证据 + 禁 innerHTML | D3/D5 + P0-4 |
-| 界面形态 | **画布取代会话区域**：`conversation.view` 全幅接管内容区，无限画布从左到右展示拆解树；侧栏会话历史与顶栏保持宿主原样 | v0.1 + 冻结 UI |
-| UI 冻结 | 视觉与交互以原型 v0.3.0 为准（§11 为文字转写）；实现只补原型未画到的面（§11.15），并执行 6 处已批准的修正 | D4 + 评审 |
+| 界面形态 | **画布 = 覆盖层**：无限画布以 `shell.overlay` 全屏覆盖内容区，关闭后回到原生会话；侧栏会话历史与顶栏保持宿主原样（位于覆盖层之下） | U5 + 冻结 UI |
+| UI 冻结 | 视觉与交互以原型 **v0.4.0** 为准（§11 为文字转写；画布视觉与 v0.3.0 相同，仅增 `data-surface`/原生 Chat 徽标/「返回对话」/审批占位标记）；实现只补原型未画到的面（§11.15），并执行 6 处已批准的修正 | D4 + 评审 + U5 |
+| 多实例 | **已验证的扩展能力**：U5 真机 3 张卡片同屏 3 份原生 Chat；v1 产品形态是**单悬浮面板**，不做多面板 UI | U5 真机 |
 | 首版范围 | **完整内环**：拆解 + 画布 + 节点会话 + 波次执行（含基础影响传播） | v0.1 |
 | 代码落地 | **主工作区 + 写范围冲突串行**（不做 worktree 隔离） | v0.1 |
 | 类型粒度 | **完整 25 种**，v1 启用 17 种，其余 8 种实验性 | v0.1 |
@@ -78,9 +94,9 @@
 ### 1.2 目标（v1）
 
 1. **拆解**：用户给需求或任务清单，主 agent 按方法产出可审阅的任务树（类型、粒度、依赖、写范围、验收标准）。
-2. **画布**：无限画布上的从左到右拆解树，取代传统会话区；卡片自带类型/执行者/状态/进度/指标/徽章等全部关键信息（不开详情也能掌握全局），选中即高亮上下游与兄弟，空白一键清理。
+2. **画布**：以 `shell.overlay` 全屏覆盖层呈现在无限画布上的从左到右拆解树（左侧栏底部「编排台」打开，关闭回原生会话）；卡片自带类型/执行者/状态/进度/指标/徽章等全部关键信息（不开详情也能掌握全局），选中即高亮上下游与兄弟，空白一键清理。
 3. **全自动执行**：计划经人工审批后自动派发、验证、修复、推进；异常/门禁/预算处停下。
-4. **节点独立对话**：每个节点一条持久会话；选中即在**右栏宿主 Chat**（E，v0.3.1）打开该会话，发送/中止走宿主；讨论与变更提议自动关联到图上并计算影响面。
+4. **节点独立对话**：每个节点一条持久会话；选中即在**悬浮面板「对话」tab 的 100% 原生 DSH Chat**（U5）打开该会话，发送/中止/流式/工具行全由宿主渲染；讨论与变更提议自动关联到图上并计算影响面。
 5. **基础影响传播**：契约/规格/结构变更 → 下游标过期、上游复查、兄弟一致性检查；跨泳道或破坏性变更升级为人工门禁。
 6. **可观测、可控、可恢复**：attempts/预算（次数 + 活跃时长 + token）、并发、暂停/停止/恢复、插件重载后续跑、全过程证据留痕（基线快照 + 脱敏）。
 7. **可信的安全边界**：人工审批不可被 worker/本机进程伪造；节点会话在 `workspace-write` 沙箱内；验收命令冻结且人工可见；越界判定有基线证据。
@@ -105,8 +121,9 @@
 | 节点会话 Node session | 每个节点自己的 DSH 子会话（`activeSessionId`）；只创建一次、持久存在；承载该节点的执行、对话与证据 |
 | Attempt | 节点会话上的**一个 turn**（一次执行尝试），记录触发方式、规格版本、session/turn 区间、结果与证据 |
 | 基线快照 Baseline | 派发前用**纯 Node 遍历 + 逐文件内容 hash** 生成的排序清单快照（`baselineId = sha256(sort([path\0hash]))`；无 git index/tree/子进程），用于判定越界与归属；`.git` 只 hash `config`、`hooks/` 清单、`info/exclude` |
-| 画布 Canvas | 编排台的全幅无限画布：从左到右的拆解树 + 关系高亮 + 小地图/图例，取代传统会话区域 |
-| 面板 Panel | 节点对话承载：v0.3.1 起为**右栏宿主 Chat pane**（原 404px 悬浮面板/FAB 在 P0 证伪后移除或降级 v1.5）；pane 内消息流与 composer 全由宿主渲染 |
+| 画布 Canvas | 编排台的无限画布：从左到右的拆解树 + 关系高亮 + 小地图/图例；v0.4.0 起以 `shell.overlay` 全屏覆盖层承载（不是 `conversation.view`） |
+| 面板 Panel | 节点对话的悬浮面板：right16/top70/bottom16、宽 404、圆角 14；头部 + 「对话 / 详情」双 tab；可收起到右下 FAB。v0.4.0 起「对话」tab 为 100% 原生 DSH Chat |
+| 原生 Chat | 宿主 `conversation.content` 的 `variant:'embedded'` 渲染：消息列表、输入框、流式、工具卡片、Markdown、停止都由宿主负责；编排台只提供 `SessionProvider` 作用域与面板外壳 |
 | 计划审批节点 | 计划校验通过后自动生成在根下的 `gate` 节点（`system=true`），详情 tab 内批准/驳回 |
 | 聚焦 Focus | 画布当前选中的节点（= 面板作用域）；决定关系高亮、详情内容与面板显示哪个会话 |
 | 线程 Thread | 节点会话的对话摘要（session/turn → node 映射），供详情、时间线与通知引用 |
@@ -699,7 +716,7 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 | 提议批准/驳回 | ✅ | ✅ | `proposal:<proposalId>:<status>` |
 
 - 落库 `notifications`（dedupeKey、eventSeq、target、deliveredAt、ackedAt）；同一项目每分钟最多 2 次 followup，其余合并摘要。
-- UI：右下 toast（≤3 条、`role=status`、8s 自动消失、点击定位节点）+ 未读进画布标题/项目卡（FAB 未读点 v0.3.1 降级 v1.5）+ 项目卡「待审批」可点循环跳转。
+- UI：右下 toast（≤3 条、`role=status`、8s 自动消失、点击定位节点）+ 未读进画布标题/项目卡（FAB 未读点 v0.4.0 恢复）+ 项目卡「待审批」可点循环跳转。
 
 ### 8.9 会话存活边界与驱动租约
 
@@ -805,19 +822,21 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 - 节点 intent/acceptance/scope 变更以系统消息写入会话，避免模型用旧规格干活。
 - 会话超阈值（`sessionReuse.compactionThreshold`）时强制 compaction 或建议新会话；每 attempt 记录 token 增量。
 
-### 10.4 节点对话：右栏宿主 Chat（E 方案）
+### 10.4 节点对话：overlay 画布 + 悬浮面板内的原生 Chat（U5）
 
-- **v0.3.1 路线（E）**：**画布主视图 + 右栏宿主 Chat**。节点会话对话不再内嵌在 `conversation.view` 内，而是在右侧栏 tab 中复用宿主 Chat：
-  - tab 类型：`sidebarRightTabs.register({id, kind:'orchchat', title})`（页面型，无 `patterns`/`canOpen`）；
-  - tab 体：`slots.register('sidebar.right.pane.tab', {key: <tab 类型 id>, children: {'orchestrator.chat.conversation': {kind:'single', scope:'session'}}})`——`key` 必须等于 tab 类型 id，只有非 root 作用域的 children 才会注入 `SessionProvider`/`renderSlot`；
-  - 内容：`sessions.retain(SubagentAddress)` 拿 `SessionReference` → `SessionProvider session={reference}` → `renderFactorySlot('conversation.content', {variant:'embedded'}, {slots:{views: FixedChatConversationView}})`（官方 `dsh-client-ui-subagent` sidebar-chat 同款）。**插件不得 require 宿主 UI 包**（只经 slot + props 使用）。
-- **为什么不能内嵌在视图里（D2 阻断，保留）**：主对话本身处于 `conversation.content` factory 树内（`conversation.content → conversation.session → conversation.view → 本视图`），渲染器用 `FactoryAncestryContext` 做递归保护；在 `conversation.view` 内再调用 `renderFactorySlot('conversation.content', …)` 会抛 `recursive render of factory 'conversation.content'`，视图整屏错误。右栏在 layout 的独立渲染树里、**不在**该 factory 祖先链内——这是 E 可行、D2 不可行的官方依据。
-- **发送/中止**：pane 内直接使用宿主 composer（`SessionFace.prompt` / `cancel`；addressed 子会话内部路由到 `subagents.prompt` / `subagents.interruptByUser`）。插件不再自绘 composer，也不需要 `/node-chat`、`/node-abort` 路由。
-- **插件职责**：只负责「选中节点 → 打开/切换右栏 tab → retain 哪个 `SubagentAddress`」；pane 内的消息、流式、工具行、markdown、审批交互全部由宿主 Chat 渲染。
-- **选择态**：P0 的选择是模块级内存（刷新即丢）；P1 必须把 `{projectId,nodeId,childSessionId}` 落到项目状态，tab 恢复时重新 retain（E 方案未验证项 10）。
-- **影响卡**：仍用 `ctx.uiConversation.events.register` 注册自定义事件节点（只在右栏编排台 pane 内渲染），不侵入宿主聊天气泡；右栏 pane 内是否可用需 P1 复验。
-- **作用域标注**：保留 `节点子代理` / `规划讨论` / `主 Agent` 三类（`data-scope-kind`），P1 决定放在 pane 标题区还是画布选中态。
-- **退化**：目标宿主版本没有 `sidebarRight`/`sidebarRightTabs` 时，插件 apply 会被跳过（版本前提，不是运行时错误）；此时退化为「只读回看 + 在对话视图打开」或拆独立 view tab（需决策层确认）。
+- **v0.4.0 路线（U5）**：**`shell.overlay` 画布 + 悬浮面板**。节点会话对话在画布上的悬浮面板（§11.9）内以 **100% 原生 DSH Chat** 呈现，不自绘消息列表/输入框：
+  - 画布面：`slots.register('shell.overlay', { id, order: 200, children: { 'orchestrator.chat.conversation': { kind:'single', scope:'session' } } }, Canvas)`。`shell.overlay` 是 `{kind:'list', scope:'root'}` 的 additive 槽；**只有声明非 root 作用域的 children，渲染器才注入 `SessionProvider`/`renderSlot`**（`dsh-client-ui-renderer/src/client/scoped-slots.tsx`），这是面板拿到宿主 Chat 注入的唯一前提。
+  - 面板「对话」tab：选中节点 → `sessions.retain(SubagentAddress)` 拿 `SessionReference` → `SessionProvider session={reference}` → `renderFactorySlot('conversation.content', {variant:'embedded'}, {slots:{views: FixedChatConversationView}})`（与官方 `dsh-client-ui-subagent` sidebar-chat 同款）；消息、输入、流式、工具行、markdown、停止全部由宿主 Chat 渲染。
+  - 面板「详情」tab：节点详情与唯一审批面（§11.10）。审批 P2 接 `sys:plan-approval-v*`，P1 先只读/占位。
+- **为什么不能内嵌在视图里（D2 阻断，保留）**：主对话本身处于 `conversation.content` factory 树内（`conversation.content → conversation.session → conversation.view → 本视图`），渲染器用 `FactoryAncestryContext` 做递归保护；在 `conversation.view` 内再调用 `renderFactorySlot('conversation.content', …)` 会抛 `recursive render of factory 'conversation.content'`，视图整屏错误。
+- **为什么 overlay 可行（U5 证据）**：`shell.overlay` 在 AppFrame 的独立浮层里、**不在**主对话 factory 的祖先链内，因此覆盖层里渲染 `conversation.content` 合法；每个 `SessionProvider` 各自一份会话 binding，框架层不存在全局单例。真机已验证 3 张卡片同屏各一份原生 Chat（顶栏 `U5 instances: 3 / overlays 1`，原生输入框与 token 统计正常）。
+- **v1 产品形态是单面板**：单悬浮面板跟随当前选中节点；切换节点换 retain 的会话；**收起时保持 mounted 只隐藏**（保留会话与滚动位置，FAB 恢复）；**关闭时 release**。多实例能力登记为已验证的扩展能力，v1 不做多面板 UI。
+- **选中不持久化（用户决定）**：刷新页面后重新选节点；P1 不落 `{projectId,nodeId,childSessionId}`，也不在刷新后自动恢复面板。
+- **发送/中止**：面板内直接使用宿主 composer（`SessionFace.prompt` / `cancel`；addressed 子会话内部路由到 `subagents.prompt` / `subagents.interruptByUser`）。插件不自绘 composer，也不需要 `/node-chat`、`/node-abort` 路由。
+- **插件职责**：只负责「打开/关闭覆盖层 → 选中节点 → retain 哪个 `SubagentAddress` → 面板开合/tab」；面板内的消息、流式、工具行、markdown、审批交互全部由宿主 Chat 渲染。
+- **影响卡**：仍用 `ctx.uiConversation.events.register` 注册自定义事件节点（只在编排台面板内渲染），不侵入宿主聊天气泡；P1 需在覆盖层作用域内复验。
+- **作用域标注**：保留 `节点子代理` / `规划讨论` / `主 Agent` 三类（`data-scope-kind`），P1 放在面板头部副行或画布选中态。
+- **退化**：目标宿主版本没有 `shell.overlay` 或 `sidebar.footer.action` 时，插件 apply 会被跳过（版本前提，不是运行时错误）；v1 **不再提供右栏 E 退路**（E 已退役），宿主版本要求写进插件 engines/README。
 
 ### 10.5 线程、事件与通知
 
@@ -849,24 +868,28 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 
 ### 11.0 冻结声明与证据
 
-- 冻结物：`docs/superpowers/mocks/orchestrator-ui.html`（原型 **v0.3.0**，含 `window.orchestratorUI` 0.3.0 契约）与 7 张截图：
-  `shot-orchestrator-v03-focus.jpg`（选中/关系/动作行）、`shot-orchestrator-v03-deselected.jpg`（空白取消）、`shot-orchestrator-v03-lowzoom.jpg`（低缩放降级）、`shot-orchestrator-v03-states.jpg`（六态/快捷键）、`shot-orchestrator-v03-light.jpg`（浅色对比度）、`shot-orchestrator-v03-downstream.jpg`（下游双线）、`shot-orchestrator-v03-container-actions.jpg`（容器动作行/胶囊）。
+- 冻结物：`docs/superpowers/mocks/orchestrator-ui.html`（原型 **v0.4.0**，含 `window.orchestratorUI` 0.4.0 契约）与 4 张 U5 截图：
+  `shot-orchestrator-v04-open.jpg`（面板打开/对话 tab）、`shot-orchestrator-v04-collapsed.jpg`（收起 FAB）、`shot-orchestrator-v04-detail.jpg`（详情 tab/审批占位）、`shot-orchestrator-v04-dark.jpg`（暗色）。
+  U5 只增加覆盖层标记与面板内原生 Chat 标识，**画布视觉不变**；画布几何/卡片/关系/低缩放/浅色等冻结细节仍以 v0.3.0 七张截图（`shot-orchestrator-v03-*.jpg`）为准。
 - 本节是原型的文字转写；冲突时以原型为准，修本节不改原型。
 - 用户已批准的 6 处冻结修正（实现必须照做，原型已同步）：
   1. 上游实线 amber / **下游双线** accent（不只靠颜色区分）；
   2. 提高对比度：`--text-3` 与 amber 系列加深（实测比例见 11.13）；
   3. 低缩放（k<0.5）用**状态字形 + 徽章色点**替代纯色点；
-  4. FAB 增加 `aria-label` 并新增「打开/收起面板」快捷键 `O`（**v0.3.1：随 FAB 降级 v1.5**）；
+  4. FAB 增加 `aria-label` 并新增「打开/收起面板」快捷键 `O`（**v0.4.0：FAB 回归，列入 v1 验收**）；
   5. 折叠胶囊**完整外挂**（内容裁剪下移到 `.body`，卡片 `overflow:visible`）；
   6. 卡片高度**按内容自适应**（含动作行），`对话/详情` 永不被裁。
 - 原型 v0.2 的 12 处缺陷（dim 失效、父子边染色错、tab 不可点、清空不复位 aria、搜索选中折叠内节点、容器高度裁切、折叠胶囊被裁、全部折叠只剩 root、无选中 initialView NaN、禁用可拖、计时写死、下游文案写死）在 v0.3 原型已修 **8** 处（dim、边染色、tab、aria、搜索展开、容器高度、胶囊、禁用拖拽）。剩余 **4** 处（全部折叠仍只剩 root、无选中 initialView 未保护、计时仍写死、详情"下游"文案写死）在实现中修，并另加 4 个新增面（搜索命中 n/m 计数、toast/未读、审批动作区、空态）——见 §11.15。
 
 ### 11.1 注册与占位
 
-- `conversation.view` 列表槽，id `orchestrator`，label「编排台」，order 20（对话 0 / 轨迹 10 / 编排台 20）。
-- 全幅接管：视图根使用 composer overlay 约定（`data-conversation-composer-overlay`）铺满内容区；编排台**不使用**宿主 composer，通过注册 **`conversation.composer` chain**（合法形状 `select` + `priority`；**在视图 mount 时注册、unmount 时注销**；`select` 按 `owner.sessionId` 过滤，只接管正在显示编排台的 Session）在编排台视图激活时返回 `null` 接管 composer（**不要挂载时改宿主 DOM**）。
-- 侧栏会话历史与顶栏 view tabs 保持宿主原样。
-- 退化路径：`conversation.view` 不可用 → 右栏 tab；composer chain 不可用 → 保留宿主 composer 但禁用并下移画布（布局另算）。
+- **画布**：注册 `shell.overlay`（`kind:'list'`、root 作用域、additive），id `orchestrator.canvas`、order 200；画布根 `position:fixed; inset:0; z-index:1000`、背景 `--dsw-alias-bg-base`，根节点带 `data-surface="shell.overlay"`。`children` 必须声明 `{'orchestrator.chat.conversation': {kind:'single', scope:'session'}}` 才能注入 `SessionProvider`/`renderSlot`（§10.4）。
+- **入口**：注册 `sidebar.footer.action`（list/root），id `orchestrator.entry`、order 40、label「编排台」（窄 rail 只显示图标）；点击开关覆盖层。
+- **关闭**：覆盖层工具栏「返回对话」按钮（`data-action="close-overlay"`）、关闭按钮与 `Esc` 均关闭覆盖层回到原生会话；关闭时 release 面板 retain 的会话。
+- **取消**：**不注册 `conversation.view` 画布**（原「编排台」view tab 取消）、**不注册 `conversation.composer` chain**（画布是覆盖层，不再需要隐藏/接管宿主 composer）、**不注册 `sidebar.right.pane.tab` 节点对话**（E 退役）。
+- **侧栏会话历史与顶栏 view tabs 保持宿主原样**（对话/轨迹/统计；编排台不占 view tab）。
+- **层级与共存（部分未验证）**：`shell.overlay` 层在 frame 里是 `z-index:20`，常规桌面窗口下盖住 sidebar/main/rightbar；**窄窗抽屉（z-index 71）/抽屉遮罩（70）/dockkit float layer（60）可能压住覆盖层**——U5 未验，P1 用常规桌面宽度验收，窄窗断点见 §11.15。
+- **退化路径**：`shell.overlay` / `sidebar.footer.action` 不可用 → 版本前提，apply 跳过；v1 不提供第二承载路径。
 
 ### 11.2 画布结构与像素契约（冻结点）
 
@@ -886,7 +909,7 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 
 | 元素 | 位置/尺寸（px） | 说明 |
 | --- | --- | --- |
-| 画布 stage | 内容区剩余全部，`overflow:hidden` | 上下渐隐遮罩（顶 108 / 底 156） |
+| 画布 stage | 内容区剩余全部，`overflow:hidden` | 上下渐隐遮罩（顶 108 / 底 156）；v0.4.0 起整块 stage 位于 `shell.overlay` 覆盖层内 |
 | world | 24000 × 18000，树原点 (9000, 7000) | 圆点网格 22px，可关；只改 transform |
 | 节点卡片 | 宽 268；叶子**最小**高 136、容器**最小**高 124；实测高度参与布局 | 水平 84、垂直 26；高度 = max(最小高, 内容实测高)，见 11.3 |
 | 项目卡 | left 16 / top 14，min-width 274 | 项目名 + 模式 chip + 统计 + 4 按钮 |
@@ -902,7 +925,7 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 | z 轴 | 画布 0 / 遮罩 20 / 浮层 30 / 面板 40 / FAB 45 / 菜单 90 / 快捷键浮层 95 | toast 50 |
 | 窄窗口 | <1024：面板覆盖式、fit `padR=30`、隐藏提示条；<760：项目卡收成一行 | 见 11.15 |
 
-> **v0.3.1**：本表中「FAB」与「对话面板（404 悬浮）」两行随 §11.9 移除/降级 v1.5（E：右栏宿主 Chat）；其余画布几何不变。
+> **v0.4.0**：本表中「FAB」与「对话面板（404 悬浮）」两行恢复为 v1 主方案（U5：`shell.overlay` 画布 + 面板内原生 Chat）；画布几何不变，覆盖层模式下整块 stage 即 `shell.overlay` 表面。
 
 ### 11.3 节点卡片（冻结点）
 
@@ -995,7 +1018,7 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 | 双击节点 | — | 打开该节点对话 |
 | 快捷键浮层 | `?` 或项目卡 `?` 按钮 | 360 宽卡片，含新增的 `O` / `?` / Esc 行 |
 
-- 键盘全集：`0`、`⌘Ctrl+0`、`F`、`E`、`+`/`-`、`/`、`?`、`O`（开/收面板）、`Enter`/`Space`（选中聚焦卡片）、`Esc`（级联：关浮层 → 关菜单 → 清选中 → 收面板）；树导航用 `↑↓`（兄弟/上下）、`←→`（父级/首个孩子，roving tabindex）、`Home/End`（首/末可见节点），`Tab` 只进出整棵树。
+- 键盘全集：`0`、`⌘Ctrl+0`、`F`、`E`、`+`/`-`、`/`、`?`、`O`（开/收面板）、`Enter`/`Space`（选中聚焦卡片）、`Esc`（级联：关浮层 → 关菜单 → 清选中 → 收面板 → 关覆盖层）；树导航用 `↑↓`（兄弟/上下）、`←→`（父级/首个孩子，roving tabindex）、`Home/End`（首/末可见节点），`Tab` 只进出整棵树。
 - 快捷键守卫：`closest('input,textarea,select,[contenteditable]')` 或 `e.isComposing` 时全部放行。
 - 已知缺口：拖动无键盘等价（用「重置位置/整理布局」替代）；画布平移无方向键（滚轮/触控板覆盖）；面板内跳转不抢焦点（见 11.17）。
 
@@ -1006,22 +1029,24 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 - 图例在 left16/bottom16（**小地图下方**，间距 14），顺序：`运行中 · 就绪 · 完成 · 过期 · 受阻 ‖ 上游（单线 amber） · 下游（双线 accent） · 兄弟（虚线 violet）`。
 - 低缩放时图例不变；状态点形状差异（圆/环/菱形/三角）在小比例下比颜色更可靠。
 
-### 11.9 节点对话（右栏 pane；原 404 浮动面板已降级）
+### 11.9 节点对话：悬浮面板 + 原生 Chat（U5）
 
-> **v0.3.1（E）**：节点对话由**右栏宿主 Chat pane** 承载（§10.4）。原型 v0.3.0 的「404 悬浮面板 + 收起 FAB」被 P0 证伪后**移除或降级 v1.5**，不再是 v1 冻结红线（§11.15 同步）。
+> **v0.4.0（U5）**：404 悬浮面板 + 收起 FAB **回归 v1 主方案**；v0.3.1 的「移除/降级 v1.5」条目作废。面板「对话」tab 的正文是 **100% 原生 DSH Chat**（§10.4），不是自绘 transcript。
 
-- 承载：右栏 tab（`kind:'orchchat'`，标题「节点对话」），宽度跟随宿主右栏（**不设 404**、插件不可拖宽）；消息、工具行、流式、composer、停止全部宿主渲染。
-- **移除/降级（v1.5 再评估）**：404 宽与 right16/top70/bottom16 悬浮定位、收起 FAB、淡出下沉动画、`inert`/焦点移 FAB 的收起语义、自绘头部（类型图标/标题/副行/状态 chip）、自绘 composer（作用域行/输入框/发送-停止按钮）、未读 FAB 点。原因：P0 实测 `conversation.view` 内不能递归渲染宿主 Chat（factory 递归），内嵌外壳拿不到宿主 Chat 的流式/工具/审批能力；E 方案把对话放右栏后，这些外壳由宿主 pane 提供。
-- **保留要求**：
-  - pane 内消息区必须完整复用宿主 Chat（不允许编排台自绘消息列表/composer）；
-  - 节点身份与作用域（`节点子代理` / `规划讨论` / `主 Agent`，`data-scope-kind`）在 pane 标题或画布选中态可见；
-  - 影响卡仍为唯一自定义消息（`uiConversation.events.register`），只在编排台 pane 内渲染（P1 复验右栏可用性）；
-  - 选中节点 → 自动打开/切换 pane；关闭 pane → 释放 retain；切回画布不丢选中（P1 持久化）。
-- **详情承载（待 P1 决策）**：原「对话 / 详情」双 tab 在 404 面板内；E 后右栏 pane 由宿主管理，详情与唯一审批面（§11.10）是放右栏第二 tab、画布浮层还是独立视图，P1 定。**不得**为了保留原型位置而回退到内嵌视图的重型外壳。
-- 空态（右栏 pane 无选中节点）：由编排台在 pane 内或画布提示「还没有节点会话，选中一个节点或先创建」；无会话节点（test）的说明与禁用逻辑不变（P1 用 pane 内空态或画布提示实现）。
-- 面板与画布：原「面板打开时 fit/居中可用宽度扣 430」改为「右栏 pane 占用宿主右栏宽度时，画布 fit/居中按剩余可视宽度计算」（P1 实现）。
+- **几何**：right 16 / top 70 / bottom 16，宽 **404**（冻结）；圆角 14、`--shadow-panel`；插件不可拖拽改宽。
+- **头部**：类型图标（14px）+ 标题 + 副行（类型 · 执行者）+ 状态 chip + 收起/关闭按钮；头部带 `原生 Chat` 小徽标（`data-native-chat="true"`），标明面板体由宿主渲染。
+- **tabs**：「对话 / 详情」；tabs 右侧 hint 显示「原生 DSH 对话」或「作用域：本节点」。`data-t="chat"|"detail"`。
+- **「对话」tab 体**：`sessions.retain(SubagentAddress)` → `SessionProvider` → `renderFactorySlot('conversation.content', {variant:'embedded'})`；消息列表、输入框、发送/停止、流式、工具卡片、Markdown 全部宿主渲染。**插件不得自绘消息列表/composer/停止按钮**。
+- **收起/展开/关闭**：收起 = 加 `hidden` 过渡（淡出下沉）并保持 mounted（保留会话与滚动），`inert` + 焦点移 FAB，FAB `.chatfab`（right16/bottom70、46×46、amber 未读点）出现；FAB/`O` 恢复面板；关闭 = release 会话（关闭覆盖层时同样 release）。
+- **单面板跟随选中**：切换节点换 retain 的会话；同一时刻只有一个悬浮面板。双击节点 = 打开对话；单击只选中（面板收起时不自动展开）。
+- **无选中空态**：面板 `no-selection` 态（tabs 变淡、composer 不显示），正文提示「点击画布上的节点查看详情或对话」；FAB 未读点仍可提示待确认门禁。
+- **画布避让**：面板打开时 fit/居中的可用宽度扣 430（§11.7）；窄窗（<1024）面板覆盖式（§11.15）。
+- **多实例（已验证的扩展能力）**：U5 真机 3 张卡片同屏 3 份原生 Chat 成立；v1 不做多面板 UI，也不并列多个会话。
+- **未验证（不得当作已验）**：overlay 与其它宿主浮层的 z-index 关系（窄窗抽屉/dockkit）、多实例同时运行时的内存与焦点/快捷键互扰、关闭覆盖层后节点会话是否继续跑（v1 关闭即 release）、`shell.overlay` 在宿主升级后的稳定性。
 
 ### 11.10 详情 tab 与唯一审批面
+
+> **v0.4.0（U5）**：详情 tab 位于**悬浮面板内**（与「对话」并列，§11.9），是审批的唯一入口。P1 先只读渲染 + 审批动作占位（原型 `data-approval="placeholder"`），P2 接 `sys:plan-approval-v*` 与真实审批 action。
 
 详情 tab 是**所有人工动作的唯一入口**（右键菜单只做视图操作）。区块顺序：
 
@@ -1050,8 +1075,8 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
   - 暂停/停止必须二次确认。
 - 右上工具条：搜索框（146，`⏎` 循环 + `n/m`）、筛选 chips（全部/运行/就绪/异常/完成，异常里分出待确认）、工具组（网格/关联线/全部折叠/全部展开/主题）。
 - 顶栏右侧 chip（可选）：`画布：拖动平移 · ⌘/Ctrl+滚轮缩放 · 右键菜单`；注入失败则省略。
-- 通知 toast：right 16 / bottom 124 起向上堆叠，≤3 条、`role=status`、8s 自动消失、点击定位节点；未读进画布标题/项目卡（FAB 未读点 v0.3.1 降级 v1.5）。
-- 顶栏 view tabs（对话/轨迹/编排台/统计）由宿主维护，插件不重绘。
+- 通知 toast：right 16 / bottom 124 起向上堆叠，≤3 条、`role=status`、8s 自动消失、点击定位节点；未读进画布标题/项目卡 + FAB 未读点（v0.4.0 恢复）。
+- 顶栏 view tabs（对话/轨迹/统计）由宿主维护，插件不重绘；画布是覆盖层，不再占 view tab。
 
 ### 11.12 空态、加载与错误态
 
@@ -1096,42 +1121,44 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 
 ### 11.15 冻结红线、已批准修正与"必须有但原型未画"的面
 
-**红线**：卡片按钮只有「对话/详情」；节点对话在**右栏宿主 pane**（不设 404、插件不可拖宽）；不实现 404 浮动面板与收起 FAB（P0 证伪后移除/降级 v1.5）；六态语义；小地图在上图例在下；空白点击取消选中；不新增左侧树、插件自有右侧详情栏（宿主右栏 pane 除外）、顶部审批条。
+**红线**：卡片按钮只有「对话/详情」；节点对话在**悬浮面板内 100% 原生 Chat**（404 面板 + 收起 FAB 是 v1 主方案；不自绘消息列表/composer）；详情与审批在面板「详情」tab；**不注册 `conversation.view` 画布、不注册右栏节点对话 tab（E 退役）**；六态语义；小地图在上图例在下；空白点击取消选中；不新增左侧树、插件自有右侧详情栏、顶部审批条。
 
-**已批准修正（6 处，原型已同步）**：下游双线、对比度、低缩放字形、折叠胶囊完整、卡片高度自适应、FAB aria + `O`（**v0.3.1 起随 FAB 降级 v1.5，不列入 v1 验收**）。这 6 处不算破坏冻结，后续评审不得回退（FAB 项以 v1.5 实现为准）。
+**已批准修正（6 处，原型已同步）**：下游双线、对比度、低缩放字形、折叠胶囊完整、卡片高度自适应、FAB aria + `O`（**v0.4.0 随 FAB 回归，列入 v1 验收**）。这 6 处不算破坏冻结，后续评审不得回退。
 
 **新增面（原型未画，允许按此实现，不改既有布局）**：
 
 | 增补 | 为什么必须 | 最小实现 |
 | --- | --- | --- |
 | 审批动作区 | 计划/门禁/影响必须人工批准 | 详情动作区（11.10），不新增按钮位置 |
-| toast/未读 | 阻塞与门禁不能丢 | 右下 toast + 画布标题/项目卡未读（FAB 未读点降级 v1.5） |
+| 覆盖层入口/退出 | 覆盖层必须能回到原生会话 | 左栏底部「编排台」按钮 + 工具栏「返回对话」+ `Esc`（§11.1） |
+| toast/未读 | 阻塞与门禁不能丢 | 右下 toast + 画布标题/项目卡未读 + FAB 未读点 |
 | 空态/错误态 | 驱动离线/暂停/断连会真实发生 | 中央卡片 + 顶部细条（11.12） |
-| 计划审批内容 | 防止盲批 | 详情内 checks/scope/首波（7.5） |
+| 计划审批内容 | 防止盲批 | 详情内 checks/scope/首波（7.5）；P1 审批动作占位、P2 接 `sys:plan-approval-v*` |
 | 发送中停止 | 长回答可中断 | 宿主 composer 自带停止（P0 已验），插件不自绘 |
-| pane 加载/失败 | 会话懒创建会失败 | 宿主会话加载/错误态 + 画布选中态提示 |
-| 窄窗口断点 | 右栏 pane + 画布在 <1024 放不下 | 右栏覆盖式、padR=30、隐藏提示条（按右栏实际宽度重算） |
+| 面板会话加载/失败 | 会话懒创建会失败 | 宿主会话加载/错误态 + 面板选中态提示 |
+| 窄窗口断点 | 404 面板 + 画布在 <1024 放不下 | 面板覆盖式、padR=30、隐藏提示条 |
 
-**不做**：画布内嵌输入框、节点内编辑规格、力导向图、框选多选、拖拽改父级、工作流式动画。
+**不做**：画布内嵌输入框、节点内编辑规格、力导向图、框选多选、拖拽改父级、工作流式动画、多悬浮面板（多开能力已验证但 v1 不做 UI）。
 
 ### 11.16 DX 契约
 
-**调试 API `window.orchestratorUI`（0.3.0）**：
+**调试 API `window.orchestratorUI`（0.4.0）**：
 
 | 成员 | 语义 |
 | --- | --- |
 | `version` / `states` / `axes` | 契约版本、六态名、三轴枚举（state/selected/rel） |
+| `getSurface()` / `closeOverlay()` | 读覆盖层承载面（`{surface:'shell.overlay', open, entry:'sidebar.footer.action'}`）与关闭覆盖层示意（原型按钮 `data-action="close-overlay"`；v0.4.0 新增） |
 | `select(id, tab?, opts?)` → `{ok, nodeId, tab}` | `tab` 为 `'chat'`/`'detail'` 时展开面板；`opts.focus=false` 用于面板内跳转不抢焦点；未知 id 返回 `{ok:false,code:'not-found'}` |
 | `clearSelection()` / `fit()` / `focus()` / `initialView()` | 视图与选择 |
-| `getSelected()` / `getView()` / `getPanel()` / `getNodeState(id)` | 读状态：视图变换、面板开合与 tab、节点的 state/rel/selected |
+| `getSelected()` / `getView()` / `getPanel()` / `getNodeState(id)` | 读状态：视图变换、面板开合与 tab、节点的 state/rel/selected；`getPanel()` 含 `surface:'shell.overlay'`、`nativeChat:true`、`approval:'placeholder'` |
 | `getNodes()` / `getDemoNodes()` | 树快照；demo 三节点状态 |
 | `setTheme('dark'/'light'/'auto')` | 主题三态（auto 跟随系统） |
 | `openPanel()` / `minimizePanel()` | 面板开合 |
 | **待补（P1）** | `whenIdle():Promise`、`loadFixture({nodes,edges,threads,proposals})`、`reset()`（仅调试开关下） |
 
-**稳定选择器**：`.node[data-node-id]`、`.node [data-act]`、`.node [data-collapse]`、`.chatpanel`、`.cptab[data-t]`、`.chatfab`、`.minimap`、`.mm-node[data-node-id]`、`.legend`、`.menu`、`.sc-card`、`.impactcard`、`.toolrow`、`.ctxchip`、`.search input`、`.fchip[data-f]`、`[data-action]`。
+**稳定选择器**：`.node[data-node-id]`、`.node [data-act]`、`.node [data-collapse]`、`.chatpanel`、`[data-native-chat]`、`.cptab[data-t]`、`.chatfab`、`[data-surface="shell.overlay"]`、`[data-action="close-overlay"]`、`[data-approval]`、`.minimap`、`.mm-node[data-node-id]`、`.legend`、`.menu`、`.sc-card`、`.impactcard`、`.toolrow`、`.ctxchip`、`.search input`、`.fchip[data-f]`、`[data-action]`。
 
-**稳定数据属性**：卡片 `data-node-id/kind/status/state/selected/rel`；边 `data-edge/data-child/data-parent/data-from/data-to/data-rel`；动作 `data-act/data-action`；折叠 `data-collapse`；tab `data-t`；筛选 `data-f`；空态 `data-empty`。
+**稳定数据属性**：卡片 `data-node-id/kind/status/state/selected/rel`；边 `data-edge/data-child/data-parent/data-from/data-to/data-rel`；动作 `data-act/data-action`；折叠 `data-collapse`；tab `data-t`；筛选 `data-f`；空态 `data-empty`；画布根 `data-surface="shell.overlay"`；面板 `data-native-chat`；审批占位 `data-approval`。
 
 **事件**：`orchestrator:selection`、`orchestrator:panel`、`orchestrator:theme`（`CustomEvent`，只读，不提供写状态事件）。
 
@@ -1145,7 +1172,7 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 | 节点卡片（treeitem） | `aria-label` = 标题 · 类型 · 状态 · 进度摘要；`aria-describedby` 指向指标/徽章摘要；`aria-selected`（选中，treeitem 合法）；容器加 `aria-expanded`；`aria-disabled`；**roving tabindex**（仅选中/焦点节点 `0`，其余 `-1`；禁用节点经方向键仍可聚焦读详情） |
 | 折叠胶囊 | `aria-expanded` + `aria-label="展开/折叠 <标题> 子树（N 个节点）"` |
 | 关系 | 视觉 outline/线型 + `data-rel="self\|up\|down\|sib\|dim"`；边同样带 `data-rel` |
-| 面板 | v0.3.1（E）：节点对话在**右栏宿主 pane**，pane 内 AX 由宿主 Chat 负责；编排台补画布选中态 `aria-live` 提示与 pane 标题含节点名。原型的面板 `role=region` / 双 tab / 收起 `inert` + 焦点移 FAB 随 FAB 降级 v1.5 |
+| 面板 | v0.4.0（U5）：悬浮面板 `role=region` + 双 tab（`role=tab`）；收起时面板 `inert` + 焦点移 FAB，FAB `aria-controls`/`aria-expanded`；面板内原生 Chat 的消息区/composer 的 AX 由宿主负责，编排台只补面板标题含节点名与画布选中态 `aria-live` 提示 |
 | 消息区 | `role=log` + `aria-live=polite`；工具行 `role=status` |
 | composer | 输入 `aria-label="与 <节点> 对话"`；发送/停止有可读文案；`⏎`/`⇧⏎` 有提示 |
 | 菜单/浮层 | `role=menu/menuitem`、`role=dialog` + `aria-modal`；`Shift+F10`/`M` 打开，Esc 关闭并还原焦点 |
@@ -1230,8 +1257,8 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 | `GET /scan?sessionId=` | 空态工作区画像 |
 | `POST /project` | create/open/attach/detach |
 | `POST /focus` | 记录会话选中节点（面板开合是客户端状态） |
-| `POST /node-chat`（**不实现**） | P0 临时 dev 路由（实际路径 `/orchestrator-p0/chat`，P1 删除）；E 方案下节点对话走右栏宿主 Chat，**不需要**此路由 |
-| `POST /node-abort`（**不实现**） | P0 临时 dev 路由（实际路径 `/orchestrator-p0/abort`，P1 删除）；E 方案下中止由右栏宿主 composer 直接处理，**不需要**此路由 |
+| `POST /node-chat`（**不实现**） | P0 临时 dev 路由（实际路径 `/orchestrator-p0/chat`，P1 删除）；U5 方案下面板内对话由宿主 Chat 承担，**不需要**此路由 |
+| `POST /node-abort`（**不实现**） | P0 临时 dev 路由（实际路径 `/orchestrator-p0/abort`，P1 删除）；U5 方案下中止由面板内宿主 composer 直接处理，**不需要**此路由 |
 | `POST /action` | `{sessionId, action, payload, actionId, expectedVersion}`：start/pause/resume/stop/continue/retry/retry-new-session/cancel/approve-plan/reject-plan/approve-gate/reject-gate/approve-proposal/reject-proposal/snooze-proposal/apply-impact/reject-impact/patch-node/reorder |
 | `GET /health` | 版本与时间 |
 
@@ -1295,8 +1322,8 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 
 | 顺序 | 探针 | 验什么 | 失败退路 |
 | --- | --- | --- | --- |
-| P0-1 | **节点会话全链路** | 创建一次（`startActivation`，返回 `activation.childId`）→ 节点对话（E：右栏宿主 Chat）→ 发消息 → 中止 → 二次 followup（`subagents.sendMessage`，实测为冷恢复）→ 会话列表可见；**跨进程冷恢复已验**（2026-11-18 重启 DSH 后 `session-chat`：`turns 1→2`、回复 `AFTER-RESTART`） | 退化为"每 attempt 新建会话 + 对话只读回看"，D1 改 b |
-| P0-2 | **composer chain** | 视图 mount 时注册 chain、按 `owner.sessionId` 拦截；编排台激活时 composer 被接管，切回对话恢复 | 保留宿主 composer 但禁用+画布下移 |
+| P0-1 | **节点会话全链路** | 创建一次（`startActivation`，返回 `activation.childId`）→ 节点对话（U5：悬浮面板内原生 Chat）→ 发消息 → 中止 → 二次 followup（`subagents.sendMessage`，实测为冷恢复）→ 会话列表可见；**跨进程冷恢复已验**（2026-11-18 重启 DSH 后 `session-chat`：`turns 1→2`、回复 `AFTER-RESTART`） | 退化为"每 attempt 新建会话 + 对话只读回看"，D1 改 b |
+| P0-2 | **composer chain** | 视图 mount 时注册 chain、按 `owner.sessionId` 拦截；编排台激活时 composer 被接管，切回对话恢复（**v0.4.0 说明：U5 覆盖层不需要接管 composer，本探针保留为历史证据**） | 保留宿主 composer 但禁用+画布下移 |
 | P0-3 | **connection.fetch 鉴权边界** | 本机 `curl` 无 bearer/无客户端认证必须被拒；`/api/orchestrator/*` 可达；body 限额生效 | 自建 webServer + 全量自校验（安全项自实现） |
 | P0-4 | **沙箱、env 与守卫** | 节点会话显式 pin `workspace-write` 后写 `~/.dsh` 被拒、workspace 内写成功；非 `DSH_*` 的 credential 形变量为 0（`DSH_*` 为受管注入、应非空）；`run_in_background` 被 guard 拒绝 | env 机制不可行则降级「仅 checks 净化」+ UI 明示；沙箱不可行则独立 OS 用户/容器（或降级并明示风险） |
 | P0-5 | **容量与成本** | 读运行实例 `maxActiveSubagents`（20）；`TokenMeter` 能按 attempt 读数；code-review 是否对子会话触发 | token 预算降级为软上限 + 提示 |
@@ -1307,23 +1334,24 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 
 **P0 结果（2026-11-18，rc.2 真机实测；详见 `2026-11-17-orchestrator-p0-findings.md`）**
 
-- `P0-1` ✅ D1 主线可行：`activation.childId` 创建、`subagents.sendMessage` 冷恢复二次 followup（turns 1→2）；D2「视图内嵌宿主 Chat」被 factory 递归证伪 → **E：画布 + 右栏宿主 Chat**（用户真机已验可用）；跨进程冷恢复**未验证**（待办）。
-- `P0-2` ✅ composer chain 可用：合法形状是 `select`+`priority`（不是 `key`），需 mount/unmount 注册 + 按 `owner.sessionId` 路由；全幅需 `data-conversation-composer-overlay`；三项目视验收通过。
+- `P0-1` ✅ D1 主线可行：`activation.childId` 创建、`subagents.sendMessage` 冷恢复二次 followup（turns 1→2）；D2「视图内嵌宿主 Chat」被 factory 递归证伪 → E（画布 + 右栏宿主 Chat，历史）→ **U5：`shell.overlay` 画布 + 悬浮面板原生 Chat**（真机已验证，E 退役）；跨进程冷恢复已验（2026-11-18 重启后 `turns 1→2`、`AFTER-RESTART`）。
+- `P0-2` ✅ composer chain 可用：合法形状是 `select`+`priority`（不是 `key`），需 mount/unmount 注册 + 按 `owner.sessionId` 路由；全幅需 `data-conversation-composer-overlay`；三项目视验收通过（v0.4.0：U5 覆盖层不再需要此 chain，保留为历史证据）。
 - `P0-3` ✅ 官方 `connection.fetch` 挡裸 curl（401）与跨站/Host（403）；`webServer` dev 路由无鉴权（200）必须删；写面走官方通道 + payload 级 session 归属校验。
 - `P0-4` ⚠️ 子会话默认 `danger-full-access`（`~/.dsh`、`.git/config` 越界写成功）；显式 `session.append('sandbox/mode', {mode:'workspace-write'})` 两段式可降权；env 名称模式 scrub 成立。P1 必须显式 pin。
 - `P0-5` ✅ `maxActiveSubagents=20`（整树上限，21 并发 → 19+2 拒绝）；`tokenMeter.measure(session)` 可用；code-review 跳过 `origin:'subagent'`；rc.2 reviewer/verify 起不来（需先修/复验）；24 个探针会话不可删。
 - `P0-6` ✅ 纯 Node 清单 hash 基线（无 git 子进程）、15/15 回归；P1 需只读 git 枚举 + realpath 边界 + 归属三分；已知盲区（chmod/xattr/200 截断/worktree）保留。
 - `P0-7` ✅ 200 节点达标：render 18.4ms / pan 81.3fps / relUpdate 0.3ms（JS-only；含一次布局读 4.4ms）；4 处原型偏差待 P1 补；`edge.*` 计数含 echo 副本。
+- `U5` ✅ **`shell.overlay` 画布 + 悬浮面板内原生 Chat 真机成立**（2026-11-18）：3 张卡片同屏 3 份原生 DSH Chat（顶栏 `U5 instances: 3 / overlays 1`），原生输入框/token 统计正常；`overlay` 与窄窗抽屉/dockkit 的 z-index、多实例内存与焦点互扰**未验证**（见 findings U5 节）。
 
 ### 15.2 阶段计划
 
 | 阶段 | 内容 | 验收 |
 | --- | --- | --- |
 | P0 | 上述 7 个探针 | 报告落地；路线确认 |
-| P1 画布与视图 | domain/store/graph、画布骨架（布局/自适应高/胶囊/六态/关系/小地图/图例/菜单/快捷键）、右栏对话 pane（宿主 Chat；E）、DX/AX 钩子、i18n | **除 §11.15 白名单与 6 处已批准修正外**与原型 v0.3 逐像素一致（浮动面板/FAB 除外，见 §11.9）；`data-*` 三轴断言；动作行与胶囊不被裁；12 处旧缺陷回归全绿 |
+| P1 画布与视图 | domain/store/graph、画布骨架（布局/自适应高/胶囊/六态/关系/小地图/图例/菜单/快捷键）、`shell.overlay` 画布 + 悬浮面板原生 Chat（U5）、详情 tab、DX/AX 钩子、i18n | **除 §11.15 白名单与 6 处已批准修正外**与原型 v0.4 逐像素一致（面板内原生 Chat 由宿主渲染，插件不自绘）；`data-*` 三轴断言；动作行与胶囊不被裁；12 处旧缺陷回归全绿 |
 | P2 拆解闭环 | `orch_scan`/`orch_project`/`orch_plan`/`orch_status`、playbook、V1–V21、`sys:plan-approval-v*` 与详情审批（checks/scope/首波）、`/orch` | 一句话需求产出通过校验的计划；审批页内容齐全；批准后全部叶子 `ready`、由 §8.1 门控派发 |
 | P3 自动执行 | 调度器（租约/容量/冲突）、节点会话创建与复用、attempt/turn 绑定、`orch_submit_result`、基线证据、沙箱 checks、重试/修复矩阵、预算与 token、暂停/停止/恢复、通知 outbox | 演示项目 3 波跑完；同会话重试生效；越界被拦；预算（含 token）超限停下 |
-| P4 对话与影响 | 右栏节点对话（宿主 Chat：发送/中止/历史）、`orch_propose`、提议生命周期、影响卡、审批动作、传播执行、门禁 | 节点会话改验收 → 影响卡 → 批准后重排；拒绝理由回话；snooze 不丢 |
+| P4 对话与影响 | 悬浮面板原生 Chat（发送/中止/历史）、`orch_propose`、提议生命周期、影响卡、审批动作、传播执行、门禁 | 节点会话改验收 → 影响卡 → 批准后重排；拒绝理由回话；snooze 不丢 |
 | P5 韧性 | 重载恢复、冷会话 resume、驱动租约、多项目、200 节点存储压测、端到端验收项目 | 杀进程/重载后继续；仓库内新插件端到端交付 |
 | P6 打磨 | 图标、README、DETAIL、locale、AX 审计（11.17）、对比度/深色验收、性能、发布 | 安装可见；无障碍与自动化断言全绿 |
 
@@ -1347,10 +1375,11 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 
 | 风险 | 影响 | 缓解 |
 | --- | --- | --- |
-| 节点会话无法二次 followup / 冷 resume 失败 | D1 退化 | P0-1 先验；退路每 attempt 新会话 + 对话只读回看；跨进程冷恢复仍待验证 |
-| 右栏宿主 Chat 前提缺一（`sidebarRight` 服务 / retain / SessionProvider / 固定 views） | pane 空白、串台或插件整体不加载 | P0 已按完整形态验 E；右栏服务缺失属版本前提（apply 跳过），退路只读回看 + 跳转对话视图 |
-| 右栏宽度与宿主其它 tab 共存 | 画布可视宽度随右栏 tab 变化，窄屏更挤 | P1 用剩余宽度算 fit/小地图/断点；与宿主其它右栏 tab 组合实测；不承诺关闭其它 tab |
-| 丢失浮动面板体验 | 原 404 面板的收起/悬浮/未读 FAB 消失，节点对话需切右栏 tab | 选中节点自动打开/切换 pane + 快捷键；v1.5 评估宿主右栏收起能力或画布内轻量提示 |
+| 节点会话无法二次 followup / 冷 resume 失败 | D1 退化 | P0-1 先验；跨进程冷恢复已验（2026-11-18 重启后 `turns 1→2`、`AFTER-RESTART`）；退路每 attempt 新会话 + 对话只读回看 |
+| `shell.overlay` / `sidebar.footer.action` 前提缺一（宿主版本） | 覆盖层或入口不出现，编排台不可用 | U5 已在 rc.2 验 `shell.overlay` + `sidebar.footer.action`（additive、不替换宿主 UI）；缺失属版本前提（apply 跳过），写进 engines/README；不保留 E 右栏退路 |
+| 覆盖层与其它宿主浮层共存 | 窄窗抽屉/dockkit 浮层可能压住覆盖层；关闭后焦点/滚动状态异常 | U5 用常规桌面窗口验收；z-index 与抽屉层级**未验证**，P1 复验并在窄窗断点降级（§11.15） |
+| 面板内原生 Chat 多实例内存/焦点互扰 | 多个会话共存时 composer 焦点、快捷键、streaming 刷新互相干扰 | U5 真机 3 实例同屏可用，但长时/高频场景未观察；v1 只做单面板以规避；P1 回归焦点与快捷键 |
+| 关闭覆盖层即 release 会话 | 关层后节点会话不再被 UI retain，流式与历史回看需重开 | v1 明确「关闭即 release」（§10.4/§11.9）；「关层后会话继续跑」属 P1 retain 策略决策 |
 | connection.fetch 鉴权被绕过 / 归属不明 | worker 自批 | P0-3 用 curl 实测；写面加 payload 级 session 归属校验（bearer 由官方签名 cookie 承担，不重复造）；最坏降级自建通道并全量自校验 |
 | 沙箱继承失败 | 越权写盘（P0 实测默认 `danger-full-access`） | P0-4；P1 创建后两段式显式 pin `workspace-write` 并与 `defaultPreset` 对齐；失败则独立 OS 用户/容器，或降级功能并明示 |
 | 基线证据误判/漏判 | 错误 blocked 或漏报 | scope 交集 + hash + foreignChange 分级；P0-6 回归；P1 改只读 git 枚举 + realpath 边界；UI 展示证据可信度 |
@@ -1360,7 +1389,7 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 | 并发 worker 证据归属 | 越界误判 | 明确归属才 violations，其余 foreignChanges + 门禁；后续可加 per-worker 写前快照 |
 | code-review rc.2 兼容 | reviewer/verify 因嵌套 `request` 与 `SubagentActivationSpec` 不一致起不来（fail-open），修好后可能抢容量/token | P0-5 静态取证；节点会话保持 `origin:'subagent'`（被自动审查跳过）；P1 先修/复验 code-review activation 形状，再计入容量与 token |
 | 24 个探针会话无法删 | rc.2 无删除会话 API，会话列表留噪音 | 只在 P0 findings 记数量、不写其它持久化；P1 不复制该模式；宿主提供删除 API 后再清理 |
-| E 的会话选择仅内存（刷新即丢） | 页面刷新后右栏 pane 无选中节点、显示空态或错误 | P1 把 `{projectId,nodeId,childSessionId}` 落到项目状态，tab 恢复时重新 retain；空态占位兜底 |
+| 选中节点不持久化（用户决定，刷新即丢） | 刷新后无选中节点，面板回无选中态/空态 | 用户已决定不做持久化；P1 保证刷新后空态不报错，重新选节点即可重新 retain |
 | 驱动会话关闭无法继续 | 长任务中断 | 明示约束；v1.5 后台 agent |
 | 冻结 UI 与新增面冲突 | 体验割裂 | 新增面只准在既有位置（详情动作区/toast/中央卡片），§11.15 白名单 |
 | 计划审批页过长 | 用户盲批 | 折叠 + 首波摘要 + 危险操作逐条勾选；不追求一屏看完 |

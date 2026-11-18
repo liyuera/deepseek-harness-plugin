@@ -4,14 +4,16 @@
 > 运行时版本：`dsh --version` = **0.2.2-rc.2**（brief 写的是 0.2.2-rc.1；本机解包源码 `/tmp/dsh-src/@deepseek-ai/` 也是 rc.2，本文件所有代码依据均按 rc.2 取证）。
 > 插件：`@liyuera/dsh-orchestrator` `0.0.0-p0`，仓库 `feat/orchestrator-p0` 分支。
 > 每节按「结论 / 证据 / 与 brief 的差异 / 后续动作 / 未验证项」记录；**未验证项不得当作已验证**。
+>
+> **2026-11-18 U5 结论（最新）**：D2 的对话承载最终定为 **U5：`shell.overlay` 画布 + 悬浮面板内 100% 原生 Chat**，用户真机 3 实例同屏验证成立；**E（右栏 `sidebar.right.pane.tab`）退役**，仅保留为历史证据。见 [U5 节](#u5-shelloverlay-画布--悬浮面板内原生-chat2026-11-18-成立)。
 
 ## 决策总表（P0-1…P0-7，2026-11-18）
 
-> 下表结论全部取自本文件的实测证据（不是计划里的假设）。D2 的「内嵌宿主 Chat」已被 rc.2 渲染器的 factory 递归保护证伪，D2 按 **E 方案**（画布主视图 + 右栏宿主 Chat）执行——右栏宿主 Chat 已由用户在 rc.2 真机确认可用（Task 3E）。
+> 下表结论全部取自本文件的实测证据（不是计划里的假设）。D2 的「内嵌宿主 Chat」已被 rc.2 渲染器的 factory 递归保护证伪；D2 先按 **E 方案**（画布主视图 + 右栏宿主 Chat）执行并经真机确认，**后由 U5 取代（2026-11-18，`shell.overlay` 画布 + 悬浮面板内原生 Chat）**——E 退役，仅保留为历史证据。
 
 | 探针 | 结论（实测） | P1 采用路线 | 失败退路 | 证据（findings 小节） |
 | --- | --- | --- | --- | --- |
-| **P0-1 节点会话（含 D2 对话）** | D1 主线可行：创建返回 `activation.childId`；二次 followup 走 `subagents.sendMessage` 冷恢复（`turns 1→2`、`wasLive=false`），子会话 turn 结束即自然释放 live agent。**跨进程冷恢复已验**（2026-11-18 重启 DSH 后直接 `session-chat`：`wasLive=false`、`coldRestore=true`、`turns 1→2`、回复 `AFTER-RESTART`、会话 `persisted` 且列表可见）。**D2「内嵌宿主 Chat」不可行**：`conversation.view` 内渲染 `conversation.content` 抛 `recursive render of factory 'conversation.content'`（整屏错误）；改为 **E**：画布主视图 + 右栏宿主 Chat（`sidebar.right.pane.tab` + `SessionProvider` + `retain`），用户真机已验可用。 | 节点会话按 `childId` 持久化；对话在右栏 tab 内复用宿主 Chat（消息/流式/工具/composer/停止）；画布只留创建/打开与选中联动；create 的临时 dev 路由 P1 换官方通道。 | D1 退「每 attempt 新会话 + 对话只读回看」（D1 改 b）；E 退「只读回看 + 跳转对话视图」（或拆视图 tab，需决策层确认）。 | [节点会话](#p0-1-节点会话)、[D2 阻断](#d2-阻断conversationcontent-不能在-view-内递归渲染)、[E 方案](#e-方案右栏宿主-chat用户选择) |
+| **P0-1 节点会话（含 D2 对话）** | D1 主线可行：创建返回 `activation.childId`；二次 followup 走 `subagents.sendMessage` 冷恢复（`turns 1→2`、`wasLive=false`），子会话 turn 结束即自然释放 live agent。**跨进程冷恢复已验**（2026-11-18 重启 DSH 后直接 `session-chat`：`wasLive=false`、`coldRestore=true`、`turns 1→2`、回复 `AFTER-RESTART`、会话 `persisted` 且列表可见）。**D2「内嵌宿主 Chat」不可行**：`conversation.view` 内渲染 `conversation.content` 抛 `recursive render of factory 'conversation.content'`（整屏错误）。**最终形态 = U5**：`shell.overlay` 全屏覆盖层画布 + 悬浮面板内 100% 原生 Chat（`sessions.retain` + `SessionProvider` + `renderFactorySlot('conversation.content', {variant:'embedded'})`），用户真机 **3 实例同屏**已验证；**E（右栏宿主 Chat tab）退役**。 | 节点会话按 `childId` 持久化；对话在悬浮面板原生 Chat 内复用宿主 Chat（消息/流式/工具/composer/停止）；画布只留创建/打开与选中联动；create 的临时 dev 路由 P1 换官方通道。 | D1 退「每 attempt 新会话 + 对话只读回看」（D1 改 b）；U5 退「只读回看 + 跳转原生会话」（或拆独立窗口，需决策层确认）。 | [节点会话](#p0-1-节点会话)、[D2 阻断](#d2-阻断conversationcontent-不能在-view-内递归渲染)、[U5](#u5-shelloverlay-画布--悬浮面板内原生-chat2026-11-18-成立) |
 | **P0-2 composer chain** | chain 合法形状是 `select` + `priority`（**chain 缺 `select` 才失败；`key` 本身是合法注册字段，只是 chain 选举不用它**）；chain 必须在视图 mount/unmount 时注册/注销，`select` 必须按 `owner.sessionId` 路由（否则抢同页其它 Session 的 composer）；全幅靠视图根 `data-conversation-composer-overlay`；宿主重载后用户目视「全幅 / composer 隐藏 / 切回恢复」三项通过。 | 保留 chain + `activeSessions` Session 路由 + overlay 约定；删除 CSS 兜底与 `window.__orchP0` 调试入口（或收敛成正式能力）；label 改走 locale 字典。 | 保留宿主 composer 但禁用 + 画布下移（§11.1 原退路）。 | [P0-2 视图全幅与 chain](#p0-2-视图全幅--composer-chain) |
 | **P0-3 通道鉴权** | 官方 `connection.fetch` 挡裸 curl（401）与跨站/Host（403），鉴权先于路由派发；自建 `webServer` exact 路由无任何鉴权（裸 curl 200）；`connection.fetch` 的 exact route 拿不到 peer/session，所有浏览器连接同属 owner；cookie 边界 = 持有 launch token 的本机进程/同源脚本。 | 写面一律放 `connection.fetch`（路径在 `/api` 下）+ payload 级 session 归属校验（P0 `assertDirectChild` 逻辑可搬）；删除 `/orchestrator-p0/*` 与 `webServer` 路由；创建等需要 host 能力的动作走正式 IPC/connection。 | 自建 `webServer` + 全量自校验（安全项自实现，必须在 UI 明示风险）；不推荐。 | [P0-3 通道鉴权](#p0-3-通道鉴权) |
 | **P0-4 沙箱与环境** | 默认 desktop profile 下子会话是 `danger-full-access`（`~/.dsh`、workspace `.git/config` 越界写成功；继承父显式 override / 部署 `defaultPreset`）；显式 `session.append('sandbox/mode', {mode:'workspace-write'})` 立即生效（需「首轮 READY + 冷恢复 followup」两段式避开竞态）；env 洗的是名字模式（`/KEY\|PASSWORD\|SECRET\|TOKEN/i`），`DSH_*` 是受管注入、本应非空。 | 创建后（首轮 READY 前后）显式 pin `workspace-write`，并与 profile `defaultPreset` 对齐（不硬编码）；越界回归避开 `/tmp`；升级权限只能 orchestrator 侧显式审批。 | 上游给 `SubagentStartRequest` 增加 sandboxMode / delegation override（P0 范围外）；否则降级并 UI 明示风险。 | [P0-4 沙箱与环境](#p0-4-沙箱与环境) |
@@ -304,6 +306,41 @@ recursive render of factory 'conversation.content'
 > 仍未验证的一点：`sidebarRight`/`sidebarRightTabs` 已写进 client 插件 `inject`，若目标宿主版本没有这两个服务，
 > 插件 apply 会被跳过（编排台 tab 消失）——本机 rc.2 有，属版本前提而非 P0 缺陷。
 
+## U5：shell.overlay 画布 + 悬浮面板内原生 Chat（2026-11-18 成立）
+
+> 取证：`2026-11-18-orchestrator-u5-overlay-chat.md`（实现与源码依据）+ 用户真机复测（本文件回写）。
+> 实现：`orchestrator/client.js`（U5 注册 + 卡片内原生 Chat）；E 代码保留但不再作为 v1 路线。
+
+### 结论
+
+**U5 成立。** 画布注册到 `shell.overlay`（root 作用域全屏覆盖层）后，覆盖层里可以 `sessions.retain(SubagentAddress)` + `SessionProvider` + `renderFactorySlot('conversation.content', {variant:'embedded'})` 渲染 **100% 原生 DSH Chat**；同一屏可同时运行多份（用户真机验证 3 份）。D2 的「`conversation.view` 内渲染宿主 Chat 递归阻断」不再相关：覆盖层**不在**主对话 `conversation.content` 的 factory 祖先链内。
+
+### 用户真机验证（2026-11-18 11:4x）
+
+用户复测（真实 GUI，页面刷新后，以真机截图取证）：
+
+1. **3 张卡片同时显示 3 份原生 Chat**（关键判定）：顶栏 `U5 instances: 3 / overlays 1`。
+2. **原生输入框、token 统计正常**（不是占位/错误态）。
+
+**判定：U5 成立**（关键判定 = 三份原生 Chat 同屏）。其余交互（发送互不影响、平移缩放不吃事件、关开恢复）未逐条取证，清单见 `2026-11-18-orchestrator-u5-overlay-chat.md` §5。E 方案（右栏 `sidebar.right.pane.tab`）随之退役，仅保留为历史证据。
+
+### 实现要点
+
+| 要点 | 做法 |
+| --- | --- |
+| 画布 | `slots.register('shell.overlay', { id, order: 200, children: { 'orchestrator.chat.conversation': { kind:'single', scope:'session' } } }, Canvas)` |
+| 入口/退出 | `sidebar.footer.action`「编排台」开；覆盖层「返回对话」/关闭/`Esc` 退回原生会话 |
+| 会话 | `sessions.retain({parentSessionId, childSessionId, mode:'continuable'}, {source})` → `SessionProvider` |
+| Chat | `renderFactorySlot('conversation.content', {variant:'embedded'}, {slots:{views: FixedChatConversationView}})`；消息/输入/流式/工具卡片全宿主渲染 |
+| 面板形态 | 单悬浮面板跟随选中节点；收起保持 mounted、关闭 release；详情/审批在面板「详情」tab |
+
+### 未验证 / 风险（不得当作已验）
+
+1. **overlay z-index**：`shell.overlay` 在 frame 里是 `z-index:20`；窄窗抽屉（71）/遮罩（70）/dockkit float layer（60）可能压住覆盖层——只测了常规桌面窗口。
+2. **多实例内存/焦点**：3 实例同屏可用，但长时间运行、composer 焦点、快捷键、streaming 并发刷新未观察。
+3. **关层后会话行为**：关闭覆盖层 = unmount + release；节点会话是否继续跑需 P1 retain 策略决策。
+4. **宿主升级**：`shell.overlay` / `sidebar.footer.action` 的注册契约随宿主版本变化，rc.2 之外未验。
+
 ## P0-1 面板内嵌（D2）：阻断 + 自绘 transcript 兜底
 
 > 取证日期：2026-11-17/18；阻断修复轮 2026-11-18；**E 方案取代 2026-11-18**。
@@ -341,6 +378,7 @@ recursive render of factory 'conversation.content'
 >
 > **2026-11-18 更新：用户已选第 2 项（右栏 tab 承载子会话 = E 方案）。** 自绘聊天 UI 路线（第 1 项）
 > 因此不再是 P0/P1 路线；实现与未验证项见 `## D2 阻断` → `### E 方案：右栏宿主 Chat（用户选择）`。
+> **2026-11-18 U5 再更新：E 也已退役**——最终采用 `shell.overlay` 画布 + 悬浮面板内原生 Chat（见 [`## U5`](#u5-shelloverlay-画布--悬浮面板内原生-chat2026-11-18-成立)）。
 
 ### 内嵌三件套（已阻断方案的历史记录）
 
@@ -617,9 +655,10 @@ create 失败时界面没有任何显眼反馈（踩中评审 N1：client create
   - 可行兜底：`sessions.retain({parentSessionId, childSessionId, mode:'continuable'}, {source})` 拿 `SessionReference`，
     从 `reference.binding.eventSource`（`ObservableSnapshot<SessionEventWindow>`）用 `useSyncExternalStore` 自绘 transcript；
     事件形状 `{type,seq,time,data}`，`user/message.data.content`、`assistant/message.data.message.content`、`tool/call.data.name`。
-  - **已选型（2026-11-18）**：用户选 E 方案——右栏 tab（`kind:'orchchat'`）+ `SessionProvider` + retain，
-    tab 内 `renderFactorySlot('conversation.content', {variant:'embedded',…})` 复用宿主 Chat；画布只留创建/打开与诊断。
-    实现见 `### E 方案：右栏宿主 Chat（用户选择）`；自绘聊天 UI 路线不再采用。
+  - **最终选型（2026-11-18 U5）**：画布 = `shell.overlay` 全屏覆盖层；节点对话 = 悬浮面板内 **100% 原生 Chat**
+    （`sessions.retain` + `SessionProvider` + `renderFactorySlot('conversation.content', {variant:'embedded',…})`）；
+    详情/审批在面板「详情」tab。实现见 [`## U5`](#u5-shelloverlay-画布--悬浮面板内原生-chat2026-11-18-成立)；E 方案
+    （右栏 `kind:'orchchat'` tab）已退役，仅保留为历史证据；自绘聊天 UI 路线不再采用。
 - **发送/中止（client 官方通道，P0 已用）**：`reference.binding.session.prompt([{type:'text',text}], 'queue')` /
   `reference.binding.session.cancel()`（`SessionFace` 行为口，`dsh-api-session-controller/src/client/contract/session.ts`）；
   addressed 子会话内部路由 `subagents.prompt` / `subagents.interruptByUser`，Gateway 在目标 Session 上授权，不需要 dev 路由。
@@ -1304,12 +1343,14 @@ v0.3.0 不一致（复审发现）。P0 不修（基准页只验证画布契约�
 
 ### 视图与对话承载
 
-- [ ] **画布主视图**：`conversation.view`（id `orchestrator`）只承载画布；根节点保留 `data-conversation-composer-overlay`，保留 `conversation.composer` chain（`select` + `priority`；**mount 时注册、unmount 注销**；按 `owner.sessionId` 路由），否则会抢同页其它 Session 的 composer → 来源 P0-2。
-- [ ] **右栏宿主 Chat（E）**：节点对话在 `sidebar.right.pane.tab` 的 `kind:'orchchat'` tab；tab 体注册 `key = tab 类型 id` + children（非 root scope），内部 `SessionProvider` + `renderFactorySlot('conversation.content', {variant:'embedded'})`；用 `sessions.retain(SubagentAddress)` 持有子会话。**绝不在 `conversation.view` 内渲染 `conversation.content`**（factory 递归）→ 来源 D2 阻断 / E 方案。
-- [ ] **无浮动面板**：不实现 404 浮动面板、收起 FAB、淡出下沉动画、面板自绘 composer/输入框；原 §11.9 的对话外壳冻结项按 spec v0.3.1 移除或降级 v1.5 → 来源 spec v0.3.1 + E。
-- [ ] **会话选择持久化**：P0 的选中节点只在内存（刷新即丢）；P1 把 `{projectId,nodeId,childSessionId}` 落到项目状态（storageDomain），右栏 tab 恢复时按持久化选择重新 retain → 来源 E 未验证项 10。
-- [ ] **选中联动**：画布选中节点 → 打开/切到「节点对话」tab 并 retain 该节点；关闭 tab 释放；切回不报 `Session reference is not active` → 来源 E 未验证项 5/6。
-- [ ] **composer 接管收尾**：保留 chain + Session 路由，删除 P0 的 `:has()` CSS 兜底与 `window.__orchP0` 调试入口；label 改 locale 字典 → 来源 P0-2。
+- [ ] **画布 = `shell.overlay`**：注册 `shell.overlay`（id `orchestrator.canvas`、order 200、root 作用域、`children` 声明 session 作用域 chat）；根 `position:fixed;inset:0`、`data-surface="shell.overlay"`；**不注册 `conversation.view` 画布**（原「编排台」view tab 取消）→ 来源 U5。
+- [ ] **入口/退出**：`sidebar.footer.action`（label「编排台」）开关覆盖层；「返回对话」按钮/关闭/`Esc` 退回原生会话；**不注册 `conversation.composer` chain**（覆盖层不需要隐藏/接管宿主 composer）→ 来源 U5。
+- [ ] **悬浮面板原生 Chat**：选中节点 → `sessions.retain(SubagentAddress)` → `SessionProvider` → `renderFactorySlot('conversation.content', {variant:'embedded'})`；消息/输入/流式/工具卡片全部宿主渲染，**不自绘聊天 UI/composer/停止按钮** → 来源 U5。
+- [ ] **单面板 + 收起/关闭语义**：单悬浮面板跟随选中；收起 hidden 保持 mounted（FAB 恢复）；关闭 release；选中不持久化（用户决定，刷新重选）→ 来源 U5 + spec §11.9。
+- [ ] **详情 tab / 唯一审批面**：详情在悬浮面板「详情」tab；P1 先只读 + 审批动作占位（原型 `data-approval="placeholder"`），P2 接 `sys:plan-approval-v*` → 来源 spec §11.10。
+- [ ] **E 退役**：删除/不启用 `sidebar.right.pane.tab` 的 `kind:'orchchat'` tab 与右栏 retain 选择逻辑；**绝不在 `conversation.view` 内渲染 `conversation.content`**（D2 递归阻断仍成立）→ 来源 D2 阻断 + U5。
+- [ ] **覆盖层事件边界**：面板内滚轮/输入不被画布平移缩放吃掉（U5 卡片同款边界）；关闭覆盖层时 release 所有 retain → 来源 U5。
+- [ ] **composer 收尾**：删除 P0 的 `:has()` CSS 兜底与 `window.__orchP0` 调试入口；label 改 locale 字典 → 来源 P0-2（chain 本身不再需要）。
 
 ### 执行与安全
 
@@ -1329,8 +1370,9 @@ v0.3.0 不一致（复审发现）。P0 不修（基准页只验证画布契约�
 
 ### 仍需先验证/决策
 
-- [ ] **跨进程冷恢复**（DSH 重启后直接 `session-chat`）——见文件顶部待办；`orchestrator/.tmp/p0-session-id.txt` 保留。
-- [ ] 右栏 pane 与其它右栏 tab 共存、窄宽/分栏下宿主 Chat 是否铺满（E 未验证项 9）。
-- [ ] 右栏 tab 宽度/样式是否满足原 404 面板的信息密度（§11.9 已降级为「宿主宽度」）。
-- [ ] 详情 tab / 唯一审批面的承载位置（原浮动面板内 tab；E 后需 P1 决策：右栏第二 tab 或画布浮层）——本文件不拍板。
+- [x] **跨进程冷恢复**（DSH 重启后直接 `session-chat`）——已验证（2026-11-18 02:26 完全重启后：`wasLive=false`、`coldRestore=true`、`turns 1→2`、回复 `AFTER-RESTART`）。
+- [ ] **overlay z-index**：常规桌面窗口已验；窄窗抽屉（z 71）/drawer 遮罩（70）/dockkit float layer（60）是否压住覆盖层未验。
+- [ ] **多实例内存/焦点**：3 实例同屏可用，但长时运行、composer 焦点、快捷键、streaming 并发刷新未观察；v1 单面板规避。
+- [ ] **关层后会话策略**：v1 关闭覆盖层即 release；「关层后节点会话继续跑」需 P1 retain 策略决策。
+- [ ] **宿主升级稳定性**：`shell.overlay` / `sidebar.footer.action` 在 rc.2 之外未验。
 - [ ] `conversation.content` 递归保护是否在未来宿主版本放宽（当前 rc.2 实测阻断，不能作为 P1 前提）。
