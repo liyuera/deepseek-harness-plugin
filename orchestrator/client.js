@@ -5176,6 +5176,18 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         void open()
       }, [data.driverId, data.project, targets])
 
+      /**
+       * 画布可见反馈入口（Task 6d）：主面板 light DOM toast。重复文案用 nonce 重置计时，
+       * 保证连点同一个按钮也每次都能看到提示。
+       */
+      const showToast = React.useCallback((text) => {
+        const message = text === null || text === undefined ? '' : String(text).trim()
+        if (message === '') return
+        toastNonceRef.current += 1
+        diag.lastNotice = message
+        setToast({ text: message, nonce: toastNonceRef.current })
+      }, [])
+
       const refresh = React.useCallback(() => {
         openingRef.current = null
         setOpeningNodeId(null)
@@ -5208,18 +5220,6 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           setApprovalBusy(false)
         }
       }, [data.project, data.driverId, approvalBusy, refresh, showToast])
-
-      /**
-       * 画布可见反馈入口（Task 6d）：主面板 light DOM toast。重复文案用 nonce 重置计时，
-       * 保证连点同一个按钮也每次都能看到提示。
-       */
-      const showToast = React.useCallback((text) => {
-        const message = text === null || text === undefined ? '' : String(text).trim()
-        if (message === '') return
-        toastNonceRef.current += 1
-        diag.lastNotice = message
-        setToast({ text: message, nonce: toastNonceRef.current })
-      }, [])
 
       // toast 自动消失（原型 `.overlay-notice` 类似；这里 2.6s，避免停留过久挡画布）。
       React.useEffect(() => {

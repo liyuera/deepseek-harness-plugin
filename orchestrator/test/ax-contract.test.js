@@ -496,6 +496,14 @@ test('详情 tab：完整只读区块 + P2 计划审批面（data-orch-detail / 
   assert.ok(CLIENT_TEXT.includes('h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, approvalBusy, onApprovePlan, onRejectPlan })'), '面板未把 project/plan/审批回调传给详情')
 })
 
+test('P2 审批回调初始化顺序：showToast 必须先于 runPlanAction 定义（否则主面板 TDZ 崩溃）', () => {
+  const showAt = CLIENT_TEXT.indexOf('const showToast = React.useCallback')
+  const actionAt = CLIENT_TEXT.indexOf('const runPlanAction = React.useCallback')
+  assert.ok(showAt > 0, '缺少 showToast useCallback')
+  assert.ok(actionAt > 0, '缺少 runPlanAction useCallback')
+  assert.ok(showAt < actionAt, 'showToast 必须在 runPlanAction 之前，避免 Cannot access showToast before initialization')
+})
+
 test('面板 tabs：tablist/tab/tabpanel + aria-selected/controls + 方向键切换', () => {
   assert.ok(CLIENT_TEXT.includes("role: 'tablist'"), '缺少 tablist')
   assert.ok(CLIENT_TEXT.includes("role: 'tab'"), '缺少 role=tab')
