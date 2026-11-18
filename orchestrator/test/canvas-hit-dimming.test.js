@@ -104,23 +104,39 @@ test('project card keeps four interactive tbuttons (no disabled center hit targe
   }
 })
 
-// ───────────────────────── 2. 空态面板：只有关闭，且关闭真的隐藏 ─────────────────────────
+// ───────────────── 2. 面板头部只有一个「关闭」= 缩小（collapse），有选中/无选中一致 ─────────────────
 
-test('empty-state panel renders only the close button and closes via emptyHidden', () => {
-  // 无选中时不渲染「−」按钮：减号按钮的 JSX 在 `noSelection ? null : h(...)` 分支里。
-  const minusIndex = CLIENT_TEXT.indexOf("'data-orch-act': 'collapse'")
-  assert.notEqual(minusIndex, -1, '面板缺少 collapse 按钮')
-  const beforeMinus = CLIENT_TEXT.slice(Math.max(0, minusIndex - 420), minusIndex)
-  assert.ok(beforeMinus.includes('noSelection'), 'collapse 按钮必须只在有选中节点时渲染（noSelection ? null）')
-  assert.ok(CLIENT_TEXT.includes("'data-orch-act': 'close'"), '空态必须保留 close 按钮')
+test('panel header renders exactly one control: close = collapse (aria 关闭面板（收起）)', () => {
+  const headStart = CLIENT_TEXT.indexOf("className: 'orch-cp-head'")
+  const headEnd = CLIENT_TEXT.indexOf("className: 'orch-cp-tabs'", headStart)
+  assert.notEqual(headStart, -1, 'ChatPanel 缺少 orch-cp-head')
+  assert.notEqual(headEnd, -1, 'ChatPanel 缺少 orch-cp-tabs')
+  const head = CLIENT_TEXT.slice(headStart, headEnd)
+  const actions = [...head.matchAll(/'data-orch-act':\s*'([^']+)'/g)].map((match) => match[1])
+  assert.deepEqual(actions, ['collapse'], '面板头部必须只有一个按钮，且动作 = collapse（不释放会话）')
+  assert.ok(head.includes("'aria-label': '关闭面板（收起）'"), '头部按钮 aria-label 必须是「关闭面板（收起）」')
+  assert.equal(head.includes("svgIcon('minus'"), false, '不得再渲染「−」按钮')
+  assert.equal(head.includes("'data-orch-act': 'close'"), false, '不得再渲染独立的「× 关闭（release）」按钮')
+  // 头部按钮只接 onCollapse；不存在 close-panel 的 dispatch 路径。
+  assert.ok(head.includes('onClick: onCollapse'), '头部关闭按钮必须接 onCollapse')
+  assert.equal(CLIENT_TEXT.includes("dispatchPanel({ type: 'close-panel' })"), false, '客户端不得再派发 close-panel（只有关覆盖层才 release）')
   // 可见性统一由 derivePanelVisibilityInlined 派生（无选中看 emptyHidden，有选中看 open/collapsed）。
   const deriveRule = /function derivePanelVisibilityInlined\(state\) \{[\s\S]{0,400}?panelHidden = noSelection[\s\S]{0,160}?emptyHidden === true[\s\S]{0,160}?: \(!state\.open \|\| state\.collapsed\)/.exec(CLIENT_TEXT)
   assert.notEqual(deriveRule, null, 'panelHidden 必须由 emptyHidden / open / collapsed 派生')
+  assert.ok(/fabVisible: state\.overlayOpen === true && panelHidden/.test(CLIENT_TEXT), 'fabVisible 必须是 overlayOpen && panelHidden（不要求有选中）')
   assert.ok(CLIENT_TEXT.includes('const fabVisible = derived.fabVisible'), 'FAB 可见性必须走同一派生规则')
   assert.ok(SHARED_TEXT.includes('export function derivePanelVisibility('), 'shared 缺少 derivePanelVisibility')
-  // 关闭动作统一走 close-panel（reducer 置 emptyHidden:true）。
-  assert.ok(/case 'close-panel':[\s\S]{0,220}emptyHidden: true/.test(CLIENT_TEXT), 'inline reducer close-panel 必须置 emptyHidden:true')
-  assert.ok(/case 'close-panel':[\s\S]{0,220}emptyHidden: true/.test(SHARED_TEXT), 'shared reducer close-panel 必须置 emptyHidden:true')
+  // reducer：collapse 对无选中置 emptyHidden，对有选中置 collapsed（均不 release）。
+  assert.ok(/case 'collapse':[\s\S]{0,600}?emptyHidden: true/.test(CLIENT_TEXT), 'inline reducer collapse 必须能收起空态面板')
+  assert.ok(/case 'collapse':[\s\S]{0,600}?emptyHidden: true/.test(SHARED_TEXT), 'shared reducer collapse 必须能收起空态面板')
+})
+
+test('only overlay close unmounts the chat body (release happens on unmount)', () => {
+  // 对话体 gate 用 panel.open（收起时 open 仍为 true → 保持 mounted）；unmount 才 release。
+  assert.ok(/if \(!noSelection && panel\.open\) \{/.test(CLIENT_TEXT), '对话体只能由 panel.open 决定是否 mounted（收起不卸载）')
+  assert.ok(/reference\.release\(\)/.test(CLIENT_TEXT), 'release 必须在 PanelChatBody 卸载 cleanup 中执行')
+  // 覆盖层关闭时 OverlayRoot 返回 null → 整棵树 unmount → release。
+  assert.ok(/if \(!panel\.overlayOpen\) return null/.test(CLIENT_TEXT), '关闭覆盖层必须 unmount 面板（return null）')
 })
 
 // ───────────────────────── 3. 淡化规则与内联 reducer 防漂移 ─────────────────────────
@@ -243,7 +259,9 @@ test('inline visibility derivation matches shared derivePanelVisibility', () => 
     { ...PANEL_INITIAL_STATE, overlayOpen: true, selectedNodeId: 'n1', open: true },
     { ...PANEL_INITIAL_STATE, overlayOpen: true, selectedNodeId: 'n1', open: true, collapsed: true },
     { ...PANEL_INITIAL_STATE, overlayOpen: true, selectedNodeId: 'n1', open: false },
+    { ...PANEL_INITIAL_STATE, overlayOpen: true, selectedNodeId: 'n1', open: false, collapsed: true },
     { ...PANEL_INITIAL_STATE, overlayOpen: false, selectedNodeId: 'n1', open: false },
+    { ...PANEL_INITIAL_STATE, overlayOpen: false, emptyHidden: true },
   ]
   for (const state of states) {
     assert.deepEqual(inlineDerive(state), derivePanelVisibility(state), `内联派生与 shared 漂移：${JSON.stringify(state)}`)

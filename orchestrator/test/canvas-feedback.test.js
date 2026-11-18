@@ -247,7 +247,6 @@ test('逐项反馈：所有 P1 占位/无后端动作都有可见 toast（不再
     '选中节点没有子节点，无法折叠/展开',
     '该节点没有子节点',
     '已重置该节点位置',
-    '先选中一个节点再切换对话面板',
     '画布还没有就绪',
     '搜索：输入关键词后按 ⏎ 定位节点',
     '没有可折叠的容器节点',
@@ -256,6 +255,10 @@ test('逐项反馈：所有 P1 占位/无后端动作都有可见 toast（不再
   for (const text of notices) {
     assert.ok(CLIENT_TEXT.includes(text), `缺少可见反馈文案：${text}`)
   }
+  // O 不再要求先选中节点（头部唯一按钮 = 缩小，空态面板也能通过 FAB 恢复）。
+  assert.equal(CLIENT_TEXT.includes('先选中一个节点再切换对话面板'), false, 'O 不再要求先选中节点')
+  assert.ok(CLIENT_TEXT.includes("if (derivePanelVisibilityInlined(state).panelHidden) dispatchPanel({ type: 'expand' })"),
+    'O 必须按 panelHidden 切换收起/恢复')
   // 暂停/停止的 toast 来自 shared 状态机（client 内联副本），必须被引擎消费。
   assert.ok(CLIENT_TEXT.includes('showOverlayNotice(next.notice)'), '运行态 toast 未接到 showOverlayNotice')
   // 点击委托仍挂在 shadowRoot（render 重建卡片不丢监听）。

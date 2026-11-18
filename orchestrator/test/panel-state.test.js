@@ -59,74 +59,85 @@ test('deselect without selection is a no-op', () => {
   assert.equal(s, base)
 })
 
-// ── Task 6e：空态面板只保留「关闭 ×」，关闭要真的收起空态面板 ──
+// ── 用户 2026-11-18 语义：头部只有一个「关闭」= 缩小到 FAB（有选中/无选中一致） ──
 
-test('closing the empty-state panel hides it (emptyHidden) instead of staying visible', () => {
-  const closed = reducePanel(base, { type: 'close-panel' })
-  assert.equal(closed.selectedNodeId, null)
-  assert.equal(closed.open, false)
-  assert.equal(closed.collapsed, false)
-  assert.equal(closed.emptyHidden, true)
+test('header close on a selected node collapses to FAB without releasing (open stays true)', () => {
+  let s = reducePanel(base, { type: 'select', nodeId: 'n1' })
+  s = reducePanel(s, { type: 'collapse' })
+  assert.equal(s.selectedNodeId, 'n1', '收起不能清掉选中（FAB 恢复时用）')
+  assert.equal(s.open, true, '收起不卸载对话体（open 保持 true，不 release）')
+  assert.equal(s.collapsed, true)
+  let visibility = derivePanelVisibility(s)
+  assert.equal(visibility.panelHidden, true)
+  assert.equal(visibility.fabVisible, true, '有选中收起后出现 FAB')
 })
 
-test('re-selecting a node after empty close reopens the panel', () => {
-  let s = reducePanel(base, { type: 'close-panel' })
-  s = reducePanel(s, { type: 'select', nodeId: 'n1' })
+test('FAB restores the selected-node panel without a selection round-trip', () => {
+  let s = reducePanel(base, { type: 'select', nodeId: 'n1' })
+  s = reducePanel(s, { type: 'collapse' })
+  s = reducePanel(s, { type: 'expand' })
   assert.equal(s.selectedNodeId, 'n1')
   assert.equal(s.open, true)
-  assert.equal(s.emptyHidden, false)
-})
-
-test('empty close survives a blank-canvas deselect no-op but not an overlay reopen', () => {
-  let s = reducePanel(base, { type: 'close-panel' })
-  // 无选中时画布点空白不会触发 deselect（客户端 clearSelection 直接 early-return），
-  // 即使触发也不该把空态面板重新弹出来——这里只守卫「重开覆盖层才恢复」。
-  s = reducePanel(s, { type: 'close-overlay' })
-  assert.equal(s.emptyHidden, false)
-  s = reducePanel(s, { type: 'open-overlay' })
-  assert.equal(s.emptyHidden, false)
-  assert.equal(s.open, false)
-})
-
-// ── Task 6e 追加：可见性派生（有选中关→FAB 可见；空态关→FAB 不可见） ──
-
-test('derived visibility: closing a selected panel shows the FAB, FAB expand reopens', () => {
-  let s = reducePanel(base, { type: 'select', nodeId: 'n1' })
-  let visibility = derivePanelVisibility(s)
-  assert.deepEqual(visibility, { noSelection: false, panelHidden: false, panelVisible: true, fabVisible: false })
-  s = reducePanel(s, { type: 'close-panel' })
-  assert.equal(s.selectedNodeId, 'n1', '关闭面板不能清掉选中节点（FAB 要用它重开会话）')
-  visibility = derivePanelVisibility(s)
-  assert.equal(visibility.panelHidden, true)
-  assert.equal(visibility.panelVisible, false)
-  assert.equal(visibility.fabVisible, true, '有选中节点关闭后必须显示 FAB')
-  // 点 FAB 走 expand：面板重开、FAB 隐藏。
-  s = reducePanel(s, { type: 'expand' })
-  visibility = derivePanelVisibility(s)
+  assert.equal(s.collapsed, false)
+  const visibility = derivePanelVisibility(s)
   assert.equal(visibility.panelVisible, true)
   assert.equal(visibility.fabVisible, false)
 })
 
-test('derived visibility: collapse keeps FAB visible and panel stays mounted', () => {
+test('header close on the empty state also collapses to FAB (emptyHidden) and FAB restores it', () => {
+  let s = reducePanel(base, { type: 'collapse' })
+  assert.equal(s.selectedNodeId, null)
+  assert.equal(s.open, false)
+  assert.equal(s.emptyHidden, true)
+  assert.equal(derivePanelVisibility(s).panelHidden, true)
+  assert.equal(derivePanelVisibility(s).fabVisible, true, '空态收起后也要出现 FAB（用户明确要求）')
+  s = reducePanel(s, { type: 'expand' })
+  assert.equal(s.emptyHidden, false)
+  assert.equal(derivePanelVisibility(s).panelVisible, true)
+  assert.equal(derivePanelVisibility(s).fabVisible, false)
+})
+
+test('legacy close-panel aliases collapse: hide to FAB, no separate release path', () => {
+  const selected = reducePanel(reducePanel(base, { type: 'select', nodeId: 'n1' }), { type: 'close-panel' })
+  const collapsed = reducePanel(reducePanel(base, { type: 'select', nodeId: 'n1' }), { type: 'collapse' })
+  assert.deepEqual(selected, collapsed)
+  const empty = reducePanel(base, { type: 'close-panel' })
+  assert.equal(empty.emptyHidden, true)
+  assert.equal(derivePanelVisibility(empty).fabVisible, true)
+})
+
+test('only closing the overlay hides the panel for good (reopen restores it)', () => {
   let s = reducePanel(base, { type: 'select', nodeId: 'n1' })
   s = reducePanel(s, { type: 'collapse' })
-  assert.equal(s.open, true, '收起不 release（对话体保持 mounted）')
-  assert.equal(derivePanelVisibility(s).fabVisible, true)
-})
-
-test('derived visibility: empty-state close hides the panel without a FAB', () => {
-  let s = reducePanel(base, { type: 'close-panel' })
-  const visibility = derivePanelVisibility(s)
-  assert.equal(visibility.noSelection, true)
-  assert.equal(visibility.panelHidden, true)
-  assert.equal(visibility.panelVisible, false)
-  assert.equal(visibility.fabVisible, false, '空态没有可重开的会话，不得显示 FAB')
-})
-
-test('derived visibility: closed overlay has no visible panel or FAB', () => {
-  let s = reducePanel({ ...PANEL_INITIAL_STATE, overlayOpen: true }, { type: 'select', nodeId: 'n1' })
   s = reducePanel(s, { type: 'close-overlay' })
+  assert.equal(s.selectedNodeId, 'n1', '关覆盖层保留选中（重开恢复）')
+  assert.equal(s.open, false)
+  assert.equal(s.emptyHidden, false)
   const visibility = derivePanelVisibility(s)
   assert.equal(visibility.panelVisible, false)
-  assert.equal(visibility.fabVisible, false)
+  assert.equal(visibility.fabVisible, false, '覆盖层关闭时 FAB 不显示')
+})
+
+test('collapse / expand never change the selection or the overlay flag', () => {
+  const states = [
+    reducePanel(base, { type: 'select', nodeId: 'n1' }),
+    reducePanel(base, { type: 'collapse' }),
+  ]
+  for (const state of states) {
+    for (const action of [{ type: 'collapse' }, { type: 'expand' }]) {
+      const next = reducePanel(state, action)
+      assert.equal(next.selectedNodeId, state.selectedNodeId)
+      assert.equal(next.overlayOpen, state.overlayOpen)
+    }
+  }
+})
+
+test('deselect after collapse brings back the empty-state panel', () => {
+  let s = reducePanel(base, { type: 'select', nodeId: 'n1' })
+  s = reducePanel(s, { type: 'collapse' })
+  s = reducePanel(s, { type: 'deselect' })
+  assert.equal(s.selectedNodeId, null)
+  assert.equal(s.open, false)
+  assert.equal(s.emptyHidden, false)
+  assert.equal(derivePanelVisibility(s).panelVisible, true)
 })

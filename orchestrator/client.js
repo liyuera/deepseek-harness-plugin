@@ -67,11 +67,12 @@
  *
  * 面板行为（状态机副本见 `src/shared/panel-state.js`，client 内联同款 reducer）：
  *   - 选中节点即打开面板（chat tab）；无选中时面板是 `no-selection` 空态（tabs 禁用）；
- *   - Task 6e：空态**只保留「关闭 ×」**（「−」与「×」在空态语义重复且都无效），
- *     点 × 置 `emptyHidden:true` 真的收起空态面板，直到重新选中节点 / 重开覆盖层；
- *   - 收起（`collapse`）只加隐藏 class：**不** unmount、**不** release，滚动位置与
- *     原生 Chat 状态保留；关闭（`close-panel`）/ 换节点 / 退出覆盖层才 release；
- *   - `deselect`（画布点空白）清空选中并关闭面板，回到 no-selection 空态；
+ *   - 面板头部**只有一个「关闭」icon**，点击 = 缩小（`collapse`）：面板隐藏 + 右下角 FAB，
+ *     **不** release 会话（对话 tab 保持 mounted）；有选中/无选中语义一致（空态面板也收起）；
+ *   - 点 FAB（`expand`）恢复面板：有选中重开对话面板，无选中恢复空态面板；
+ *   - **只有关闭覆盖层**（返回对话 / Esc 级联到关层）才 unmount 面板、release 会话；
+ *     换节点同样会 release 上一个节点的会话；
+ *   - `deselect`（画布点空白）清空选中并打开回 no-selection 空态面板；
  *   - 隐藏面板加 `inert`；收起时 focus FAB、展开时 focus 面板容器；
  *   - `O` 切换面板（输入框内不触发）；`Esc` 先收起面板、再关闭覆盖层（原型级联）；
  *   - 画布键盘快捷键（0/F/+/-//）只在焦点位于画布 shadow 内时生效，不抢面板输入。
@@ -303,14 +304,20 @@ window.__ModuleLoader__.load({
             ? state
             : { ...state, open: true, collapsed: false, emptyHidden: false }
         case 'close-panel':
-          // 有选中：隐藏面板；无选中：关闭空态面板（否则空态面板一直挂在右下角）。
-          return { ...state, open: false, collapsed: false, emptyHidden: true }
+        // 旧 action：用户明确「头部关闭 = 缩小」后没有独立 release 路径，等价 collapse（兼容保留）。
         case 'collapse':
-          return state.open ? { ...state, collapsed: true } : state
+          // 头部唯一「关闭」按钮 = 收起面板到 FAB：不 release、不卸载对话体。
+          // 无选中：隐藏空态面板（emptyHidden）；有选中：open 保持 true + collapsed=true。
+          if (state.selectedNodeId === null) {
+            return state.emptyHidden === true ? state : { ...state, emptyHidden: true }
+          }
+          return state.open && state.collapsed ? state : { ...state, open: true, collapsed: true }
         case 'expand':
-          return state.selectedNodeId === null
-            ? state
-            : { ...state, open: true, collapsed: false, emptyHidden: false }
+          // FAB 恢复面板：无选中恢复空态面板；有选中展开对话面板。
+          if (state.selectedNodeId === null) {
+            return state.emptyHidden === false ? state : { ...state, emptyHidden: false }
+          }
+          return state.open && !state.collapsed ? state : { ...state, open: true, collapsed: false }
         case 'deselect':
           // 无选中且面板已收起时是 no-op（保持快照稳定）；否则清空选中并关闭面板。
           return state.selectedNodeId === null && state.open === false && state.collapsed === false
@@ -325,9 +332,9 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 与 `src/shared/panel-state.js#derivePanelVisibility` 同款（Task 6e）：
+     * 与 `src/shared/panel-state.js#derivePanelVisibility` 同款：
      * 面板隐藏 / 可见 / FAB 可见只由状态派生，不在 React 里散落第二套条件。
-     * FAB 只在「有选中节点 + 面板隐藏」出现（空态关闭没有可重开的会话，不显示 FAB）。
+     * 头部唯一「关闭」= 缩小到 FAB：面板隐藏就显示 FAB（空态面板也一样，不要求有选中）。
      */
     function derivePanelVisibilityInlined(state) {
       const noSelection = state.selectedNodeId === null
@@ -338,7 +345,7 @@ window.__ModuleLoader__.load({
         noSelection,
         panelHidden,
         panelVisible: state.overlayOpen === true && !panelHidden,
-        fabVisible: state.overlayOpen === true && !noSelection && panelHidden,
+        fabVisible: state.overlayOpen === true && panelHidden,
       }
     }
 
@@ -953,7 +960,7 @@ window.__ModuleLoader__.load({
       const {
         panel, panelHidden, selectedNode, nodes, target, opening, error,
         sessions: sessionsService, SessionProvider, renderFactorySlot, panelRef,
-        onSetTab, onClose, onCollapse, onOpenChat,
+        onSetTab, onCollapse, onOpenChat,
       } = props
       const noSelection = panel.selectedNodeId === null
       const meta = selectedNode === null ? DEFAULT_KIND_META : kindMeta(selectedNode.kind)
@@ -1018,8 +1025,8 @@ window.__ModuleLoader__.load({
       }, label)
 
       // 「对话」tab 体：open 时始终 mounted（切到详情 tab 也保持 mounted，不 release）；
-      // collapsed 时也保持 mounted（只加隐藏 class）——因此 release 只发生在
-      // close-panel / 换节点 / 退出覆盖层。
+      // 头部「关闭」= collapse 时 `open` 仍为 true，因此对话体保持 mounted（只加隐藏 class）
+      // ——release 只发生在换节点 / 退出覆盖层（unmount）。
       let chatBody = null
       if (!noSelection && panel.open) {
         let inner
@@ -1040,7 +1047,8 @@ window.__ModuleLoader__.load({
         } else if (target !== null) {
           inner = h(ChatBoundary, {
             key: `${target.parentSessionId}\u0000${target.childSessionId}`,
-            onClose,
+            // 错误兜底里的「关闭面板」同样只是收起（不释放会话）。
+            onClose: onCollapse,
           }, h(PanelChatBody, {
             parentSessionId: target.parentSessionId,
             childSessionId: target.childSessionId,
@@ -1116,25 +1124,16 @@ window.__ModuleLoader__.load({
           'data-native-chat': 'true',
           title: '面板「对话」tab 由宿主原生 DSH Chat 渲染：消息/输入/流式/工具行全部宿主负责',
         }, '原生 Chat'),
-        // Task 6e：无选中（空态）只保留「关闭 ×」——空态面板没有可收起的会话，
-        // 「−」与「×」功能重复且都无效（用户反馈）；关闭会把空态面板真的隐藏。
-        noSelection
-          ? null
-          : h('button', {
-            type: 'button',
-            className: 'orch-cp-btn',
-            'data-orch-act': 'collapse',
-            title: '收起到底部（O）',
-            'aria-label': '收起对话框',
-            onClick: onCollapse,
-          }, svgIcon('minus', 15)),
+        // 用户 2026-11-18 明确语义：头部只保留**一个**「关闭」icon，点击 = 缩小（collapse）——
+        // 面板隐藏到右下角 FAB，不释放会话（对话 tab 保持 mounted）；有选中/无选中一致。
+        // 只有关闭覆盖层（返回对话 / Esc 级联到关层）才 unmount 面板并 release。
         h('button', {
           type: 'button',
           className: 'orch-cp-btn',
-          'data-orch-act': 'close',
-          title: noSelection ? '关闭空态面板（重新选中节点再打开）' : '关闭（释放节点会话）',
-          'aria-label': '关闭对话面板',
-          onClick: onClose,
+          'data-orch-act': 'collapse',
+          title: '关闭面板（收起，右下角 FAB 可恢复）',
+          'aria-label': '关闭面板（收起）',
+          onClick: onCollapse,
         }, svgIcon('close', 14))),
       h('div', { className: 'orch-cp-tabs', role: 'tablist', 'aria-label': '节点面板' },
         tabButton('chat', '对话'),
@@ -3757,7 +3756,9 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
               return
             }
             event.preventDefault()
-            if (state.selectedNodeId !== null && state.open && !state.collapsed) {
+            // Esc 级联：面板可见（有选中或空态）→ 先收起面板（FAB 出现，不 release）；
+            // 面板已收起 → 再关闭覆盖层（此时才 unmount 面板并 release 会话）。
+            if (derivePanelVisibilityInlined(state).panelVisible) {
               dispatchPanel({ type: 'collapse' })
               return
             }
@@ -3777,12 +3778,9 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           if (event.metaKey === true || event.ctrlKey === true || event.altKey === true) return
           if (event.key === 'o' || event.key === 'O') {
             event.preventDefault()
-            if (state.selectedNodeId === null) {
-              showToast('先选中一个节点再切换对话面板')
-              return
-            }
-            if (state.open && !state.collapsed) dispatchPanel({ type: 'collapse' })
-            else dispatchPanel({ type: 'expand' })
+            // 头部唯一按钮 = 缩小；O 对「有选中 / 空态」都做面板收起↔恢复切换。
+            if (derivePanelVisibilityInlined(state).panelHidden) dispatchPanel({ type: 'expand' })
+            else dispatchPanel({ type: 'collapse' })
           }
         }
         window.addEventListener('keydown', onKeyDown)
@@ -3791,8 +3789,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 
       if (!panel.overlayOpen) return null
 
-      // Task 6e：FAB 由同一派生规则给出——有选中节点关闭/收起后出现，点它 `expand` 重开
-      // （关闭路径的对话体已 unmount/release，重开后 PanelChatBody 重新 retain）。
+      // 头部「关闭」= 缩小到 FAB：面板隐藏就显示 FAB（空态面板也一视同仁）。
+      // 对话体保持 mounted（不 release），点 FAB `expand` 直接恢复，不重新 retain。
       const fabVisible = derived.fabVisible
       const nodes = data.nodes
       // 有节点才挂载 shadow 画布；加载中 / 无项目 / 项目无节点显示空态（画布骨架不挂载）。
@@ -3866,7 +3864,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         renderFactorySlot,
         panelRef,
         onSetTab: (tab) => dispatchPanel({ type: 'set-tab', tab }),
-        onClose: () => dispatchPanel({ type: 'close-panel' }),
+        // 头部唯一按钮 = 缩小（`collapse`）：面板隐藏 + FAB，不 release；只有关覆盖层才 release。
         onCollapse: () => dispatchPanel({ type: 'collapse' }),
         onOpenChat: () => { if (selectedNode !== null) openNodeChat(selectedNode) },
       }),

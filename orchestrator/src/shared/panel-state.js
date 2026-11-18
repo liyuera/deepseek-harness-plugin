@@ -12,15 +12,18 @@
  *     selectedNodeId: null,      // 当前选中节点（覆盖层关闭后保留，重开恢复面板）
  *     open: false,               // 面板是否「打开」（无选中时永远 false）
  *     collapsed: false,          // 面板打开但收起成 FAB（保持 mounted，不 release 会话）
- *     emptyHidden: false,        // 无选中时的空态面板被「关闭」隐藏（Task 6e：重选中/重开恢复）
+ *     emptyHidden: false,        // 无选中时的空态面板收起成 FAB（保持 mounted，不 release）
  *     tab: 'chat'                // 'chat' | 'detail'
  *   }
  *
- * 规则（照原型级联与 P1 brief）：
- *   - 无选中节点时 `open` 永远 false；空态面板只显示「关闭（×）」，
- *     `close-panel` 置 `emptyHidden:true` 真的收起空态面板，直到 `select` / 重开覆盖层；
- *   - `collapse` 只在 panel open 时有效；收起**不** release 会话（DOM 保留、只加隐藏 class）；
- *   - `expand` 恢复 open=true 且 collapsed=false；无选中时是 no-op；
+ * 规则（用户 2026-11-18 明确语义：头部只有一个「关闭」= 缩小到 FAB）：
+ *   - 面板头部只有**一个**关闭按钮，点击 = `collapse`（隐藏面板到右下角 FAB）：
+ *       有选中 → open 保持 true、collapsed=true（对话 tab 保持 mounted，**不** release）；
+ *       无选中 → `emptyHidden:true`（空态面板也保持 mounted，不 release）；
+ *     FAB 在两种情况下都出现，点击 FAB = `expand` 恢复面板（有选中 open=true；无选中 emptyHidden=false）；
+ *   - **只有关闭覆盖层**（`close-overlay` / 返回对话 / Esc 级联到关层）才 unmount 面板并 release 会话；
+ *   - `close-panel` 为旧 action，语义等同于 `collapse`（保留兼容，不再有独立 release 路径）；
+ *   - `collapse` 对无选中是「隐藏空态面板」，对有选中是「collapsed=true」；均不 release 会话；
  *   - `select` 选中即打开面板：重置 `collapsed`、`emptyHidden`、`tab:'chat'`；
  *   - `deselect` 清空选中并关闭面板（回到 no-selection 空态；画布点空白 / Task 6 用）；
  *   - `close-overlay` 同时隐藏面板，但保留 selected（重开覆盖层时恢复上次节点面板）。
@@ -78,15 +81,20 @@ export function reducePanel(state, action) {
         ? state
         : { ...state, open: true, collapsed: false, emptyHidden: false }
     case 'close-panel':
-      // 有选中：隐藏面板（收起 FAB 由 open/collapsed 派生）；无选中：关闭空态面板，
-      // 记录 `emptyHidden`，否则空态面板会一直挂在右下角（Task 6e 用户反馈）。
-      return { ...state, open: false, collapsed: false, emptyHidden: true }
+    // 旧 action：用户明确「头部关闭 = 缩小」后没有独立 release 路径，等价 collapse（兼容保留）。
     case 'collapse':
-      return state.open ? { ...state, collapsed: true } : state
+      // 头部唯一「关闭」按钮 = 收起面板到 FAB：不 release、不卸载对话体。
+      // 无选中：隐藏空态面板（emptyHidden）；有选中：open 保持 true + collapsed=true。
+      if (state.selectedNodeId === null) {
+        return state.emptyHidden === true ? state : { ...state, emptyHidden: true }
+      }
+      return state.open && state.collapsed ? state : { ...state, open: true, collapsed: true }
     case 'expand':
-      return state.selectedNodeId === null
-        ? state
-        : { ...state, open: true, collapsed: false, emptyHidden: false }
+      // FAB 恢复面板：无选中恢复空态面板；有选中展开对话面板。
+      if (state.selectedNodeId === null) {
+        return state.emptyHidden === false ? state : { ...state, emptyHidden: false }
+      }
+      return state.open && !state.collapsed ? state : { ...state, open: true, collapsed: false }
     case 'deselect':
       // 无选中且面板已收起时是 no-op（保持快照稳定），否则清空选中并关闭面板。
       return state.selectedNodeId === null && state.open === false && state.collapsed === false
@@ -103,14 +111,13 @@ export function reducePanel(state, action) {
 /**
  * 面板可见性派生（reducer 之外的纯派生；client 内联同款，测试与 `__orchP1` 诊断共用一套规则）：
  *
- *   - `panelHidden`：无选中时看 `emptyHidden`（空态「×」真的收起），有选中时看 `open/collapsed`；
+ *   - `panelHidden`：无选中时看 `emptyHidden`（空态面板收起），有选中时看 `open/collapsed`；
  *   - `panelVisible`：覆盖层打开且面板没有隐藏；
- *   - `fabVisible`：**只有「有选中节点 + 面板隐藏」**才出现——FAB 的作用是重开节点会话，
- *     空态关闭（无选中）没有可重开的会话，不得显示 FAB（Task 6e 用户真机反馈）。
+ *   - `fabVisible`：覆盖层打开且面板隐藏就显示（**不要求有选中**）——头部唯一「关闭」按钮
+ *     收起后，空态面板也要能通过 FAB 恢复（用户 2026-11-18 明确语义）。
  *
- * 关闭（×）与收起（−）都让 `fabVisible` 为 true；区别在 ChatPanel 的渲染：收起保持
- * 对话 tab mounted（不 release），关闭会 unmount 对话体（release），点 FAB 后 `expand`
- * 重新 mounted（re-retain）。
+ * 收起（header 关闭 / `collapse`）保持对话 tab mounted（不 release）；只有关闭覆盖层
+ * （`close-overlay`）才 unmount 面板并 release。FAB 的 `expand` 两种状态都能恢复。
  *
  * @param {object} state 面板状态（形状见文件头）
  * @returns {{noSelection: boolean, panelHidden: boolean, panelVisible: boolean, fabVisible: boolean}}
@@ -124,7 +131,7 @@ export function derivePanelVisibility(state) {
     noSelection,
     panelHidden,
     panelVisible: state.overlayOpen === true && !panelHidden,
-    fabVisible: state.overlayOpen === true && !noSelection && panelHidden,
+    fabVisible: state.overlayOpen === true && panelHidden,
   }
 }
 
