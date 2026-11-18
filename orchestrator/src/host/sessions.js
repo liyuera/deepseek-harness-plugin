@@ -7,7 +7,7 @@
  *      再交给 `startActivation`，宿主会做身份校验）；
  *   2. 节点已有 `chatSessionId` 且 `chatParentSessionId === driverSessionId` → 复用；
  *   3. 否则 `subagents.startActivation(...)`：
- *      - 形状照 P0 `spike/probes.js#createNodeSession`（rc.2 必填
+ *      - 形状照 P0 实测（`docs/superpowers/spikes/2026-11-17-orchestrator-p0-findings.md`；rc.2 必填
  *        `provider`/`label`/`delivery`/`signal`/`prompt`/`parent`），返回值里
  *        子会话 id 字段是 **`activation.childId`**（没有 `childSessionId`）；
  *      - signal 必须**永不过期**：发布后再 abort 会取消子会话剩余轮次；

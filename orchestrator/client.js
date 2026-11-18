@@ -110,9 +110,11 @@
  * 的静态 chip「权限：工作区内修改（编排台固定）」（`data-orch-permission="pinned"`）。
  * 识别谓词见 `src/shared/permission-ui.js`（client 内联同款）。
  *
- * 诊断：`window.__orchP1 = { state(), panel(), canvas(), dispatch(action),
- * backToConversation(), errors[], perf(count) }`。只暴露布尔/名称/节点 id 前缀，
- * 不打印会话 id（不写 console、不落盘）。
+ * DX：`window.orchestratorUI`（spec §11.16，0.4.0）是唯一的调试 API——只读快照 +
+ * 明确动作，不含会话 id、不写 console、不落盘。P0/U5 的 `window.__orchP1` /
+ * `__orchP0` / `__orchU5` 调试入口已在 P1 收尾删除；仅当
+ * `localStorage['orch:debug'] === '1'` 时额外挂 `window.orchestratorDebug.perf(count)`
+ * （200 节点合成 fixture，只给人工/自动化性能验收，不落库、不属于生产 API）。
  *
  * 约束：不 require 宿主 UI 包（只用 slot props + `react`）；画布颜色只用原型 v0.4 字面色板
  * （不映射 DSH token），React 面板仍用 `--dsw-alias-*`；不改 host 文件；不重启 DSH。
@@ -131,6 +133,20 @@ window.__ModuleLoader__.load({
     const PANEL_ROW = Object.freeze({ id: PANEL_KEY, order: 11, label: '编排台' })
     /** 只为拿 `SessionProvider` 注入而声明的 session 作用域子槽（不渲染）。 */
     const ANCHOR_SLOT = 'orchestrator.anchor'
+
+    /**
+     * 显式调试开关：只有 `localStorage['orch:debug'] === '1'` 时才挂 200 节点性能
+     * fixture（`window.orchestratorDebug.perf(count)`）。默认没有 `window.__orch*`
+     * 调试入口；`localStorage` 不可用（隐私模式/禁用存储）一律视为关闭。
+     */
+    const DEBUG_ENABLED = (() => {
+      try {
+        if (typeof window === 'undefined' || window.localStorage === null || window.localStorage === undefined) return false
+        return window.localStorage.getItem('orch:debug') === '1'
+      } catch {
+        return false
+      }
+    })()
 
     /**
      * 回到 conversation 面板（内联 `src/shared/panel-surface.js#returnToConversation`）。
@@ -866,8 +882,9 @@ window.__ModuleLoader__.load({
       return React.useSyncExternalStore(subscribePanel, getPanelSnapshot, getPanelSnapshot)
     }
 
-    // ───────────────────────── 诊断（`window.__orchP1`）─────────────────────────
-    // 只放调试用的静态状态：不含会话 id、不写 console、不落盘。
+    // ───────────────────────── 内部诊断（不挂 window）─────────────────────────
+    // 只放调试用的静态状态：不含会话 id、不写 console、不落盘；DX 读它，
+    // 显式调试开关下的 perf 采样也读它。
     const diag = {
       errors: [],
       dataPhase: 'idle',
@@ -877,17 +894,17 @@ window.__ModuleLoader__.load({
       chatPhase: 'idle',
       hasReference: false,
       permissionTriggersHidden: 0,
-      /** 画布静态快照（卡数/依赖边数/tier/测量轮次/运行态/最近提示），只给 `window.__orchP1.canvas()` 调试。 */
+      /** 画布静态快照（卡数/依赖边数/tier/测量轮次/运行态/最近提示），只给内部诊断。 */
       canvas: { nodes: 0, dependsEdges: 0, tier: 'normal', cards: 0, runState: 'live', lastNotice: '' },
       /** 最近一次 React toast 文案（验证「点击有可见反馈」用）。 */
       lastNotice: '',
-      /** 最近一次「实测高收敛」的快照（tier + nodeId→卡片高），只给 `__orchP1.perf` 用。 */
+      /** 最近一次「实测高收敛」的快照（tier + nodeId→卡片高），只给显式调试开关下的 perf 采样用。 */
       measuredCards: null,
     }
 
-    /** `window.__orchP1.perf(count)` 的实现（由 MainPanelRoot 挂载；Task 8 清理调试入口时删除）。 */
+    /** `window.orchestratorDebug.perf(count)` 的实现（由 MainPanelRoot 挂载；仅显式调试开关下启用）。 */
     let perfRunner = null
-    /** 当前挂载的画布引擎（`__orchP1.canvas()` 读实时运行态/最近提示；空态时为 null）。 */
+    /** 当前挂载的画布引擎（DX 的 select/measure/getNodes 与内部诊断读实时运行态；空态时为 null）。 */
     let canvasEngine = null
 
     /** 记录一条静态化错误（最多 20 条；`error.message` 可能含宿主动态文本，但宿主错误都是静态短句）。 */
@@ -905,7 +922,7 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 面板 + 诊断状态快照（`window.__orchP1.state()` 与 `window.orchestratorUI.state()` 共用）。
+     * 面板 + 诊断状态快照（`window.orchestratorUI.state()` 的运行时形状）。
      * 只含布尔/名称/节点 id 前缀级信息，不含会话 id。
      *
      * @returns {object}
@@ -937,7 +954,7 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 面板快照（`window.__orchP1.panel()` 与 `orchestratorUI.getPanel()` 共用）。
+     * 面板快照（`orchestratorUI.getPanel()` 的运行时形状）。
      *
      * @returns {object}
      */
@@ -2427,7 +2444,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
      * @param {(text: string) => void} [options.onNotice] 画布内任何动作的可见提示 →
      *   主面板 React 层的 light DOM toast（`data-orch-toast`）；shadow 内的 `#overlayNotice`
      *   只作为没有宿主回调时的兜底（会被 light DOM 面板/层叠裁剪，不能依赖）。
-     * @param {(diag: object) => void} [options.onDiag] 画布诊断快照（`__orchP1.canvas`）
+     * @param {(diag: object) => void} [options.onDiag] 画布诊断快照（内部诊断）
      * @returns {object} 引擎 API（setData/setSelected/setPanelVisible/getPerfSnapshot/destroy…）
      */
     function createPrototypeCanvas(host, options) {
@@ -4603,8 +4620,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             : null))
     }
     /**
-     * 200 节点合成 fixture —— 只给 `window.__orchP1.perf(count)` 调试用（不入库、不落盘）。
-     * Task 8 清理调试入口时一并删除。
+     * 200 节点合成 fixture —— 只给显式调试开关（`localStorage['orch:debug']='1'`）下的
+     * `window.orchestratorDebug.perf(count)` 验收用（不入库、不落盘）。
      */
     function buildPerfFixture(count) {
       const total = Math.max(16, Math.floor(count))
@@ -4769,7 +4786,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const toastNonceRef = React.useRef(0)
       /** 宿主题（toast 用原型色板的浅/深两套，和画布一致）。 */
       const hostTheme = useHostTheme()
-      /** 画布调试 fixture（`window.__orchP1.perf(count)`；null = 真实数据）。 */
+      /** 画布调试 fixture（`window.orchestratorDebug.perf(count)`；null = 真实数据）。 */
       const [fixture, setFixture] = React.useState(null)
       /** 画布引擎（shadow root 内）暴露的 API：perf 采样 / 调试读快照用。 */
       const canvasApiRef = React.useRef(null)
@@ -4984,7 +5001,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       }, [toast])
 
       // ── 画布（Task 6b）：数据派生（host nodes/edges → 原型节点形状）/ 回调桥接 / 性能 fixture ──
-      // fixture 只由 `window.__orchP1.perf(count)` 设置（调试用，不入库、不落盘）。
+      // fixture 只由显式调试开关下的 `window.orchestratorDebug.perf(count)` 设置（不入库、不落盘）。
       const canvasProject = fixture === null ? data.project : fixture.project
       const canvasNodes = fixture === null ? data.nodes : fixture.nodes
       const canvasEdges = fixture === null ? data.edges : fixture.edges
@@ -5003,12 +5020,13 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         if (node !== null) openNodeChat(node)
       }, [data.nodes, openNodeChat])
 
-      // `window.__orchP1.perf(count)`：合成 fixture 挂到画布上，等「实测高 + 首次 fit」收敛后
+      // `window.orchestratorDebug.perf(count)`：合成 fixture 挂到画布上，等「实测高 + 首次 fit」收敛后
       // 再采 renderMs / tier / 卡片高；传 0 清除 fixture。只用于人工/自动化性能验收。
       // 采样口径：startedAt → 首屏 2×rAF → `#nodes` 连续 2 帧签名不变（且不在 measuring）
       // → 额外 1 帧确认 → 采样；`renderMs` 是「到收敛」的总时长，`firstPaintMs` 是 2×rAF 上界。
+      // 只有显式调试开关打开时才挂 perfRunner（默认不装配这条验收专用链路）。
       React.useEffect(() => {
-        if (typeof window === 'undefined') return undefined
+        if (!DEBUG_ENABLED || typeof window === 'undefined') return undefined
         const scheduleFrame = (callback) => {
           if (typeof requestAnimationFrame === 'function') requestAnimationFrame(callback)
           else setTimeout(callback, 16)
@@ -5201,7 +5219,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const fabVisible = derived.fabVisible
       const nodes = data.nodes
       // 有节点才挂载 shadow 画布；加载中 / 无项目 / 项目无节点显示空态（画布骨架不挂载）。
-      // fixture（`__orchP1.perf`）不依赖真实项目数据；有画布数据就挂载。
+      // fixture（显式调试开关下的 `orchestratorDebug.perf`）不依赖真实项目数据；有画布数据就挂载。
       const canvasReady = (data.phase === 'ready' || fixture !== null) && canvasNodes.length > 0
       const emptyPhase = data.phase === 'ready' ? 'no-nodes' : data.phase
       const emptyTitle = data.phase === 'loading' ? '读取编排项目…'
@@ -5296,7 +5314,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
     /**
      * DX 调试 API 工厂（P1 Task 7，spec §11.16 / 计划 Task 7 的 0.4.0 子集）。
      *
-     * 产物挂到 `window.orchestratorUI`；`window.__orchP1` 继续保留为内部诊断别名。
+     * 产物挂到 `window.orchestratorUI`（唯一的 window 调试入口；无 __orch* 别名）。
      * `client.js` 里有逐字内联副本（浏览器模块加载器拿不到相对 import），
      * `test/ax-contract.test.js` 做防漂移比对 + 行为测试。
      *
@@ -5804,37 +5822,20 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           label: () => PANEL_ROW.label,
         }, (iconProps) => h(OrchestratorPanelIcon, iconProps))), 'orchestrator: sidebar panel row')
 
-        // 3) P1 诊断（临时；Task 8 再决定去留）。只暴露布尔/名称/节点 id，不暴露会话 id。
-        window.__orchP1 = {
-          version: '0.2.0-p1',
-          panelKey: PANEL_KEY,
-          panelRow: { id: PANEL_ROW.id, order: PANEL_ROW.order, label: PANEL_ROW.label },
-          state: () => panelDiagnosticState(),
-          canvas: () => {
-            const api = canvasEngine
-            const runState = api !== null && api !== undefined && typeof api.getRunState === 'function'
-              ? api.getRunState()
-              : diag.canvas.runState
-            const lastNotice = api !== null && api !== undefined && typeof api.getLastNotice === 'function'
-              ? api.getLastNotice()
-              : diag.lastNotice
-            return { surface: 'canvas', ...diag.canvas, runState, lastNotice }
-          },
-          panel: () => panelDiagnosticSnapshot(),
-          dispatch: (action) => dispatchPanel(action),
-          /** 「返回对话」/Esc 顶层：回 conversation 面板（自动化复测/单测用真实退出路径）。 */
-          backToConversation: () => exitToConversation(),
-          /** 200 节点性能基准（合成 fixture，不落库）；传 0 清除。 */
-          perf: (count) => (perfRunner === null
-            ? Promise.resolve({ ok: false, reason: 'main-panel-not-mounted' })
-            : perfRunner(count)),
-          errors: diag.errors,
+        // 3) 显式调试开关（验收专用）：只有 `localStorage['orch:debug'] === '1'` 时才挂
+        //    `window.orchestratorDebug.perf(count)`（200 节点合成 fixture，不落库；传 0 清除）。
+        //    默认不存在任何 window.__orch* 入口，生产调试面只有下面的 `window.orchestratorUI`。
+        if (DEBUG_ENABLED) {
+          window.orchestratorDebug = {
+            perf: (count) => (perfRunner === null
+              ? Promise.resolve({ ok: false, reason: 'main-panel-not-mounted' })
+              : perfRunner(count)),
+          }
         }
-        window.__orchP1.pluginId = ID
 
         // 4) DX 契约（spec §11.16 / 计划 Task 7，版本 0.4.0）：`window.orchestratorUI`。
         //    只读快照 + 明确动作；未知 id/服务缺席返回 {ok:false, code}；不暴露完整会话 id。
-        //    `window.__orchP1` 保留为**内部诊断别名**（旧调试入口不删），并挂上同一份 DX 对象。
+        //    这是唯一的 window 调试入口（P0/U5 的 `__orchP1`/`__orchP0`/`__orchU5` 已删除）。
         const orchestratorUI = createOrchestratorUI({
           state: () => panelDiagnosticState(),
           panel: () => panelDiagnosticSnapshot(),
@@ -5917,7 +5918,6 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           },
         })
         window.orchestratorUI = orchestratorUI
-        window.__orchP1.orchestratorUI = orchestratorUI
       },
     }
   },

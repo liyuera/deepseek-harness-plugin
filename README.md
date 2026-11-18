@@ -15,6 +15,7 @@ DeepSeek Harness (dsh) 插件集。每个插件一个目录，目录名即插件
 | [`user-ds-balance/`](user-ds-balance/) | `@liyuera/dsh-user-ds-balance` | ✅ 无需改 | DeepSeek 账户余额读数:composer 工具行单元格,每 5 分钟轮询、点击刷新、loading 态(host 半边 `/ds-balance` 路由,API Key 现取现用) |
 | [`wx-mp-tools/`](wx-mp-tools/) | `@liyuera/dsh-wx-mp-tools` | 🆕 | 微信小程序控制(dsh-control-wxMpTools):通过微信开发者工具官方 `wechatide` agent CLI 编译刷新模拟器、截图(模型用 `read_image` 看)、console/network 日志、页面数据与元素读取、点击输入导航、执行 JS、预览上传 |
 | [`code-review/`](code-review/) | `@liyuera/dsh-code-review` | 🆕 | AI 生成代码自动审查:主代理改完代码时在后台派只读审查者子代理,按预制维度/检查项/团队规则审本 turn 的 workspace diff,findings（文件/行号/规则 id/严重度)以插件消息回灌开新 turn 让主代理修复,每条链最多 N 轮;`/review` 手动同步审查;v0.4 证据校验/证伪复验/修复策略/抑制,v0.5 跨轮账本与离线评测语料,v0.6 `/review --range`/`--patch` 范围审查+分块+超时自适应+敏感路径强制全量 |
+| [`orchestrator/`](orchestrator/) | `@liyuera/dsh-orchestrator` | 🧪 P1 | 编码长任务编排:左栏「编排台」无限画布(树布局/自适应高/关系高亮/折叠胶囊/小地图/图例/200 节点),节点会话是 404 悬浮面板内的**原生 DSH Chat**,详情 tab 为只读+审批占位;P1 无执行引擎,目前只支持本地 `link:` 安装 |
 
 ## 安装
 
@@ -34,7 +35,7 @@ dsh plugin --profile desktop add link:/绝对路径/deepseek-harness-plugin/chro
 
 `desktop` 是桌面应用独占的 profile；源码启动的 `pnpm dsh web` 用 `web`。装完**退出重开**——宿主半边只在启动时加载，浏览器硬刷新只换得到 `lib/client.js`。
 
-六个包的 npm 名：`@liyuera/dsh-dev-dock`、`@liyuera/dsh-chrome-browser`、`@liyuera/dsh-favorite-prompts`、`@liyuera/dsh-user-ds-balance`、`@liyuera/dsh-wx-mp-tools`、`@liyuera/dsh-code-review`。
+七个包的 npm 名：`@liyuera/dsh-dev-dock`、`@liyuera/dsh-chrome-browser`、`@liyuera/dsh-favorite-prompts`、`@liyuera/dsh-user-ds-balance`、`@liyuera/dsh-wx-mp-tools`、`@liyuera/dsh-code-review`、`@liyuera/dsh-orchestrator`。`orchestrator` 尚未发布 npm，目前只能用下面的 `link:` 方式安装（见[该插件 README](orchestrator/README.md#安装)）。
 
 `dsh-chrome-browser` 还要在 Chrome 里加载一次配套扩展（扩展随包发布，从 `<dsh 地址>/chrome-browser/extension.zip` 下载解压后「加载已解压的扩展程序」），步骤见[该插件 README](chrome-browser/README.md#2-装配套-chrome-扩展)。
 

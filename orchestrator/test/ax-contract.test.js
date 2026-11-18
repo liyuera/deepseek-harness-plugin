@@ -479,9 +479,8 @@ test('面板 tabs：tablist/tab/tabpanel + aria-selected/controls + 方向键切
   assert.ok(CLIENT_TEXT.includes("'aria-expanded': expanded ? 'true' : 'false'"))
 })
 
-test('DX API 注册：window.orchestratorUI 0.4.0，__orchP1 保留为内部别名', () => {
+test('DX API 注册：window.orchestratorUI 0.4.0；P0/U5 调试入口已删除，只有显式 debug flag', () => {
   assert.ok(CLIENT_TEXT.includes('window.orchestratorUI = orchestratorUI'), '缺少 window.orchestratorUI')
-  assert.ok(CLIENT_TEXT.includes('window.__orchP1.orchestratorUI = orchestratorUI'), '__orchP1 未保留 DX 别名')
   for (const member of [
     'state: () => panelDiagnosticState()',
     'panel: () => panelDiagnosticSnapshot()',
@@ -492,8 +491,21 @@ test('DX API 注册：window.orchestratorUI 0.4.0，__orchP1 保留为内部别�
   ]) {
     assert.ok(CLIENT_TEXT.includes(member), `DX 接线缺少：${member}`)
   }
-  // 旧调试入口仍在（Task 8 才清理）。
-  assert.ok(CLIENT_TEXT.includes('window.__orchP1 = {'))
+  // P1 收尾：旧调试入口整体删除，client 里不能再有任何 window.__orch* 赋值/别名。
+  for (const removed of [
+    'window.__orchP1 = {',
+    'window.__orchP0 = {',
+    'window.__orchU5 = {',
+    'window.__orchP1.orchestratorUI',
+    'window.__orchP1.pluginId',
+  ]) {
+    assert.equal(CLIENT_TEXT.includes(removed), false, `client.js 仍残留旧调试入口：${removed}`)
+  }
+  // 200 节点 fixture 只在显式调试开关（localStorage['orch:debug']==='1'）下挂到
+  // `window.orchestratorDebug`，不属于生产/DX API。
+  assert.ok(CLIENT_TEXT.includes("window.localStorage.getItem('orch:debug') === '1'"))
+  assert.ok(CLIENT_TEXT.includes('if (DEBUG_ENABLED) {'))
+  assert.ok(CLIENT_TEXT.includes('window.orchestratorDebug = {'))
   assert.ok(CLIENT_TEXT.includes('perf: (count) =>'))
 })
 
@@ -509,6 +521,10 @@ test('DX API 注册：window.orchestratorUI 0.4.0，__orchP1 保留为内部别�
 function loadClientStub (options = {}) {
   const withLayout = options.layout !== false
   const withLocale = options.locale !== false
+  // 显式调试开关（DEBUG_ENABLED）在 client 加载时读一次 localStorage。
+  const debugLocalStorage = options.debug === true
+    ? { getItem: (key) => (key === 'orch:debug' ? '1' : null), setItem () {}, removeItem () {} }
+    : undefined
   const registrations = []
   const layoutCalls = []
   const registerCalls = []
@@ -574,6 +590,7 @@ function loadClientStub (options = {}) {
   sandbox.self = sandbox
   sandbox.window.addEventListener = () => {}
   sandbox.window.removeEventListener = () => {}
+  if (debugLocalStorage !== undefined) sandbox.localStorage = debugLocalStorage
   let module = null
   sandbox.__ModuleLoader__ = {
     load (definition) {
@@ -622,7 +639,7 @@ function loadClientStub (options = {}) {
   return { window: sandbox.window, registrations, layoutCalls, registerCalls }
 }
 
-test('stub smoke：window.orchestratorUI 运行时形状（0.4.0）+ __orchP1 别名保留', () => {
+test('stub smoke：window.orchestratorUI 运行时形状（0.4.0）；默认无 __orch* / debug 入口', async () => {
   const { window, layoutCalls } = loadClientStub()
   const ui = window.orchestratorUI
   assert.notEqual(ui, undefined, 'apply() 后没有 window.orchestratorUI')
@@ -653,10 +670,18 @@ test('stub smoke：window.orchestratorUI 运行时形状（0.4.0）+ __orchP1 �
   // 「返回对话」走真实退出路径：layout.selectPanel(null)。
   assert.equal(ui.backToConversation().ok, true)
   assert.deepEqual(layoutCalls, [null])
-  // 旧的内部诊断入口仍在，并挂同一份 DX 对象（Task 8 才整体清理）。
-  assert.equal(typeof window.__orchP1.perf, 'function')
-  assert.equal(typeof window.__orchP1.canvas, 'function')
-  assert.equal(window.__orchP1.orchestratorUI, ui)
+  // P1 收尾：默认没有旧调试入口，也没有 200 节点 fixture 入口。
+  assert.equal(window.__orchP1, undefined)
+  assert.equal(window.__orchP0, undefined)
+  assert.equal(window.__orchU5, undefined)
+  assert.equal(window.orchestratorDebug, undefined)
+  // 显式调试开关：只有 localStorage['orch:debug']='1' 时才挂 perf(count)。
+  const debug = loadClientStub({ debug: true })
+  assert.equal(debug.window.__orchP1, undefined)
+  assert.equal(typeof debug.window.orchestratorDebug.perf, 'function')
+  const perfDenied = await debug.window.orchestratorDebug.perf(200)
+  assert.equal(perfDenied.ok, false, '主面板未挂载时 perf 返回 ok:false 而不是抛错')
+  assert.equal(perfDenied.reason, 'main-panel-not-mounted')
 })
 
 test('stub smoke：ctx.locale.register(orchestrator,{zh,en}) 真调用 + 缺 locale 服务不抛', () => {
@@ -672,7 +697,7 @@ test('stub smoke：ctx.locale.register(orchestrator,{zh,en}) 真调用 + 缺 loc
   const withoutLocale = loadClientStub({ locale: false })
   assert.equal(withoutLocale.registerCalls.length, 0)
   assert.equal(withoutLocale.window.orchestratorUI.version, '0.4.0')
-  // layout 缺席：backToConversation 不抛，返回 ok:false（与 __orchP1 的 false 语义一致）。
+  // layout 缺席：backToConversation 不抛，返回 ok:false（DX 固定错误形状）。
   const noLayout = loadClientStub({ layout: false })
   assert.equal(noLayout.window.orchestratorUI.backToConversation().ok, false)
 })

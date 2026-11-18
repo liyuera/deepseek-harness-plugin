@@ -16,7 +16,7 @@
  * 这份测试做三件事：
  *   1. Node stub ctx **真跑** client.js 的 `apply`，断言注册序列只有 `main` +
  *      `sidebar.panellist`（不含 `shell.overlay` / `sidebar.footer.action`）；
- *   2. 通过 `window.__orchP1.backToConversation()` 走真实退出路径，断言
+ *   2. 通过 `window.orchestratorUI.backToConversation()` 走真实退出路径，断言
  *      `layout.selectPanel(null)`；layout 缺席时返回 false 不抛；
  *   3. 与 `src/shared/panel-surface.js` 的契约常量/`returnToConversation` 防漂移，
  *      并守卫主面板根容器/卸载 release 等静态契约。
@@ -256,21 +256,26 @@ test('sidebar row icon adapts to shell size (16/18) and stays aria-hidden', () =
 
 test('backToConversation calls layout.selectPanel(null) and closes the panel state', () => {
   const { sandbox, layoutCalls } = loadClient()
-  const diagnostics = sandbox.window.__orchP1
-  assert.equal(diagnostics.state().surface, PANEL_SURFACE)
-  assert.equal(diagnostics.panelKey, 'orchestrator')
-  assert.equal(diagnostics.backToConversation(), true)
+  const ui = sandbox.window.orchestratorUI
+  assert.notEqual(ui, undefined, 'apply() 后没有 window.orchestratorUI')
+  assert.equal(ui.state().surface, PANEL_SURFACE)
+  assert.equal(ui.getSurface().panelKey, 'orchestrator')
+  assert.equal(ui.backToConversation().ok, true)
   assert.deepEqual(Array.from(layoutCalls), [null], '「返回对话」必须调 layout.selectPanel(null)')
-  assert.equal(diagnostics.state().overlayOpen, false)
+  assert.equal(ui.state().overlayOpen, false)
+  // P1 收尾：旧调试入口已删除，不再有 __orch* 别名。
+  assert.equal(sandbox.window.__orchP1, undefined)
+  assert.equal(sandbox.window.__orchP0, undefined)
+  assert.equal(sandbox.window.__orchU5, undefined)
 })
 
-test('backToConversation without a layout service returns false instead of throwing', () => {
+test('backToConversation without a layout service returns ok:false instead of throwing', () => {
   const { sandbox, layoutCalls } = loadClient({ withLayout: false })
-  const diagnostics = sandbox.window.__orchP1
-  assert.equal(diagnostics.backToConversation(), false)
+  const ui = sandbox.window.orchestratorUI
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.backToConversation())), { ok: false, code: 'unavailable' })
   assert.equal(layoutCalls.length, 0)
-  assert.equal(diagnostics.state().surface, PANEL_SURFACE)
-  assert.equal(diagnostics.errors.some(error => error.scope === 'layout'), true, 'layout 缺席要留一条静态诊断')
+  assert.equal(ui.state().surface, PANEL_SURFACE)
+  assert.ok(ui.state().errorCount >= 1, 'layout 缺席要留一条静态诊断（state().errorCount）')
 })
 
 test('surface mount/unmount keeps selection and panel visibility in sync', () => {
@@ -319,7 +324,7 @@ test('root exposes data-surface="main.panel" and diagnostics surface is main.pan
   assert.ok(CLIENT_TEXT.includes("'data-surface': PANEL_SURFACE"), '根容器必须写 data-surface')
   assert.ok(CLIENT_TEXT.includes("'data-orch-surface': PANEL_SURFACE"), '根容器必须写 data-orch-surface')
   assert.ok(CLIENT_TEXT.includes("const PANEL_SURFACE = 'main.panel'"))
-  assert.ok(CLIENT_TEXT.includes("surface: PANEL_SURFACE"), '__orchP1 诊断 surface 必须是 main.panel')
+  assert.ok(CLIENT_TEXT.includes("surface: PANEL_SURFACE"), 'DX state() 的 surface 必须是 main.panel')
   assert.equal(CLIENT_TEXT.includes("surface: 'shell.overlay'"), false)
 })
 

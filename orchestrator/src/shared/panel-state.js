@@ -109,7 +109,7 @@ export function reducePanel(state, action) {
 }
 
 /**
- * 面板可见性派生（reducer 之外的纯派生；client 内联同款，测试与 `__orchP1` 诊断共用一套规则）：
+ * 面板可见性派生（reducer 之外的纯派生；client 内联同款，测试与 DX 诊断共用一套规则）：
  *
  *   - `panelHidden`：无选中时看 `emptyHidden`（空态面板收起），有选中时看 `open/collapsed`；
  *   - `panelVisible`：编排台 surface 打开（主面板挂载）且面板没有隐藏；

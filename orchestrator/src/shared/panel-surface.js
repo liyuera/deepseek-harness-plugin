@@ -14,7 +14,7 @@
  * 并归一化空白后比对 `returnToConversation` 防漂移。改契约时两处必须同步。
  */
 
-/** 主面板根容器的 `data-surface`，也是 `window.__orchP1.state().surface` 的值。 */
+/** 主面板根容器的 `data-surface`，也是 `window.orchestratorUI.state().surface` 的值。 */
 export const PANEL_SURFACE = 'main.panel'
 
 /** `main` 槽的 key，同时是 `sidebar.panellist` 行的 id（shell 点击行时用同名 id 选面板）。 */

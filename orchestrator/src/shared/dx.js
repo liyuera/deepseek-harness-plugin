@@ -1,7 +1,8 @@
 /**
  * DX 调试 API 工厂（P1 Task 7，spec §11.16 / 计划 Task 7 的 0.4.0 子集）。
  *
- * 产物挂到 `window.orchestratorUI`；`window.__orchP1` 继续保留为内部诊断别名。
+ * 产物挂到 `window.orchestratorUI`——唯一的 window 调试入口（P1 收尾已删除
+ * `__orchP1`/`__orchP0`/`__orchU5` 旧别名）。
  * `client.js` 里有逐字内联副本（浏览器模块加载器拿不到相对 import），
  * `test/ax-contract.test.js` 做防漂移比对 + 行为测试。
  *

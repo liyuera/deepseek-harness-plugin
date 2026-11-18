@@ -19,7 +19,7 @@
  * never read or write another workspace's project by guessing its id.
  *
  * The handlers are the real validation boundary: DSH's ordinary
- * `tools.register` path does NOT pre-validate arguments (see the P0 probe and
+ * `tools.register` path does NOT pre-validate arguments (P0 findings and
  * `mr-loop/src/host/tools.js`), so `execute` rejects unknown fields itself and
  * the handlers re-check every field they depend on. The registered JSON Schema
  * still declares the accepted shape and `additionalProperties:false` (for
