@@ -26,8 +26,11 @@
  * 为 `true` 才直接返回；`false`/`null` 先对现有 child 做短轮询补 pin，成功则回写
  * `true`，仍失败则回 `false`（记录为 `false`）或 `null`（记录为未知）。
  *
- * 同一 `projectId/nodeId` 的并发 open 由 in-flight promise map 串行化：第二个调用
- * await 第一个的结果，保证一次 open 最多建一个子会话（无论成败都会清理 map）。
+ * 同一 driver 对同一 `projectId/nodeId` 的并发 open 由 in-flight promise map 串行化：
+ * 第二个调用 await 第一个的结果，保证一次 open 最多建一个子会话（无论成败都会清理
+ * map）。key 里带 driverSessionId，是因为「不同 driver 各自建会话」是既定语义（复用
+ * 判据要求 chatParentSessionId === driverSessionId）：不同 driver 并发 open 同一节点
+ * 不能互相拿到对方的 child。
  *
  * 本模块不 import 宿主包：`store`/`subagents`/`agents` 全部注入，plain Node 可测。
  */
@@ -127,7 +130,7 @@ export function createNodeSessionService({
   const createWait = normalizeWait(agentWait, DEFAULT_AGENT_WAIT)
   const reuseWait = normalizeWait(reuseAgentWait, DEFAULT_REUSE_AGENT_WAIT)
 
-  /** 同一节点的 in-flight open：并发调用只建一个 child，第二个 await 第一个结果。 */
+  /** 同一 driver + 节点的 in-flight open：并发调用只建一个 child，第二个 await 第一个结果。 */
   const inflight = new Map()
 
   /**
@@ -312,12 +315,16 @@ export function createNodeSessionService({
      * @param {{driverSessionId?: string, projectId?: string, nodeId?: string}} input
      */
     async openForNode(input = {}) {
-      const { projectId, nodeId } = input
+      const { driverSessionId, projectId, nodeId } = input
       // 参数不完整时不进入互斥 map（交给核心实现返回 invalid-arguments）。
-      if (typeof projectId !== 'string' || projectId === '' || typeof nodeId !== 'string' || nodeId === '') {
+      if (typeof driverSessionId !== 'string' || driverSessionId === ''
+        || typeof projectId !== 'string' || projectId === ''
+        || typeof nodeId !== 'string' || nodeId === '') {
         return openForNodeUnlocked(input)
       }
-      const key = `${projectId}/${nodeId}`
+      // key 带 driver：不同 driver 各自建会话（复用判据就是 parent === driver），
+      // 不能让 B 并发时拿到 A 的 child。
+      const key = `${driverSessionId}:${projectId}/${nodeId}`
       const running = inflight.get(key)
       if (running !== undefined) return running
 

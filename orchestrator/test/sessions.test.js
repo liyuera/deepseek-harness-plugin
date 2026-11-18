@@ -328,3 +328,34 @@ test('propagates store failure codes and does not report success', async () => {
   assert.equal(result.ok, false)
   assert.equal(result.code, 'storage-failed')
 })
+
+
+test('different drivers opening the same node concurrently do not share a child', async () => {
+  const driver2 = { id: 'driver-2', session: { header: { cwd: '/tmp/demo' }, append() {} } }
+  const child1 = fakeChild('child-1', [])
+  const child2 = fakeChild('child-2', [])
+  const subagents = fakeSubagents()
+  const agents = {
+    get: (id) => (id === 'driver-1' ? driver
+      : id === 'driver-2' ? driver2
+        : id === 'child-1' ? child1
+          : id === 'child-2' ? child2
+            : undefined),
+  }
+  const store = fakeStore([NODE])
+  const service = makeService({ store, subagents, agents })
+
+  const first = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  const second = service.openForNode({ driverSessionId: 'driver-2', projectId: 'p1', nodeId: 'node1' })
+  await tick()
+  // inflight key 带 driver：两个 driver 各自建会话，不会让 B 拿到 A 的 child。
+  assert.equal(subagents.created.length, 2)
+  subagents.settle()
+  const [a, b] = await Promise.all([first, second])
+  assert.equal(a.ok, true)
+  assert.equal(b.ok, true)
+  assert.equal(a.data.parentSessionId, 'driver-1')
+  assert.equal(b.data.parentSessionId, 'driver-2')
+  assert.equal(a.data.childSessionId, 'child-1')
+  assert.equal(b.data.childSessionId, 'child-2')
+})

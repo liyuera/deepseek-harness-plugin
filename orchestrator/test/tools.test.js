@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { makeToolDefinitions, makeToolHandlers } from '../src/host/tools.js'
+import { makeToolDefinitions, makeToolHandlers, TOOL_PARAMETERS } from '../src/host/tools.js'
 import { createStore } from '../src/host/store.js'
 
 // 与 brief 相同的 FakeDomain（与真实 storageDomain 契约兼容：entries() 可被展开
@@ -145,4 +145,58 @@ test('tool definitions resolve the workspace from exec.agent and reject unknown 
   const missing = await project.execute({ action: 'list' }, {})
   assert.equal(missing.ok, false)
   assert.equal(missing.code, 'workspace-unavailable')
+})
+
+
+test('orch_node strips client-supplied chat session fields: create null, update preserves service-owned values', async () => {
+  // 工具 schema 本身也不再暴露这三个字段（additionalProperties:false 的模型可见面）。
+  for (const field of ['chatSessionId', 'chatParentSessionId', 'chatSandboxPinned']) {
+    assert.equal(Object.hasOwn(TOOL_PARAMETERS.node.properties.node.properties, field), false, `${field} 不应出现在 orch_node 参数里`)
+  }
+
+  const { handlers, store } = harness()
+  await handlers.project({ action: 'create', name: '演示', cwd: '/tmp/demo' }, workspace)
+  const projectId = (await handlers.project({ action: 'list' }, workspace)).data.projects[0].id
+
+  // create 带伪造的会话绑定字段：落库必须是 null（没有被 create 写入）。
+  const forged = await handlers.node({
+    action: 'create',
+    projectId,
+    node: {
+      id: 'root',
+      kind: 'project',
+      name: '演示',
+      chatSessionId: 'forged-child',
+      chatParentSessionId: 'driver-1',
+      chatSandboxPinned: true,
+    },
+  }, workspace)
+  assert.equal(forged.ok, true)
+  const created = store.getNode(projectId, 'root')
+  assert.equal(created.chatSessionId, null)
+  assert.equal(created.chatParentSessionId, null)
+  assert.equal(created.chatSandboxPinned, null)
+
+  // 模拟节点会话服务的合法写入，随后 update 的伪造值不能覆盖/清空它。
+  await store.setNodeChat(projectId, 'root', {
+    chatSessionId: 'real-child',
+    chatParentSessionId: 'driver-1',
+    chatSandboxPinned: true,
+  })
+  const updated = await handlers.node({
+    action: 'update',
+    projectId,
+    node: {
+      id: 'root',
+      status: 'running',
+      chatSessionId: 'forged-child-2',
+      chatParentSessionId: 'driver-2',
+      chatSandboxPinned: false,
+    },
+  }, workspace)
+  assert.equal(updated.ok, true)
+  const after = store.getNode(projectId, 'root')
+  assert.equal(after.chatSessionId, 'real-child')
+  assert.equal(after.chatParentSessionId, 'driver-1')
+  assert.equal(after.chatSandboxPinned, true)
 })

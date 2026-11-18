@@ -358,3 +358,88 @@ test('session open returns the child id and persists it through the real service
   assert.equal(reusedBody.data.childSessionId, 'child-route-1')
   assert.equal(created.length, 1)
 })
+
+
+test('node write strips forged chat fields, so session/open still creates instead of reusing', async () => {
+  const store = createStore(fakeDomain())
+  await store.openProject({ id: 'proj-s', name: '演示', cwd: '/tmp/demo' })
+  const driver = { id: 'driver-1', session: { header: { cwd: '/tmp/demo' }, append() {} } }
+  const child = { id: 'child-forged-1', session: { append() {} } }
+  const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-forged-1' ? child : undefined) }
+  const created = []
+  const subagents = {
+    async startActivation(spec) {
+      created.push(spec)
+      return { childId: 'child-forged-1', result: Promise.resolve({ settled: true }), dispose: async () => {} }
+    },
+  }
+  const service = createNodeSessionService({
+    store,
+    subagents,
+    agents,
+    delay: async () => {},
+    agentWait: { attempts: 2, intervalMs: 0 },
+    reuseAgentWait: { attempts: 2, intervalMs: 0 },
+  })
+  const handlers = makeRouteHandlers({
+    store,
+    lookupWorkspace: (sessionId) => live.get(sessionId),
+    openSession: service.openForNode,
+  })
+
+  // 伪造三字段的 create：HTTP 200，但节点里的会话绑定必须仍是 null。
+  const forged = await handlers.node({
+    sessionId: 'driver-1',
+    body: {
+      action: 'create',
+      projectId: 'proj-s',
+      node: {
+        id: 'node-forged',
+        kind: 'project',
+        name: '节点',
+        chatSessionId: 'forged-child',
+        chatParentSessionId: 'driver-1',
+        chatSandboxPinned: true,
+      },
+    },
+  })
+  assert.equal(forged.status, 200)
+  const stored = store.getNode('proj-s', 'node-forged')
+  assert.equal(stored.chatSessionId, null)
+  assert.equal(stored.chatParentSessionId, null)
+  assert.equal(stored.chatSandboxPinned, null)
+
+  // 伪造值没有生效 → session/open 必须真建会话（created:true），不能直接复用。
+  const opened = await handlers.sessionOpen({
+    sessionId: 'driver-1',
+    body: { projectId: 'proj-s', nodeId: 'node-forged' },
+  })
+  assert.equal(opened.status, 200)
+  const openedBody = await bodyOf(opened)
+  assert.equal(openedBody.ok, true)
+  assert.equal(openedBody.data.created, true)
+  assert.equal(openedBody.data.childSessionId, 'child-forged-1')
+  assert.equal(openedBody.data.sandboxPinned, true)
+  assert.equal(created.length, 1)
+
+  // update 伪造会话字段也不能改写服务写入的绑定。
+  const updated = await handlers.node({
+    sessionId: 'driver-1',
+    body: {
+      action: 'update',
+      projectId: 'proj-s',
+      node: {
+        id: 'node-forged',
+        status: 'running',
+        chatSessionId: 'forged-child-2',
+        chatParentSessionId: 'driver-2',
+        chatSandboxPinned: false,
+      },
+    },
+  })
+  assert.equal(updated.status, 200)
+  const after = store.getNode('proj-s', 'node-forged')
+  assert.equal(after.chatSessionId, 'child-forged-1')
+  assert.equal(after.chatParentSessionId, 'driver-1')
+  assert.equal(after.chatSandboxPinned, true)
+})

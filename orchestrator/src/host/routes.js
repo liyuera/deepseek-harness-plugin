@@ -22,6 +22,7 @@
  *   GET  /api/orchestrator/state?projectId=<id>   -> { ok, data:{project,nodes,edges} }
  *   POST /api/orchestrator/project                body { sessionId, action, name?, projectId?, cwd? }
  *   POST /api/orchestrator/node                   body { sessionId, action, projectId, node?, nodeId?, cascade? }
+ *                                                 (node 里的会话绑定三字段会被剥离，只允许 sessions 服务写)
  *   POST /api/orchestrator/session/open           body { sessionId, projectId, nodeId }
  *                                                 -> { ok, data:{parentSessionId,childSessionId,mode,created,sandboxPinned} }
  *                                                    `sandboxPinned` 是 boolean，或 null（历史记录未知且本次补 pin 失败）
@@ -30,6 +31,8 @@
  * `createNodeSessionService(...).openForNode`); this module only owns payload
  * authentication, project ownership, and static error rendering.
  */
+
+import { stripChatSessionFields } from './domain.js'
 
 const JSON_HEADERS = Object.freeze({
   'content-type': 'application/json; charset=utf-8',
@@ -209,25 +212,28 @@ export function makeRouteHandlers({ store, lookupWorkspace, openSession } = {}) 
         return staticError(400, 'invalid-action', '未知 action')
       }
       if (!isPlainObject(payload.node)) return staticError(400, 'invalid-arguments', 'node 必须是对象')
+      // 会话绑定字段只能由节点会话服务写：普通节点写入口一律剥离（create 落 null，
+      // update 保留原记录值），避免伪造 chat ids 绕过 startActivation/sandbox pin。
+      const nodeInput = stripChatSessionFields(payload.node)
 
       let input
       if (payload.action === 'update') {
-        if (!nonEmptyString(payload.node.id)) {
+        if (!nonEmptyString(nodeInput.id)) {
           return staticError(400, 'invalid-arguments', 'update 需要 node.id')
         }
-        const existing = store.getNode(projectId, payload.node.id)
+        const existing = store.getNode(projectId, nodeInput.id)
         if (existing === undefined) return staticError(404, 'unknown-node', '节点不存在')
-        input = { ...existing, ...payload.node, projectId }
+        input = { ...existing, ...nodeInput, projectId }
       } else {
-        const id = nonEmptyString(payload.node.id)
-          ? payload.node.id
+        const id = nonEmptyString(nodeInput.id)
+          ? nodeInput.id
           : `node-${Date.now().toString(36)}-${uniqueSuffix()}`
         // create never upserts: a client-supplied id that already exists is a
         // conflict, not a silent overwrite of another node's record.
         if (store.getNode(projectId, id) !== undefined) {
           return staticError(409, 'duplicate-id', '节点 id 已存在')
         }
-        input = { ...payload.node, projectId, id }
+        input = { ...nodeInput, projectId, id }
       }
       const result = await store.putNode(input)
       return result.ok ? ok({ node: result.node }) : storeError(400, result)

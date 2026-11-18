@@ -7,6 +7,22 @@ export const NODE_KINDS = [
 ]
 export const CONTAINER_KINDS = new Set(['project', 'phase', 'stream', 'module', 'feature', 'doc'])
 export const NODE_STATUSES = new Set(['draft', 'ready', 'running', 'awaiting-human', 'blocked', 'done', 'failed', 'cancelled', 'stale'])
+
+/**
+ * 节点会话绑定字段：只能由节点会话服务（`sessions.js` → `store.setNodeChat`）写入。
+ * 普通节点写入口（HTTP `node` / 工具 `orch_node`）必须剥掉，否则客户端可以伪造
+ * `{chatSessionId, chatParentSessionId, chatSandboxPinned}`，让 session/open 直接
+ * 复用别人的会话并谎报 pin 成功。
+ */
+export const CHAT_SESSION_FIELDS = Object.freeze(['chatSessionId', 'chatParentSessionId', 'chatSandboxPinned'])
+
+/** 返回去掉会话绑定字段的浅拷贝（非对象原样返回）。 */
+export function stripChatSessionFields(node) {
+  if (node === null || typeof node !== 'object' || Array.isArray(node)) return node
+  const next = { ...node }
+  for (const key of CHAT_SESSION_FIELDS) delete next[key]
+  return next
+}
 const ABSOLUTE = /^(?:\/|[A-Za-z]:[\\/])/
 
 const fail = (code, message, details) => ({ ok: false, code, message, ...(details === undefined ? {} : { details }) })

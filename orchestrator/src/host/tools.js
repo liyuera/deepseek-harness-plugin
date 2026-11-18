@@ -25,7 +25,7 @@
  * still declares the accepted shape and `additionalProperties:false` (for
  * clients that validate it, and as machine-readable documentation).
  */
-import { NODE_KINDS, NODE_STATUSES } from './domain.js'
+import { NODE_KINDS, NODE_STATUSES, stripChatSessionFields } from './domain.js'
 
 const NODE_KIND_NAMES = [...NODE_KINDS]
 const NODE_STATUS_NAMES = [...NODE_STATUSES]
@@ -46,7 +46,13 @@ const objectSchema = (properties, required = []) => ({
 
 const nullableString = Object.freeze({ oneOf: [{ type: 'string' }, { type: 'null' }] })
 
-/** Node input accepted by `orch_node`; timestamps/ids are store-owned. */
+/**
+ * Node input accepted by `orch_node`; timestamps/ids are store-owned, and the
+ * chat-session binding fields (`chatSessionId`/`chatParentSessionId`/
+ * `chatSandboxPinned`) are deliberately absent: only the node-session service
+ * may write them (`store.setNodeChat`), so a node write can never fake a pinned
+ * session that `session/open` would then trust.
+ */
 const nodeInputSchema = objectSchema({
   id: { type: 'string', description: '节点 id；create 时省略则自动生成，update/delete 必填' },
   kind: { type: 'string', enum: NODE_KIND_NAMES, description: '节点类型' },
@@ -60,8 +66,6 @@ const nodeInputSchema = objectSchema({
   system: { type: 'boolean', description: '是否系统节点' },
   collapsed: { type: 'boolean', description: '画布折叠状态' },
   order: { type: 'number', description: '同级排序' },
-  chatSessionId: { ...nullableString, description: '节点会话 id' },
-  chatParentSessionId: { ...nullableString, description: '节点会话的父会话 id' },
 })
 
 /** Parameters registered with the host; also the shape the model sees. */
@@ -177,7 +181,9 @@ export function makeToolHandlers({ store } = {}) {
       }
 
       if (action === 'create' || action === 'update') {
-        const body = input.node
+        // 会话绑定字段只能由节点会话服务写：普通节点写入口一律剥离（create 落 null，
+        // update 保留原记录值），避免伪造 chat ids 绕过 startActivation/sandbox pin。
+        const body = stripChatSessionFields(input.node)
         if (!isPlainObject(body)) return fail('invalid-arguments', 'node 必须是对象')
         if (action === 'update') {
           if (!nonEmptyString(body.id)) return fail('invalid-arguments', 'update 需要 node.id')
