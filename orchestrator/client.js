@@ -67,12 +67,29 @@
  *
  * 面板行为（状态机副本见 `src/shared/panel-state.js`，client 内联同款 reducer）：
  *   - 选中节点即打开面板（chat tab）；无选中时面板是 `no-selection` 空态（tabs 禁用）；
+ *   - Task 6e：空态**只保留「关闭 ×」**（「−」与「×」在空态语义重复且都无效），
+ *     点 × 置 `emptyHidden:true` 真的收起空态面板，直到重新选中节点 / 重开覆盖层；
  *   - 收起（`collapse`）只加隐藏 class：**不** unmount、**不** release，滚动位置与
  *     原生 Chat 状态保留；关闭（`close-panel`）/ 换节点 / 退出覆盖层才 release；
  *   - `deselect`（画布点空白）清空选中并关闭面板，回到 no-selection 空态；
  *   - 隐藏面板加 `inert`；收起时 focus FAB、展开时 focus 面板容器；
  *   - `O` 切换面板（输入框内不触发）；`Esc` 先收起面板、再关闭覆盖层（原型级联）；
  *   - 画布键盘快捷键（0/F/+/-//）只在焦点位于画布 shadow 内时生效，不抢面板输入。
+ *
+ * 命中区域（Task 6e 真机修复）：项目卡四个按钮「只有边缘可 hover/click」的根因是
+ * macOS Desktop 的窗口拖动区——页头 `[data-window-drag]` 行会声明 Electron
+ * `-webkit-app-region:drag`，而**窗口区域不按绘制层级/遮挡裁剪**，编排台覆盖层虽然画在
+ * 页头之上（z-index 1000），页头矩形仍会吞掉其下方按钮中心的鼠标事件。覆盖层渲染在
+ * `#root` 内（`shell.overlay` → `.overlayLayer`），拿不到 base.css 的
+ * `body>:not(#root){no-drag}` 排除；shadow DOM 里的 `<button>` 也匹配不到
+ * `[data-window-drag] :is(button,…)` 的控件排除。修复：覆盖层根加 DSH 0.2.2-rc.1 起
+ * 要求的 `data-window-drag-exclude`（ui-web base.css → no-drag），并在 OVERLAY_CSS /
+ * shadow `:host` / `.float` / `button` 上再显式 `-webkit-app-region:no-drag` 兜底。
+ *
+ * 淡化（Task 6e，已批准偏差）：`.node.dim` / `.node.rel-dim` 从原型「58% 混色 +
+ * opacity 1」加强为「opacity .5 + card 34% 混色 + 去阴影 + 图标/指标/文字再压暗」，
+ * 边 `.edge.dim` opacity .06；`applyFilter` 跳过选中节点与 up/down/sib 关系节点，
+ * 保证关系高亮优先于搜索/筛选淡化。
  *
  * 权限 UI（Task 5 修复轮）：节点子会话的 `/permission` 在宿主里不生效——权限由编排台
  * 创建会话时 pin 成 `workspace-write`（`src/host/sessions.js`）。因此面板内隐藏原生
@@ -246,6 +263,8 @@ window.__ModuleLoader__.load({
       selectedNodeId: null,
       open: false,
       collapsed: false,
+      /** 无选中时空态面板被「关闭」隐藏（Task 6e）；`select` / 重开覆盖层恢复。 */
+      emptyHidden: false,
       tab: 'chat',
     })
 
@@ -258,26 +277,46 @@ window.__ModuleLoader__.load({
             overlayOpen: !state.overlayOpen,
             open: !state.overlayOpen && state.selectedNodeId !== null,
             collapsed: false,
+            emptyHidden: false,
           }
         case 'open-overlay':
-          return { ...state, overlayOpen: true, open: state.selectedNodeId !== null, collapsed: false }
+          return {
+            ...state,
+            overlayOpen: true,
+            open: state.selectedNodeId !== null,
+            collapsed: false,
+            emptyHidden: false,
+          }
         case 'close-overlay':
-          return { ...state, overlayOpen: false, open: false, collapsed: false }
+          return { ...state, overlayOpen: false, open: false, collapsed: false, emptyHidden: false }
         case 'select':
-          return { ...state, selectedNodeId: action.nodeId, open: true, collapsed: false, tab: 'chat' }
+          return {
+            ...state,
+            selectedNodeId: action.nodeId,
+            open: true,
+            collapsed: false,
+            emptyHidden: false,
+            tab: 'chat',
+          }
         case 'open-panel':
-          return state.selectedNodeId === null ? state : { ...state, open: true, collapsed: false }
+          return state.selectedNodeId === null
+            ? state
+            : { ...state, open: true, collapsed: false, emptyHidden: false }
         case 'close-panel':
-          return { ...state, open: false, collapsed: false }
+          // 有选中：隐藏面板；无选中：关闭空态面板（否则空态面板一直挂在右下角）。
+          return { ...state, open: false, collapsed: false, emptyHidden: true }
         case 'collapse':
           return state.open ? { ...state, collapsed: true } : state
         case 'expand':
-          return state.selectedNodeId === null ? state : { ...state, open: true, collapsed: false }
+          return state.selectedNodeId === null
+            ? state
+            : { ...state, open: true, collapsed: false, emptyHidden: false }
         case 'deselect':
           // 无选中且面板已收起时是 no-op（保持快照稳定）；否则清空选中并关闭面板。
           return state.selectedNodeId === null && state.open === false && state.collapsed === false
+            && state.emptyHidden === false
             ? state
-            : { ...state, selectedNodeId: null, open: false, collapsed: false }
+            : { ...state, selectedNodeId: null, open: false, collapsed: false, emptyHidden: false }
         case 'set-tab':
           return { ...state, tab: action.tab }
         default:
@@ -1059,19 +1098,23 @@ window.__ModuleLoader__.load({
           'data-native-chat': 'true',
           title: '面板「对话」tab 由宿主原生 DSH Chat 渲染：消息/输入/流式/工具行全部宿主负责',
         }, '原生 Chat'),
-        h('button', {
-          type: 'button',
-          className: 'orch-cp-btn',
-          'data-orch-act': 'collapse',
-          title: '收起到底部（O）',
-          'aria-label': '收起对话框',
-          onClick: onCollapse,
-        }, svgIcon('minus', 15)),
+        // Task 6e：无选中（空态）只保留「关闭 ×」——空态面板没有可收起的会话，
+        // 「−」与「×」功能重复且都无效（用户反馈）；关闭会把空态面板真的隐藏。
+        noSelection
+          ? null
+          : h('button', {
+            type: 'button',
+            className: 'orch-cp-btn',
+            'data-orch-act': 'collapse',
+            title: '收起到底部（O）',
+            'aria-label': '收起对话框',
+            onClick: onCollapse,
+          }, svgIcon('minus', 15)),
         h('button', {
           type: 'button',
           className: 'orch-cp-btn',
           'data-orch-act': 'close',
-          title: '关闭（释放节点会话）',
+          title: noSelection ? '关闭空态面板（重新选中节点再打开）' : '关闭（释放节点会话）',
           'aria-label': '关闭对话面板',
           onClick: onClose,
         }, svgIcon('close', 14))),
@@ -1150,6 +1193,10 @@ window.__ModuleLoader__.load({
   position:absolute;inset:0;display:flex;min-width:0;min-height:0;overflow:hidden;
   color:var(--text);background:var(--bg-canvas);font-family:var(--font);font-size:16px;line-height:normal;
   -webkit-font-smoothing:antialiased;
+  /* Task 6e（macOS Desktop 命中区域）：页头 [data-window-drag] 的拖动区不按绘制层级裁剪，
+     会盖住画布顶部按钮。shadow 宿主/浮层/卡片/按钮全部显式 no-drag；覆盖层根另有
+     [data-window-drag-exclude]（ui-web base.css 的官方排除机制）。 */
+  -webkit-app-region:no-drag;
 }
 /* 原型 html[data-theme="dark"] 深色块（宿主主题切换后由 engine 同步 data-theme）。 */
 :host([data-theme="dark"]){
@@ -1167,7 +1214,7 @@ window.__ModuleLoader__.load({
   --shadow-float:0 2px 8px rgba(0,0,0,.4), 0 12px 28px rgba(0,0,0,.5);
 }
 *{box-sizing:border-box}
-button{font-family:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+button{font-family:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;-webkit-app-region:no-drag}
 svg{display:block;flex:none}
 .stage{position:relative;flex:1;min-height:0;overflow:hidden;background:var(--bg-canvas)}
 #viewport{position:absolute;inset:0;overflow:hidden;cursor:grab;touch-action:none}
@@ -1184,7 +1231,7 @@ svg{display:block;flex:none}
 .edge.up{stroke:var(--amber);opacity:1;stroke-width:2.2}
 .edge.down{stroke:var(--accent);opacity:1;stroke-width:2.2}
 .edge.dep.up,.edge.dep.down{stroke-dasharray:6 4}
-.edge.dim{opacity:.1}
+.edge.dim{opacity:.06}
 .edge.echo{display:none;stroke-width:2.2}
 .edge.echo.on{display:block}
 .colguide{position:absolute;width:0;border-left:1px dashed var(--border);pointer-events:none}
@@ -1248,9 +1295,18 @@ svg{display:block;flex:none}
 .node.rel-up{outline:2px solid var(--amber);outline-offset:2px}
 .node.rel-down{outline:3px double var(--accent);outline-offset:2px}
 .node.rel-sib{outline:2px dashed var(--violet);outline-offset:2px}
-.node.dim,.node.rel-dim{opacity:1;background:color-mix(in srgb,var(--card) 58%,var(--bg-canvas));border-color:var(--border);box-shadow:none}
-.node.dim .kindicon,.node.rel-dim .kindicon{opacity:.6}
-.node.dim .metrics,.node.dim .foot,.node.rel-dim .metrics,.node.rel-dim .foot{opacity:.75}
+/* Task 6e：淡化加强（用户明确要求强于原型 58% 混色，记录为已批准偏差）。
+   搜索/筛选未匹配（.dim）与「与选中节点无关」的关系节点（.rel-dim）都走这里；
+   选中节点自身与 up/down/sib 关系节点**不**带这两个 class，因此不受影响。
+   组合手段：整体 opacity + 背景向画布混更多 + 去阴影 + 图标/指标/文字再压暗。 */
+.node.dim,.node.rel-dim{opacity:.5;background:color-mix(in srgb,var(--card) 34%,var(--bg-canvas));
+  border-color:color-mix(in srgb,var(--border) 55%,var(--bg-canvas));box-shadow:none}
+.node.dim .kindicon,.node.rel-dim .kindicon{opacity:.4;filter:grayscale(.55)}
+.node.dim .metrics,.node.dim .foot,.node.rel-dim .metrics,.node.rel-dim .foot{opacity:.45}
+.node.dim .title,.node.rel-dim .title{color:color-mix(in srgb,var(--text) 52%,var(--bg-canvas))}
+.node.dim .intent,.node.dim .meta,.node.rel-dim .intent,.node.rel-dim .meta{
+  color:color-mix(in srgb,var(--text-2) 52%,var(--bg-canvas))}
+.node.dim .dot,.node.rel-dim .dot{opacity:.45}
 .node .collapse{position:absolute;right:-12px;top:50%;transform:translateY(-50%);height:22px;min-width:22px;padding:0 5px;border-radius:11px;
   background:var(--card);border:1px solid var(--border);color:var(--text-2);display:flex;align-items:center;justify-content:center;
   box-shadow:var(--shadow-card);font-size:10.5px;line-height:1;z-index:3;font-variant-numeric:tabular-nums}
@@ -1258,7 +1314,7 @@ svg{display:block;flex:none}
 .stage::before,.stage::after{content:'';position:absolute;left:0;right:0;pointer-events:none;z-index:20}
 .stage::before{top:0;height:108px;background:linear-gradient(var(--bg-canvas),transparent)}
 .stage::after{bottom:0;height:156px;background:linear-gradient(transparent,var(--bg-canvas))}
-.float{position:absolute;z-index:30}
+.float{position:absolute;z-index:30;pointer-events:auto;-webkit-app-region:no-drag}
 .project-card{left:16px;top:14px;display:flex;flex-direction:column;gap:8px;padding:11px 12px;background:var(--card);
   border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-float);min-width:274px}
 .project-card .line1{display:flex;align-items:center;gap:7px}
@@ -2056,7 +2112,13 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
               || node.id.includes(query)
               || (node.intent || '').toLowerCase().includes(query))
           }
-          element.classList.toggle('dim', active && !ok)
+          // Task 6e：选中节点自身与 up/down/sib 关系节点不参与淡化——关系高亮优先于
+          // 搜索/筛选的「未命中」淡化（用户：淡化加强但不能影响选中与关系节点）。
+          const related = element.classList.contains('sel')
+            || element.classList.contains('rel-up')
+            || element.classList.contains('rel-down')
+            || element.classList.contains('rel-sib')
+          element.classList.toggle('dim', active && !ok && !related)
         }
       }
 
@@ -3256,8 +3318,12 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const SessionProvider = slotProps.SessionProvider
       const panel = usePanelState()
       const noSelection = panel.selectedNodeId === null
-      // 无选中：面板以 no-selection 空态显示（tabs 禁用）。选中后由 open/collapsed 决定隐藏。
-      const panelHidden = !noSelection && (!panel.open || panel.collapsed)
+      // 无选中：空态面板默认显示（tabs 禁用），但「关闭 ×」可以把空态面板真的收起
+      // （`emptyHidden`），直到重新选中节点或重开覆盖层（Task 6e 用户反馈）。
+      // 有选中：由 open/collapsed 决定隐藏（收起 = FAB）。
+      const panelHidden = noSelection
+        ? panel.emptyHidden === true
+        : (!panel.open || panel.collapsed)
       const panelVisible = panel.overlayOpen && !panelHidden
 
       const [data, setData] = React.useState({
@@ -3730,6 +3796,12 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         className: 'orch-overlay',
         'data-orch-surface': 'shell.overlay',
         'data-surface': 'shell.overlay',
+        // Task 6e：macOS Desktop 的窗口拖动区（Electron `-webkit-app-region:drag`）来自页头
+        // `[data-window-drag]` 行；本覆盖层在 `#root` 内、覆盖了这些行，但**窗口区域不是按
+        // 绘制层级裁剪的**，所以页头矩形会继续吞掉画布顶部（项目卡四个按钮中心）的鼠标事件，
+        // 只剩按钮边缘可点。DSH 0.2.2-rc.1 起要求自定义浮层显式排除自己的可见矩形：
+        // `data-window-drag-exclude`（ui-web base.css → no-drag）。这里在整块覆盖层上排除。
+        'data-window-drag-exclude': '',
         role: 'dialog',
         'aria-modal': 'true',
         'aria-label': '编排台',
@@ -3828,7 +3900,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
     // ───────────────────────── 覆盖层 CSS（只留宿主 + Task 5 面板 / FAB / 空态）─────────────────────────
     const OVERLAY_CSS = `/* Task 6b：覆盖层只剩「承载 shadow 画布的宿主 + Task 5 的 React 面板/FAB + 空态」。
    画布 CSS 在 shadow root 内（原型 stage 原样复用），这里不再有第二套自绘卡片/边/小地图样式。 */
-.orch-canvas-host{position:absolute;inset:0;z-index:0;display:flex;min-width:0;min-height:0}
+.orch-canvas-host{position:absolute;inset:0;z-index:0;display:flex;min-width:0;min-height:0;
+  pointer-events:auto;-webkit-app-region:no-drag}
 .orch-canvas-empty{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center}
 .orch-overlay{
   --orch-bg:var(--dsw-alias-bg-base,#ffffff);
@@ -3854,6 +3927,9 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
   position:fixed;inset:0;z-index:1000;display:flex;flex-direction:column;
   min-width:0;min-height:0;background:var(--orch-bg);color:var(--orch-text);
   font-size:13px;line-height:1.5;pointer-events:auto;
+  /* Task 6e：覆盖层整块声明 no-drag（与 [data-window-drag-exclude] 双保险），
+     避免 macOS 页头拖动区继续吞掉画布顶部控件的 hover/click。 */
+  -webkit-app-region:no-drag;
 }
 .orch-overlay,.orch-overlay *{box-sizing:border-box}
 .orch-overlay svg{display:block;flex:none}
@@ -4000,8 +4076,11 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
               selectedNodeId: state.selectedNodeId,
               open: state.open,
               collapsed: state.collapsed,
+              emptyHidden: state.emptyHidden,
               tab: state.tab,
-              panelVisible: state.selectedNodeId === null || (state.open && !state.collapsed),
+              panelVisible: state.selectedNodeId === null
+                ? state.emptyHidden !== true
+                : (state.open && !state.collapsed),
               dataPhase: diag.dataPhase,
               projectName: diag.projectName,
               nodeCount: diag.nodeCount,
@@ -4029,6 +4108,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             return {
               open: state.open,
               collapsed: state.collapsed,
+              emptyHidden: state.emptyHidden === true,
               tab: state.tab,
               node: state.selectedNodeId,
               surface: 'shell.overlay',

@@ -12,14 +12,16 @@
  *     selectedNodeId: null,      // 当前选中节点（覆盖层关闭后保留，重开恢复面板）
  *     open: false,               // 面板是否「打开」（无选中时永远 false）
  *     collapsed: false,          // 面板打开但收起成 FAB（保持 mounted，不 release 会话）
+ *     emptyHidden: false,        // 无选中时的空态面板被「关闭」隐藏（Task 6e：重选中/重开恢复）
  *     tab: 'chat'                // 'chat' | 'detail'
  *   }
  *
  * 规则（照原型级联与 P1 brief）：
- *   - 无选中节点时 `open` 永远 false；
+ *   - 无选中节点时 `open` 永远 false；空态面板只显示「关闭（×）」，
+ *     `close-panel` 置 `emptyHidden:true` 真的收起空态面板，直到 `select` / 重开覆盖层；
  *   - `collapse` 只在 panel open 时有效；收起**不** release 会话（DOM 保留、只加隐藏 class）；
  *   - `expand` 恢复 open=true 且 collapsed=false；无选中时是 no-op；
- *   - `select` 选中即打开面板：重置 `collapsed`、`tab:'chat'`；
+ *   - `select` 选中即打开面板：重置 `collapsed`、`emptyHidden`、`tab:'chat'`；
  *   - `deselect` 清空选中并关闭面板（回到 no-selection 空态；画布点空白 / Task 6 用）；
  *   - `close-overlay` 同时隐藏面板，但保留 selected（重开覆盖层时恢复上次节点面板）。
  */
@@ -30,6 +32,7 @@ export const PANEL_INITIAL_STATE = Object.freeze({
   selectedNodeId: null,
   open: false,
   collapsed: false,
+  emptyHidden: false,
   tab: 'chat',
 })
 
@@ -49,26 +52,47 @@ export function reducePanel(state, action) {
         overlayOpen: !state.overlayOpen,
         open: !state.overlayOpen && state.selectedNodeId !== null,
         collapsed: false,
+        emptyHidden: false,
       }
     case 'open-overlay':
-      return { ...state, overlayOpen: true, open: state.selectedNodeId !== null, collapsed: false }
+      return {
+        ...state,
+        overlayOpen: true,
+        open: state.selectedNodeId !== null,
+        collapsed: false,
+        emptyHidden: false,
+      }
     case 'close-overlay':
-      return { ...state, overlayOpen: false, open: false, collapsed: false }
+      return { ...state, overlayOpen: false, open: false, collapsed: false, emptyHidden: false }
     case 'select':
-      return { ...state, selectedNodeId: action.nodeId, open: true, collapsed: false, tab: 'chat' }
+      return {
+        ...state,
+        selectedNodeId: action.nodeId,
+        open: true,
+        collapsed: false,
+        emptyHidden: false,
+        tab: 'chat',
+      }
     case 'open-panel':
-      return state.selectedNodeId === null ? state : { ...state, open: true, collapsed: false }
+      return state.selectedNodeId === null
+        ? state
+        : { ...state, open: true, collapsed: false, emptyHidden: false }
     case 'close-panel':
-      return { ...state, open: false, collapsed: false }
+      // 有选中：隐藏面板（收起 FAB 由 open/collapsed 派生）；无选中：关闭空态面板，
+      // 记录 `emptyHidden`，否则空态面板会一直挂在右下角（Task 6e 用户反馈）。
+      return { ...state, open: false, collapsed: false, emptyHidden: true }
     case 'collapse':
       return state.open ? { ...state, collapsed: true } : state
     case 'expand':
-      return state.selectedNodeId === null ? state : { ...state, open: true, collapsed: false }
+      return state.selectedNodeId === null
+        ? state
+        : { ...state, open: true, collapsed: false, emptyHidden: false }
     case 'deselect':
       // 无选中且面板已收起时是 no-op（保持快照稳定），否则清空选中并关闭面板。
       return state.selectedNodeId === null && state.open === false && state.collapsed === false
+        && state.emptyHidden === false
         ? state
-        : { ...state, selectedNodeId: null, open: false, collapsed: false }
+        : { ...state, selectedNodeId: null, open: false, collapsed: false, emptyHidden: false }
     case 'set-tab':
       return { ...state, tab: action.tab }
     default:
