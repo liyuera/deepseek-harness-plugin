@@ -1,0 +1,136 @@
+/**
+ * `orchestrator` storage-domain declaration, reachable from plain Node.
+ *
+ * The domain facility calls `valueSchema.parse()` for every stored record when
+ * it opens a domain and uses the RETURN VALUE as the record; the write path
+ * (`KvTable.put`) stores whatever the store passes. Our domain-level validators
+ * in `domain.js` return `{ ok, value }` result envelopes, so they must NOT be
+ * used as `valueSchema` directly: the stored record would become the envelope.
+ * This module therefore declares the persisted PLAIN VALUE shape with zod
+ * (`z.looseObject`, like `bug-workflow/src/host/domain-spec.js`), so parsing a
+ * record returns the record itself and an invalid record fails loud on open
+ * (`invalid-record`).
+ *
+ * Nothing in this module may import a bare package: `domain-open.js` passes the
+ * host's live `zod`/`@deepseek-ai/dsh-storage-domain` instances in, which keeps
+ * the declaration testable by `scripts/verify-domain-schema.mjs` under
+ * Electron-as-node (the same pattern as bug-workflow). `src/host/domain.js` is
+ * dependency-free, so importing its constants is safe here.
+ *
+ * Table layout (keys are owned by `store.js`):
+ *
+ *   projects  key = projectId              value = PROJECT_SCHEMA.parse().value
+ *   nodes     key = `${projectId}/${nodeId}` value = NODE_SCHEMA.parse().value
+ *   edges     key = `${projectId}/${edgeId}` value = EDGE_SCHEMA.parse().value
+ *   meta      key = 'write:seq'            value = a bare number (see below)
+ *
+ * `store.js` only knows the four tables through `domain.table(name)`; the
+ * declaration here is the durable boundary, so it must accept exactly what the
+ * store writes and reject anything else.
+ */
+
+import { NODE_KINDS, NODE_STATUSES } from './domain.js'
+
+export const DOMAIN_NAME = 'orchestrator'
+export const DOMAIN_VERSION = 1
+
+/** Declared table names, in declaration order. */
+export const TABLE_NAMES = Object.freeze(['projects', 'nodes', 'edges', 'meta'])
+
+const EDGE_TYPES = Object.freeze(['depends', 'informs', 'blocks', 'verifies'])
+const NODE_KIND_NAMES = Object.freeze([...NODE_KINDS])
+const NODE_STATUS_NAMES = Object.freeze([...NODE_STATUSES])
+
+/**
+ * Build the persistent value schemas from a zod namespace.
+ *
+ * Field sets mirror the normalized values produced by `PROJECT_SCHEMA`,
+ * `NODE_SCHEMA` and `EDGE_SCHEMA` in `domain.js` (the store writes those
+ * normalized values, never raw input). `looseObject` keeps unknown keys so a
+ * field added by a later version still survives a load instead of failing the
+ * domain; required fields stay required because `store.js` always writes them,
+ * and a missing one means the medium is corrupt — fail loud (`invalid-record`)
+ * rather than serving a half record.
+ *
+ * @param {{z: object}} deps the host zod namespace (`import { z } from 'zod'`)
+ * @returns {{projectValueSchema: object, nodeValueSchema: object, edgeValueSchema: object, metaValueSchema: object}}
+ */
+export function buildValueSchemas({ z } = {}) {
+  if (z === null || typeof z !== 'object' || typeof z.looseObject !== 'function') {
+    throw new TypeError('buildValueSchemas({ z }) requires the zod namespace')
+  }
+  // `NODE_KINDS` / `NODE_STATUSES` come from `domain.js`, so the durable
+  // boundary rejects exactly the kinds/statuses the write path accepts.
+  return {
+    projectValueSchema: z.looseObject({
+      id: z.string().min(1),
+      name: z.string().min(1),
+      cwd: z.string().min(1),
+      planVersion: z.number().int().nonnegative(),
+      createdAt: z.number(),
+    }),
+    nodeValueSchema: z.looseObject({
+      id: z.string().min(1),
+      projectId: z.string().min(1),
+      parentId: z.string().min(1).nullable(),
+      kind: z.enum(NODE_KIND_NAMES),
+      name: z.string().min(1),
+      status: z.enum(NODE_STATUS_NAMES),
+      intent: z.string(),
+      executor: z.string(),
+      acceptance: z.array(z.string()),
+      scope: z.array(z.string()),
+      system: z.boolean(),
+      collapsed: z.boolean(),
+      order: z.number(),
+      chatSessionId: z.string().min(1).nullable(),
+      chatParentSessionId: z.string().min(1).nullable(),
+      createdAt: z.number(),
+      updatedAt: z.number(),
+    }),
+    edgeValueSchema: z.looseObject({
+      id: z.string().min(1),
+      projectId: z.string().min(1),
+      from: z.string().min(1),
+      to: z.string().min(1),
+      type: z.enum(EDGE_TYPES),
+    }),
+    // `store.js` records the write sequence as a BARE NUMBER
+    // (`meta.put('write:seq', n + 1)`). The brief sketched `{ seq: z.number() }`;
+    // declaring only that object would make the domain unopenable
+    // (`invalid-record`) right after the first write. Accept both shapes so the
+    // store contract and the forward-compatible object form both load; the
+    // value is observational either way.
+    metaValueSchema: z.union([
+      z.number().nonnegative(),
+      z.looseObject({ seq: z.number().nonnegative() }),
+    ]),
+  }
+}
+
+/**
+ * Build the `orchestrator` domain spec.
+ *
+ * @param {object} deps
+ * @param {object} deps.z the zod namespace
+ * @param {(spec: object) => object} deps.defineDomain the storage-domain helper
+ * @param {object} [deps.schemas] prebuilt {@link buildValueSchemas} result, so
+ *   `domain-open.js` can export the exact schemas the spec uses
+ * @returns {object} the domain spec handed to `storageDomain.open()`
+ */
+export function buildDomainSpec({ z, defineDomain, schemas } = {}) {
+  if (typeof defineDomain !== 'function') {
+    throw new TypeError('buildDomainSpec({ defineDomain }) requires the storage-domain defineDomain helper')
+  }
+  const built = schemas ?? buildValueSchemas({ z })
+  return defineDomain({
+    name: DOMAIN_NAME,
+    version: DOMAIN_VERSION,
+    tables: {
+      projects: { valueSchema: built.projectValueSchema },
+      nodes: { valueSchema: built.nodeValueSchema },
+      edges: { valueSchema: built.edgeValueSchema },
+      meta: { valueSchema: built.metaValueSchema },
+    },
+  })
+}

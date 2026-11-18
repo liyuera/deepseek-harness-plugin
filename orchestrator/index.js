@@ -20,6 +20,10 @@
 import { createProbes } from './spike/probes.js'
 import { registerDevRoutes } from './spike/routes.js'
 import { probeConnectionDispatch, registerChannelProbe } from './spike/channel.js'
+import { closeDomain, openDomain } from './src/host/domain-open.js'
+import { makeRouteHandlers, registerChannelRoutes } from './src/host/routes.js'
+import { createStore } from './src/host/store.js'
+import { makeToolDefinitions } from './src/host/tools.js'
 
 export const name = 'orchestrator'
 export const inject = ['tools', 'connection', 'agents', 'subagents']
@@ -98,4 +102,124 @@ export function apply(ctx) {
   // registerChannelProbe 内部已 catch 单条注册失败（只 warn），不拖挂 apply；
   // ctx.effect 负责 fiber 重载时把两条路由都摘掉。
   ctx.effect(() => registerChannelProbe(ctx), 'orchestrator: p0-3 channel probe')
+
+  // ── P1 正式 host 面（Task 3）：storage domain + agent 工具 + 官方写/读通道 ──
+  //
+  // 与 P0 spike 并存但互不依赖：storageDomain 不可用时 P0 工具照旧可用，P1 面
+  // 只记一条 warn（不影响 apply）。打开 domain → createStore → 注册
+  // orch_project/orch_node/orch_status 工具 → 注册 connection.fetch 三条 exact
+  // 路由（GET state / POST project / POST node）；卸载时先摘路由、再关 domain。
+  // domain 的 `already-open` 重试在 domain-open.js（10×100ms），覆盖 reload 时
+  // 旧 fiber 尚未关闭的窗口。
+  let disposed = false
+  ctx.effect(() => () => { disposed = true }, 'orchestrator: p1 disposed flag')
+
+  ctx.inject(['storageDomain', 'agents'], (storageCtx) => {
+    const openPending = (async () => {
+      const handle = await openDomain(storageCtx)
+      try {
+        if (disposed) {
+          await closeDomain(handle)
+          return undefined
+        }
+        const store = createStore(handle.domain)
+        const agents = readService(storageCtx, 'agents')
+
+        // Tool calls carry their caller through `exec.agent`: the session header
+        // cwd is the workspace and the agent id is the sessionId. Nothing is
+        // trusted from tool arguments for ownership.
+        const workspaceOf = (exec) => {
+          const agent = exec?.agent
+          const cwd = agent?.session?.header?.cwd
+          if (typeof cwd !== 'string' || cwd === '') return undefined
+          return { cwd, sessionId: typeof agent?.id === 'string' ? agent.id : undefined }
+        }
+
+        // Channel requests name their session in the payload; only a LIVE
+        // agent resolves, and its header cwd is the only workspace accepted.
+        const lookupWorkspace = (sessionId) => {
+          if (typeof sessionId !== 'string' || sessionId === '') return undefined
+          let agent
+          try {
+            agent = agents?.get(sessionId)
+          } catch {
+            return undefined
+          }
+          const cwd = agent?.session?.header?.cwd
+          return typeof cwd === 'string' && cwd !== '' ? { cwd } : undefined
+        }
+
+        const definitions = makeToolDefinitions({ store, workspaceOf })
+        for (const definition of definitions) {
+          try {
+            storageCtx.tools.register(definition)
+          } catch (error) {
+            // 工具重名/无效 schema 只失效这一个工具，不中断其余接线。
+            warn(ctx, `P1 工具 ${definition?.name} 注册失败`, error)
+          }
+        }
+
+        const handlers = makeRouteHandlers({ store, lookupWorkspace })
+        const connection = readService(storageCtx, 'connection')
+        let disposeRoutes
+        if (connection !== undefined && connection !== null && typeof connection.fetch?.register === 'function') {
+          try {
+            disposeRoutes = registerChannelRoutes(connection, handlers, { log: (message) => ctx.logger?.warn?.(message) })
+          } catch (error) {
+            warn(ctx, 'P1 connection.fetch 通道注册失败', error)
+          }
+        } else {
+          ctx.logger?.warn?.('[orchestrator] P1 通道未注册：ctx.connection 服务不可用')
+        }
+        // 通道注册器自己也绑定在读取 fiber 上；外层 effect 再兜一层，保证 reload
+        // 时先摘路由再关 domain（否则迟到的请求会打到已关闭的 domain）。
+        storageCtx.effect(
+          () => () => { try { disposeRoutes?.() } catch { /* fiber 卸载不因摘路由失败而中断 */ } },
+          'orchestrator: p1 connection.fetch routes',
+        )
+
+        ctx.logger?.info?.(`[orchestrator] P1 host ready: domain 'orchestrator' opened at ${handle.openedAt}, tools=${definitions.length}`)
+        return handle
+      } catch (error) {
+        // Opening succeeded but wiring failed: release the domain so the next
+        // reload does not see `already-open` forever.
+        await closeDomain(handle).catch(() => {})
+        throw error
+      }
+    })()
+
+    // No caller observes the rejection: the plugin keeps its P0 surface instead
+    // of failing apply, and the reload path retries with a fresh child context.
+    openPending.catch((error) => {
+      warn(ctx, 'P1 host 初始化失败，P1 工具/通道不可用', error)
+    })
+
+    // The caller owns the handle: close it when this fiber is disposed. Awaiting
+    // the open also covers a close racing a late successful open.
+    storageCtx.effect(
+      () => async () => {
+        const handle = await openPending.catch(() => undefined)
+        if (handle !== undefined) await closeDomain(handle).catch(() => {})
+      },
+      'orchestrator: storage domain lifetime',
+    )
+  })
+}
+
+/** 按名字读可选服务（不能用属性代理：未注入的服务属性会抛）。 */
+function readService(context, name) {
+  try {
+    if (typeof context?.get === 'function') return context.get(name)
+    return context?.[name]
+  } catch {
+    return undefined
+  }
+}
+
+/** 日志只带错误级别信息，不打印存储/请求内容。 */
+function warn(ctx, message, error) {
+  const reason = typeof error?.code === 'string' && error.code !== ''
+    ? error.code
+    : (typeof error?.stage === 'string' && error.stage !== '' ? error.stage : (error?.name ?? 'unknown'))
+  ctx.logger?.warn?.(`[orchestrator] ${message}（${reason}）`)
 }

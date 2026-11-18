@@ -1,0 +1,277 @@
+/**
+ * Agent-facing orchestration tools (`orch_project` / `orch_node` /
+ * `orch_status`).
+ *
+ * Two layers, both injectable and Node-testable:
+ *
+ *   makeToolHandlers({ store })          pure handlers over the Task 2 store,
+ *                                        each `(args, workspace)` and returning
+ *                                        `{ ok:true, data }` / `{ ok:false, code, message }`
+ *   makeToolDefinitions({ store, workspaceOf })
+ *                                        host tool definitions: JSON Schema
+ *                                        parameters + `execute(args, exec)` that
+ *                                        resolves the caller workspace and
+ *                                        delegates to a handler
+ *
+ * The workspace is the calling agent's session header cwd (`exec.agent.session
+ * .header.cwd` + `exec.agent.id` as sessionId, wired in `index.js`). Every
+ * project lookup asserts `project.cwd === workspace.cwd`, so one workspace can
+ * never read or write another workspace's project by guessing its id. Tool
+ * arguments are validated twice on purpose: the host enforces the registered
+ * JSON Schema (`additionalProperties:false`, real types) before dispatch, and
+ * the handlers re-check the minimal fields they depend on so the same functions
+ * stay safe when called directly (tests, future routes).
+ */
+import { NODE_KINDS, NODE_STATUSES } from './domain.js'
+
+const NODE_KIND_NAMES = [...NODE_KINDS]
+const NODE_STATUS_NAMES = [...NODE_STATUSES]
+
+const fail = (code, message) => ({ ok: false, code, message })
+
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+const nonEmptyString = (value) => typeof value === 'string' && value.trim() !== ''
+
+/** Host tool parameters must reject unknown fields (`additionalProperties:false`) under the enforced JSON Schema subset. */
+const objectSchema = (properties, required = []) => ({
+  type: 'object',
+  properties,
+  ...(required.length === 0 ? {} : { required }),
+  additionalProperties: false,
+})
+
+const nullableString = Object.freeze({ oneOf: [{ type: 'string' }, { type: 'null' }] })
+
+/** Node input accepted by `orch_node`; timestamps/ids are store-owned. */
+const nodeInputSchema = objectSchema({
+  id: { type: 'string', description: '节点 id；create 时省略则自动生成，update/delete 必填' },
+  kind: { type: 'string', enum: NODE_KIND_NAMES, description: '节点类型' },
+  name: { type: 'string', description: '节点名称' },
+  parentId: { ...nullableString, description: '父节点 id；根节点为 null' },
+  status: { type: 'string', enum: NODE_STATUS_NAMES, description: '节点状态（默认 draft）' },
+  intent: { type: 'string', description: '目标/意图' },
+  executor: { type: 'string', description: '执行者（可选）' },
+  acceptance: { type: 'array', items: { type: 'string' }, description: '验收要点' },
+  scope: { type: 'array', items: { type: 'string' }, description: '涉及文件/范围' },
+  system: { type: 'boolean', description: '是否系统节点' },
+  collapsed: { type: 'boolean', description: '画布折叠状态' },
+  order: { type: 'number', description: '同级排序' },
+  chatSessionId: { ...nullableString, description: '节点会话 id' },
+  chatParentSessionId: { ...nullableString, description: '节点会话的父会话 id' },
+}, ['kind', 'name'])
+
+/** Parameters registered with the host; also the shape the model sees. */
+export const TOOL_PARAMETERS = Object.freeze({
+  project: objectSchema({
+    action: { type: 'string', enum: ['create', 'list', 'open'], description: 'create 新建项目；list 列出当前工作区项目；open 读取一个项目' },
+    name: { type: 'string', description: 'create 的项目名（默认「未命名项目」）' },
+    cwd: { type: 'string', description: 'create 的工作目录，必须等于当前会话工作区（省略则取当前工作区）' },
+    projectId: { type: 'string', description: 'open 的项目 id' },
+  }, ['action']),
+  node: objectSchema({
+    action: { type: 'string', enum: ['create', 'update', 'delete'], description: '节点写操作' },
+    projectId: { type: 'string', description: '所属项目 id' },
+    nodeId: { type: 'string', description: 'delete 的节点 id' },
+    cascade: { type: 'boolean', description: 'delete 时是否级联删除子孙（默认 false）' },
+    node: { ...nodeInputSchema, description: 'create/update 的节点内容' },
+  }, ['action', 'projectId']),
+  status: objectSchema({
+    projectId: { type: 'string', description: '要读取状态的项目 id' },
+  }, ['projectId']),
+})
+
+/** Tool descriptions (shared by registration and diagnostics). */
+export const TOOL_DESCRIPTIONS = Object.freeze({
+  project: '编排台项目：create 在当前工作区新建项目、list 列出当前工作区项目、open 读取项目（含节点/边）。',
+  node: '编排台节点：在项目内 create/update/delete 节点（改父级/状态/验收等）；delete 有子节点时需要 cascade。',
+  status: '编排台项目状态：返回项目、节点、边与统计（total/done/running）。',
+})
+
+/**
+ * Build the pure tool handlers.
+ *
+ * @param {{store: object}} deps the Task 2 store (`createStore(domain)`)
+ * @returns {{project: Function, node: Function, status: Function}}
+ */
+export function makeToolHandlers({ store } = {}) {
+  if (store === null || store === undefined || typeof store.getProject !== 'function') {
+    throw new TypeError('makeToolHandlers({ store }) requires the opened project store')
+  }
+
+  let sequence = 0
+  const nextId = (prefix) => `${prefix}-${Date.now().toString(36)}-${(sequence += 1)}`
+
+  const requireWorkspace = (workspace) => (
+    isPlainObject(workspace) && nonEmptyString(workspace.cwd) ? workspace : null
+  )
+
+  const assertProject = (projectId, workspace) => {
+    if (!nonEmptyString(projectId)) return fail('invalid-arguments', 'projectId 必填')
+    const project = store.getProject(projectId)
+    if (project === undefined) return fail('unknown-project', `项目不存在：${projectId}`)
+    // P1 ownership rule: the project cwd must EQUAL the caller workspace cwd
+    // (subdirectory projects are post-P1). A mismatch is reported as
+    // `unknown-project` so cross-workspace ids are not distinguishable.
+    if (project.cwd !== workspace.cwd) return fail('unknown-project', '项目不属于当前工作区')
+    return { ok: true, project }
+  }
+
+  return {
+    /**
+     * @param {{action?: string, name?: string, cwd?: string, projectId?: string}} args
+     * @param {{cwd: string, sessionId?: string}} workspace
+     */
+    async project(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const input = isPlainObject(args) ? args : {}
+      const action = input.action
+
+      if (action === 'list') {
+        const projects = store.listProjects().filter((project) => project.cwd === current.cwd)
+        return { ok: true, data: { projects } }
+      }
+      if (action === 'open') {
+        const guard = assertProject(input.projectId, current)
+        if (!guard.ok) return guard
+        return { ok: true, data: { project: guard.project } }
+      }
+      if (action !== 'create') return fail('invalid-action', `未知 action：${String(action)}`)
+
+      const requestedCwd = input.cwd
+      if (requestedCwd !== undefined && requestedCwd !== current.cwd) {
+        return fail('invalid-cwd', '项目只能创建在当前会话工作区')
+      }
+      const project = {
+        id: nextId('proj'),
+        name: nonEmptyString(input.name) ? input.name : '未命名项目',
+        cwd: current.cwd,
+      }
+      const created = await store.openProject(project)
+      if (!created.ok) return created
+      return { ok: true, data: { project: created.project } }
+    },
+
+    /**
+     * @param {{action?: string, projectId?: string, nodeId?: string, cascade?: boolean, node?: object}} args
+     * @param {{cwd: string, sessionId?: string}} workspace
+     */
+    async node(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const input = isPlainObject(args) ? args : {}
+      const action = input.action
+
+      const guard = assertProject(input.projectId, current)
+      if (!guard.ok) return guard
+      const projectId = guard.project.id
+
+      if (action === 'delete') {
+        if (!nonEmptyString(input.nodeId)) return fail('invalid-arguments', 'delete 需要 nodeId')
+        const result = await store.deleteNode(projectId, input.nodeId, { cascade: input.cascade === true })
+        return result.ok ? { ok: true, data: { removed: result.removed } } : result
+      }
+
+      if (action === 'create' || action === 'update') {
+        const body = input.node
+        if (!isPlainObject(body)) return fail('invalid-arguments', 'node 必须是对象')
+        if (action === 'update') {
+          if (!nonEmptyString(body.id)) return fail('invalid-arguments', 'update 需要 node.id')
+          const existing = store.getNode(projectId, body.id)
+          if (existing === undefined) return fail('unknown-node', `节点不存在：${body.id}`)
+          const result = await store.putNode({ ...existing, ...body, projectId })
+          return result.ok ? { ok: true, data: { node: result.node } } : result
+        }
+        const candidate = {
+          ...body,
+          projectId,
+          id: nonEmptyString(body.id) ? body.id : nextId('node'),
+        }
+        const result = await store.putNode(candidate)
+        return result.ok ? { ok: true, data: { node: result.node } } : result
+      }
+
+      return fail('invalid-action', `未知 action：${String(action)}`)
+    },
+
+    /**
+     * @param {{projectId?: string}} args
+     * @param {{cwd: string, sessionId?: string}} workspace
+     */
+    async status(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const guard = assertProject(isPlainObject(args) ? args.projectId : undefined, current)
+      if (!guard.ok) return guard
+      const nodes = store.listNodes(guard.project.id)
+      const edges = store.listEdges(guard.project.id)
+      return {
+        ok: true,
+        data: {
+          project: guard.project,
+          nodes,
+          edges,
+          stats: {
+            total: nodes.length,
+            done: nodes.filter((node) => node.status === 'done').length,
+            running: nodes.filter((node) => node.status === 'running').length,
+          },
+        },
+      }
+    },
+  }
+}
+
+const text = (value) => [{
+  type: 'text',
+  text: typeof value === 'string' ? value : JSON.stringify(value, null, 2),
+}]
+
+/**
+ * Build the host tool definitions (`ctx.tools.register` input).
+ *
+ * @param {{store: object, workspaceOf: (exec: object) => ({cwd: string, sessionId?: string}|undefined)}} deps
+ *   `workspaceOf` reads the caller workspace from the tool execution context
+ *   (`exec.agent.session.header.cwd` / `exec.agent.id`); `index.js` supplies it.
+ * @returns {object[]} three tool definitions
+ */
+export function makeToolDefinitions({ store, workspaceOf } = {}) {
+  if (typeof workspaceOf !== 'function') {
+    throw new TypeError('makeToolDefinitions({ workspaceOf }) requires a workspace resolver')
+  }
+  const handlers = makeToolHandlers({ store })
+
+  const define = (name, description, parameters, invoke) => ({
+    name,
+    description,
+    parameters,
+    output: { schema: {}, render: (_args, value) => text(value) },
+    async execute(args, exec) {
+      let workspace
+      try {
+        workspace = workspaceOf(exec)
+      } catch {
+        workspace = undefined
+      }
+      if (workspace === undefined || workspace === null) {
+        return fail('workspace-unavailable', '当前调用缺少会话工作区')
+      }
+      try {
+        return await invoke(args, workspace)
+      } catch {
+        // Never leak storage/host error text to the model; the CLI log owns it.
+        return fail('internal-error', '编排台工具执行失败')
+      }
+    },
+  })
+
+  return [
+    define('orch_project', TOOL_DESCRIPTIONS.project, TOOL_PARAMETERS.project,
+      (args, workspace) => handlers.project(args, workspace)),
+    define('orch_node', TOOL_DESCRIPTIONS.node, TOOL_PARAMETERS.node,
+      (args, workspace) => handlers.node(args, workspace)),
+    define('orch_status', TOOL_DESCRIPTIONS.status, TOOL_PARAMETERS.status,
+      (args, workspace) => handlers.status(args, workspace)),
+  ]
+}

@@ -15,6 +15,7 @@
     "./package.json": "./package.json"
   },
   "files": ["index.js", "client.js", "cordis.patch.yml", "icon.svg", "spike", "scripts"],
+  "peerDependencies": { "@deepseek-ai/dsh-storage-domain": "*", "zod": "*" },
   "engines": { "dsh": ">=0.2.2-rc.1" },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
