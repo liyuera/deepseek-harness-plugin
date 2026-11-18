@@ -1,0 +1,110 @@
+/**
+ * 悬浮对话面板的纯状态机（P1 Task 5）。
+ *
+ * `client.js` 运行在浏览器的模块加载器里，拿不到本仓库的相对 import，所以它在文件内
+ * **内联了一份同款 reducer**（`reducePanelInlined`）。这份模块是那份逻辑的可测试副本：
+ * `orchestrator/test/panel-state.test.js` 直接跑这里；改规则时两处必须同步。
+ *
+ * 状态形状（照原型 v0.4 的 `.chatpanel` / `.chatfab`）：
+ *
+ *   {
+ *     overlayOpen: false,        // shell.overlay 是否可见
+ *     selectedNodeId: null,      // 当前选中节点（覆盖层关闭后保留，重开恢复面板）
+ *     open: false,               // 面板是否「打开」（无选中时永远 false）
+ *     collapsed: false,          // 面板打开但收起成 FAB（保持 mounted，不 release 会话）
+ *     tab: 'chat'                // 'chat' | 'detail'
+ *   }
+ *
+ * 规则（照原型级联与 P1 brief）：
+ *   - 无选中节点时 `open` 永远 false；
+ *   - `collapse` 只在 panel open 时有效；收起**不** release 会话（DOM 保留、只加隐藏 class）；
+ *   - `expand` 恢复 open=true 且 collapsed=false；无选中时是 no-op；
+ *   - `select` 选中即打开面板：重置 `collapsed`、`tab:'chat'`；
+ *   - `close-overlay` 同时隐藏面板，但保留 selected（重开覆盖层时恢复上次节点面板）。
+ */
+
+/** 覆盖层的初始面板状态（overlay 关闭、无选中）。 */
+export const PANEL_INITIAL_STATE = Object.freeze({
+  overlayOpen: false,
+  selectedNodeId: null,
+  open: false,
+  collapsed: false,
+  tab: 'chat',
+})
+
+/**
+ * 纯 reducer：`(state, action) => nextState`。返回的 state 可被 React 的
+ * `useSyncExternalStore` 安全使用（无变化的分支返回原对象）。
+ *
+ * @param {object} state 当前状态（形状见文件头）
+ * @param {{type: string, nodeId?: string|null, tab?: 'chat'|'detail'}} action
+ * @returns {object} 新状态
+ */
+export function reducePanel(state, action) {
+  switch (action.type) {
+    case 'toggle-overlay':
+      return {
+        ...state,
+        overlayOpen: !state.overlayOpen,
+        open: !state.overlayOpen && state.selectedNodeId !== null,
+        collapsed: false,
+      }
+    case 'open-overlay':
+      return { ...state, overlayOpen: true, open: state.selectedNodeId !== null, collapsed: false }
+    case 'close-overlay':
+      return { ...state, overlayOpen: false, open: false, collapsed: false }
+    case 'select':
+      return { ...state, selectedNodeId: action.nodeId, open: true, collapsed: false, tab: 'chat' }
+    case 'open-panel':
+      return state.selectedNodeId === null ? state : { ...state, open: true, collapsed: false }
+    case 'close-panel':
+      return { ...state, open: false, collapsed: false }
+    case 'collapse':
+      return state.open ? { ...state, collapsed: true } : state
+    case 'expand':
+      return state.selectedNodeId === null ? state : { ...state, open: true, collapsed: false }
+    case 'set-tab':
+      return { ...state, tab: action.tab }
+    default:
+      return state
+  }
+}
+
+/**
+ * 极简可订阅 store（client 里内联同款；这里供测试/其它调用方使用）。
+ *
+ * @param {object} [initial] 覆盖 `PANEL_INITIAL_STATE` 的初始字段
+ * @returns {{get: () => object, set: (patch: object) => object, dispatch: (action: object) => object, subscribe: (listener: () => void) => () => void}}
+ */
+export function createPanelState(initial) {
+  let state = { ...PANEL_INITIAL_STATE, ...(initial ?? {}) }
+  const listeners = new Set()
+  const emit = () => {
+    for (const listener of [...listeners]) listener()
+  }
+  return {
+    get: () => state,
+    /** 浅合并 patch；无字段变化时返回原对象、不通知。 */
+    set(patch) {
+      const next = { ...state, ...(patch ?? {}) }
+      if (Object.keys(patch ?? {}).every(key => Object.is(next[key], state[key]))) return state
+      state = next
+      emit()
+      return state
+    },
+    /** 按 reducer 规则派发一个 action；state 未变化时返回原对象、不通知。 */
+    dispatch(action) {
+      const next = reducePanel(state, action)
+      if (next === state) return state
+      state = next
+      emit()
+      return state
+    },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+  }
+}

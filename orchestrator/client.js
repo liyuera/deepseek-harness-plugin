@@ -1,53 +1,57 @@
 /**
- * 编排台 client 半边 —— P0 Task 1 视图 + composer chain；Task 3E（E 方案）右栏宿主 Chat。
+ * 编排台 client 半边 —— P1 Task 5：`shell.overlay` 覆盖层入口 + 悬浮面板（原生 DSH Chat）
+ * + 收起/展开 FAB + 详情 tab 占位。
  *
- * E 方案（用户选定，替代原「view 内嵌宿主 Chat」）：**画布占主内容区，节点会话的宿主 Chat
- * 放右侧栏 tab**。原因见 findings `## D2 阻断`：`conversation.content` factory 有递归保护，
- * `conversation.view` 本身就在该 factory 树内，视图里再渲染会抛
- * `recursive render of factory 'conversation.content'`；右侧栏在 layout 里、不在该 factory
- * 祖先链内，所以右栏 tab 里可以合法内嵌宿主 Chat（与官方 `dsh-client-ui-subagent`
- * 的 sidebar-chat 同款）。
+ * 结构（照原型 v0.4 `docs/superpowers/mocks/orchestrator-ui.html` 的 `.chatpanel` /
+ * `.chatfab` / `.cp-head` / `.cp-tabs`）：
  *
- * 本模块只做四件事（证据与阻断结论见 findings）：
- *   1. 注册全幅 `conversation.view`（id `orchestrator`，顶栏「编排台」tab）：画布占位 +
- *      「创建节点会话」/「打开节点对话」按钮 + 左上诊断块；通过 `conversation.composer` chain
- *      在视图挂载期间接管宿主 composer，并用视图内 `<style>` 做兜底隐藏；
- *   2. 注册右侧栏页面 tab（kind `orchchat`，标题「节点对话」）：
- *      tab 体内 `sessions.retain(SubagentAddress)` 持有节点会话 → `SessionProvider` 切换
- *      scope → 渲染自注册的 conversation slot → 该 slot 里 `renderFactorySlot(
- *      'conversation.content', { variant:'embedded', … }, { slots:{ views: FixedChatView } })`
- *      复用宿主完整 Chat（composer/streaming/markdown/工具卡片都由宿主渲染）；
- *   3. 节点会话的选择用模块级 store（`setSelection` / `subscribeSelection`）在画布与右栏 tab
- *      之间共享；创建成功后自动 `ctx.sidebarRight.openTab('orchchat')`，画布按钮可重开；
- *   4. 暴露 `window.__orchP0`（诊断用，P1 删除）。
+ *   1. `sidebar.footer.action`（id `@liyuera/dsh-orchestrator.entry`）：侧栏底部「编排台」
+ *      按钮，切换覆盖层；
+ *   2. `shell.overlay`（id `@liyuera/dsh-orchestrator.overlay`，`kind:'list'`、root
+ *      作用域）：全屏覆盖层 `data-orch-surface="shell.overlay"`，顶栏（标题 / 项目名 /
+ *      缩放·适应占位 / 返回对话）+ 节点卡片占位网格（Task 6 换成完整画布）+ 悬浮面板 +
+ *      FAB。注册时声明 `children: { 'orchestrator.anchor': { kind:'single', scope:'session' } }`
+ *      **只为拿到 `SessionProvider` 注入**（渲染器对声明了非 root 子槽的 entry 才注入
+ *      `SessionProvider`；`renderFactorySlot` 对所有 entry 都注入），该子槽不渲染；
+ *   3. 悬浮面板（`data-orch-panel="chat"`、`data-native-chat="true"`）：头部（kind 图标 /
+ *      标题 / kind·level·executor + 状态 chip / 收起 / 关闭）、「对话 / 详情」tabs、对话
+ *      tab 体是**宿主原生 Chat**（`SessionProvider session={reference}` +
+ *      `renderFactorySlot('conversation.content', { variant:'embedded', phase:'active',
+ *      hero:false }, { slots:{ views: FixedChatView } })`），详情 tab 是 Task 7 的占位
+ *      （name/kind/status/acceptance/scope + 禁用的「批准计划（占位）」按钮）；
+ *   4. FAB（`data-orch-panel="fab"`）：面板收起/关闭后出现，点击恢复。
  *
- * **U5（并行新增，不替代 E）**：验证「`shell.overlay` 全屏画布取代工作区 + 卡片内 100% 原生
- * Chat」能否同时成立。入口是侧栏底部 `sidebar.footer.action`（id `orchestrator.u5.toggle`），
- * 覆盖层是 root 作用域 `shell.overlay`（id `orchestrator.u5.root`）。覆盖层注册时声明一个
- * session 作用域 child（`children: { 'orchestrator.u5.chat': { kind:'single', scope:'session' } }`）
- * 以拿到 `SessionProvider`/`renderSlot` 注入；每张卡片创建子会话后
- * `sessions.retain(SubagentAddress)` → `SessionProvider` → `renderSlot('orchestrator.u5.chat')`
- * → 复用 E 的 `ConversationPanel` → 宿主 `conversation.content`。诊断 `window.__orchU5`
- * （`state()/instances()/errors`）。U5 的具体依据与结论见
- * `docs/superpowers/spikes/2026-11-18-orchestrator-u5-overlay-chat.md`。
+ * 为什么覆盖层里能渲染 `conversation.content`：覆盖层挂在 AppFrame 的 `shell.overlay`
+ * 层（`dsh-client-ui-layout/src/client/index.ts:107`），不在主对话 `conversation.content`
+ * factory 的祖先链里，`FactoryAncestryContext` 为空，因此不会触发 P0-D2 的
+ * `recursive render of factory 'conversation.content'` 保护；这与官方右栏
+ * sidebar-chat 的合法路径同源。证据见
+ * `docs/superpowers/spikes/2026-11-18-orchestrator-u5-overlay-chat.md` §2。
  *
- * 关键事实（rc.2 源码，详见 findings）：
- *   - 右栏 tab 体注册在 keyed slot `sidebar.right.pane.tab`，`key` 必须等于
- *     `sidebarRightTabs.register({ id })` 的 id（`SidebarRight.tsx` 的 `renderSlot(seat, {}, { entryKey: definition?.id })`）。
- *   - tab 体只有声明了非 root 作用域的 children（`{ 'orchestrator.chat.conversation':
- *     { kind:'single', scope:'session' } }`）才会拿到 `SessionProvider` 与 `renderSlot`
- *     （`dsh-client-ui-renderer/src/client/scoped-slots.tsx:633-641`）。
- *   - `SessionProvider` 接收的 `session` 必须是 `sessions.retain()` 返回的 `SessionReference`
- *     （`dsh-client-ui-session/src/client/index.ts:353-361` 会校验它属于当前 Controller generation）。
- *   - `sessions.retain(target, options)` 的 target 必须传 `SubagentAddress {parentSessionId,
- *     childSessionId, mode:'continuable'}`：host 刚建的子会话未必已进 client 列表/子代理目录，
- *     裸 SessionId 会被 `resolveTarget` 以 `unknown session` 拒绝。
- *   - `ctx.sidebarRight.openTab(kind, options?)` 是页面型 tab 的导航口（无需 resource/address），
- *     无 on-screen Session 或 kind 未注册时抛错（`dsh-client-ui-sidebar-right/src/client/service.ts:390-393`）。
+ * 数据层（全走 Task 4 已注册的 `connection.fetch` 路由，只读）：
+ *   - driver session id = `ctx.uiSession.adapter.current.getSnapshot().key`
+ *     （与 `dsh-client-ui-sidebar-right/src/client/index.ts:119` 同款）；
+ *   - `POST /api/orchestrator/project { sessionId, action:'list' }` → 取第一个项目；
+ *     无项目时显示空态（提示让 agent 用 `orch_project` 创建）；
+ *   - `GET  /api/orchestrator/state?sessionId=&projectId=` → project/nodes/edges；
+ *   - 卡片「对话」→ `select` 节点 → 节点已有本 driver 的 `chatSessionId` 时直接 retain
+ *     （跳过请求），否则 `POST /api/orchestrator/session/open { sessionId, projectId,
+ *     nodeId }` → `{ parentSessionId, childSessionId }` →
+ *     `sessions.retain({ parentSessionId, childSessionId, mode:'continuable' },
+ *     { source:'orchestratorPanel' })`。
  *
- * 约束：只 require module table 的 `react`；颜色只用 `--dsw-alias-*` token
- * （P0 允许 fallback 字面值占位）；节点会话 id 只在内存与右栏标题，不打印不落盘
- * （U5 的 childId 同理：诊断只给前 6 位 prefix）。
+ * 面板行为（状态机副本见 `src/shared/panel-state.js`，client 内联同款 reducer）：
+ *   - 选中节点即打开面板（chat tab）；无选中时面板是 `no-selection` 空态（tabs 禁用）；
+ *   - 收起（`collapse`）只加隐藏 class：**不** unmount、**不** release，滚动位置与
+ *     原生 Chat 状态保留；关闭（`close-panel`）/ 换节点 / 退出覆盖层才 release；
+ *   - `O` 切换面板（输入框内不触发）；`Esc` 先收起面板、再关闭覆盖层（原型级联）；
+ *   - `返回对话` 按钮关闭覆盖层。
+ *
+ * 诊断：`window.__orchP1 = { state(), panel(), dispatch(action), errors[] }`。只暴露
+ * 布尔/名称/节点 id 前缀，不打印会话 id（不写 console、不落盘）。
+ *
+ * 约束：不 require 宿主 UI 包（只用 slot props + `react`）；颜色只用 `--dsw-alias-*`
+ * 真 token（原型 CSS 变量仅作 fallback）；不改 host 文件；不重启 DSH。
  */
 window.__ModuleLoader__.load({
   id: '@liyuera/dsh-orchestrator',
@@ -55,120 +59,219 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     const ID = '@liyuera/dsh-orchestrator'
-    const VIEW_ID = 'orchestrator'
-    /** 右栏页面 tab 的 kind；body 注册的 key 必须等于 tab 类型的 id（见文件头）。 */
-    const TAB_KIND = 'orchchat'
-    const TAB_TITLE = '节点对话'
-    /** 由 tab 体声明、由本插件自注册的 conversation slot。 */
-    const CHAT_SLOT = 'orchestrator.chat.conversation'
+    /** 侧栏底部入口（list slot，owner props 只有 `{ wide }`）。 */
+    const ENTRY_ID = `${ID}.entry`
+    /** 全屏覆盖层（root 作用域 list slot）。 */
+    const OVERLAY_ID = `${ID}.overlay`
+    /** 只为拿 `SessionProvider` 注入而声明的 session 作用域子槽（不渲染）。 */
+    const ANCHOR_SLOT = 'orchestrator.anchor'
 
-    /** P0 临时 dev 路由（client 只用 create；chat/abort 保留给 P0-3 通道探针）。 */
-    const DEV = {
-      create: '/orchestrator-p0/create',
+    /** Task 4 已注册的只读路由（全部走官方 `connection.fetch` 通道）。 */
+    const API = {
+      project: '/api/orchestrator/project',
+      state: '/api/orchestrator/state',
+      sessionOpen: '/api/orchestrator/session/open',
+    }
+    /** 列表/状态读取的 client 超时；`session/open` 要等宿主首轮（≤90s），用更长的。 */
+    const REQUEST_TIMEOUT_MS = 20_000
+    const OPEN_TIMEOUT_MS = 150_000
+
+    // ───────────────────────── 节点元数据（照原型 KIND/TONE/STATUS）─────────────────────────
+    // 颜色全部映射到 `--dsw-alias-*` 真 token（见 CSS 里的 --orch-* 变量）；原型字面值只作 fallback。
+    const KIND_META = Object.freeze({
+      project: { label: '项目', icon: 'folder', tone: 'slate' },
+      phase: { label: '阶段', icon: 'flag', tone: 'slate' },
+      stream: { label: '泳道', icon: 'layers', tone: 'slate' },
+      module: { label: '模块', icon: 'grid', tone: 'slate' },
+      feature: { label: '功能', icon: 'spark', tone: 'slate' },
+      spec: { label: '规格', icon: 'file', tone: 'violet' },
+      decision: { label: '决策', icon: 'scale', tone: 'violet' },
+      contract: { label: '契约', icon: 'lock', tone: 'violet' },
+      api: { label: '接口', icon: 'plug', tone: 'accent' },
+      migration: { label: '迁移', icon: 'db', tone: 'accent' },
+      page: { label: '页面', icon: 'layout', tone: 'accent' },
+      component: { label: '组件', icon: 'box', tone: 'accent' },
+      integration: { label: '联调', icon: 'link', tone: 'accent' },
+      test: { label: '测试', icon: 'check', tone: 'green' },
+      review: { label: '评审', icon: 'eye', tone: 'green' },
+      gate: { label: '审批', icon: 'shield', tone: 'amber' },
+      bugfix: { label: '修复', icon: 'bug', tone: 'red' },
+      refactor: { label: '重构', icon: 'box', tone: 'accent' },
+      spike: { label: '探针', icon: 'spark', tone: 'violet' },
+      experiment: { label: '实验', icon: 'spark', tone: 'violet' },
+      data: { label: '数据', icon: 'db', tone: 'accent' },
+      style: { label: '样式', icon: 'layout', tone: 'accent' },
+      deploy: { label: '部署', icon: 'link', tone: 'accent' },
+      doc: { label: '文档', icon: 'file', tone: 'violet' },
+      human: { label: '人工', icon: 'eye', tone: 'slate' },
+    })
+    const DEFAULT_KIND_META = Object.freeze({ label: '节点', icon: 'file', tone: 'slate' })
+
+    const STATUS_META = Object.freeze({
+      draft: { label: '草稿', tone: 'slate' },
+      ready: { label: '就绪', tone: 'accent' },
+      running: { label: '运行中', tone: 'accent' },
+      'awaiting-human': { label: '待审批', tone: 'amber' },
+      blocked: { label: '受阻', tone: 'red' },
+      done: { label: '完成', tone: 'green' },
+      failed: { label: '失败', tone: 'red' },
+      cancelled: { label: '已取消', tone: 'slate' },
+      stale: { label: '过期', tone: 'amber' },
+    })
+    const DEFAULT_STATUS_META = Object.freeze({ label: '未知', tone: 'slate' })
+
+    /** 原型 ICONS 的子集（每个图标 = 若干 SVG 子元素）。 */
+    const ICONS = Object.freeze({
+      folder: [['path', { d: 'M2 4.5h4l1.2 1.5H14v7H2z' }]],
+      flag: [['path', { d: 'M4 14V2.5M4 3h7l-1.4 2.4L11 8H4' }]],
+      layers: [['path', { d: 'M8 2.5 14 6l-6 3.5L2 6l6-3.5ZM2 9l6 3.5L14 9' }]],
+      grid: [['rect', { x: 2.5, y: 2.5, width: 4.5, height: 4.5, rx: 1 }], ['rect', { x: 9, y: 2.5, width: 4.5, height: 4.5, rx: 1 }], ['rect', { x: 2.5, y: 9, width: 4.5, height: 4.5, rx: 1 }], ['rect', { x: 9, y: 9, width: 4.5, height: 4.5, rx: 1 }]],
+      spark: [['path', { d: 'M8 2.5 9.4 6.6 13.5 8 9.4 9.4 8 13.5 6.6 9.4 2.5 8 6.6 6.6Z' }]],
+      file: [['path', { d: 'M4 2.5h5l3 3V13.5H4z' }], ['path', { d: 'M9 2.5v3h3' }]],
+      scale: [['path', { d: 'M8 2.5V13M3 6h10M3 6 1.8 9.2h2.4ZM13 6l-1.2 3.2h2.4Z' }]],
+      lock: [['rect', { x: 3.5, y: 7, width: 9, height: 6.5, rx: 1.2 }], ['path', { d: 'M5.5 7V5a2.5 2.5 0 0 1 5 0v2' }]],
+      plug: [['path', { d: 'M5.5 2.5v4M10.5 2.5v4M3.5 6.5h9v2a4.5 4.5 0 0 1-9 0ZM8 13v1' }]],
+      db: [['path', { d: 'M3 4c0-1.1 2.2-2 5-2s5 .9 5 2M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2' }]],
+      layout: [['rect', { x: 2.5, y: 3, width: 11, height: 10, rx: 1.2 }], ['path', { d: 'M2.5 6h11M6 6v7' }]],
+      box: [['path', { d: 'M8 2.5 13.5 5v6L8 13.5 2.5 11V5Z' }], ['path', { d: 'M2.5 5 8 7.5 13.5 5M8 7.5v6' }]],
+      link: [['path', { d: 'M6.5 9.5 9.5 6.5M5 11.5l-1 1a2.4 2.4 0 0 1-3.4-3.4l2.2-2.2A2.4 2.4 0 0 1 6.2 7M11 4.5l1-1a2.4 2.4 0 0 1 3.4 3.4l-2.2 2.2a2.4 2.4 0 0 1-3.4 0' }]],
+      check: [['circle', { cx: 8, cy: 8, r: 5.5 }], ['path', { d: 'M5.6 8.2 7.3 10l3.2-3.6' }]],
+      eye: [['path', { d: 'M1.8 8S4 4 8 4s6.2 4 6.2 4S12 12 8 12 1.8 8 1.8 8Z' }], ['circle', { cx: 8, cy: 8, r: 1.8 }]],
+      shield: [['path', { d: 'M8 2.2 13 4v4c0 3-2.2 5-5 5.8C5.2 13 3 11 3 8V4Z' }], ['path', { d: 'M6 8l1.4 1.4L10 6.8' }]],
+      bug: [['rect', { x: 4, y: 5, width: 8, height: 8, rx: 4 }], ['path', { d: 'M8 5V2.5M3 7.5 1.5 7M13 7.5l1.5-.5M3 11l-1.5.6M13 11l1.5.6' }]],
+      minus: [['path', { d: 'M3.5 8h9' }]],
+      close: [['path', { d: 'M4 4l8 8M12 4l-8 8' }]],
+      back: [['path', { d: 'M13 8H3M7 4 3 8l4 4' }]],
+      chat: [['path', { d: 'M3 4.5h14v9.5H8.5L4.5 17v-3H3z' }], ['path', { d: 'M6.5 8.5h7M6.5 11h4.5' }]],
+      refresh: [['path', { d: 'M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5V5H11' }]],
+      detail: [['circle', { cx: 8, cy: 8, r: 5.5 }], ['path', { d: 'M8 7.4V11M8 5.2v.2' }]],
+      plus: [['path', { d: 'M8 3.5v9M3.5 8h9' }]],
+    })
+
+    /** 渲染一个原型同款小图标（16×16 viewBox，currentColor 描边）。 */
+    function svgIcon(name, size) {
+      const parts = ICONS[name] ?? ICONS.file
+      const dimension = typeof size === 'number' ? size : 13
+      return h('svg', {
+        viewBox: '0 0 16 16',
+        width: dimension,
+        height: dimension,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.4,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        focusable: 'false',
+      }, parts.map((part, index) => h(part[0], { key: index, ...part[1] })))
     }
 
-    /**
-     * P0-3 通道探针路径（与 `spike/channel.js` 的 `CHANNEL_PROBE_PATHS` 保持一致）：
-     *   - connection: 官方 `ctx.connection.fetch` 注册的 exact route（只有认证 owner peer 能到）；
-     *   - webServer:  自建 `webServer` 对照路由（没有 carrier 鉴权）。
-     */
-    const CHANNEL = {
-      connection: '/api/orchestrator/ping',
-      webServer: '/orchestrator-p0/ping',
+    function kindMeta(kind) {
+      return (typeof kind === 'string' ? KIND_META[kind] : undefined) ?? DEFAULT_KIND_META
     }
 
-    // ───────────────────────── 诊断 / 节点会话选择 store ─────────────────────────
-    // `window.__orchP0.diag()` 与左上角诊断块读的值。只记调试用的状态，不写日志。
-    const diag = {
-      phase: 'idle',
-      nodeSessionId: null,
-      selected: false,
-      chainActive: false,
-      rightTabOpened: false,
-      rightTabError: null,
-      error: null,
-      fatal: null,
+    function statusMeta(status) {
+      return (typeof status === 'string' ? STATUS_META[status] : undefined) ?? DEFAULT_STATUS_META
     }
 
-    /**
-     * P0-3 通道探针结果（诊断用，不写日志、不落盘）：`window.__orchP0.channel` 直接指向
-     * 本对象，按钮点一次原地更新 `connection` / `webServer` 两个 `{ status, via, error }`。
-     */
-    const channelProbe = {
-      connection: null,
-      webServer: null,
-    }
+    // ───────────────────────── 面板状态机（内联 `src/shared/panel-state.js`）─────────────────────────
+    // client 运行在浏览器模块加载器里，拿不到仓库相对 import，所以这份 reducer 是内联副本；
+    // `orchestrator/test/panel-state.test.js` 跑的是 shared 模块。改规则时两处必须同步。
+    const PANEL_INITIAL_STATE = Object.freeze({
+      overlayOpen: false,
+      selectedNodeId: null,
+      open: false,
+      collapsed: false,
+      tab: 'chat',
+    })
 
-    /**
-     * 打一条 ping 路由。只保留 `status` / `via` / `error` 三个字段，错误也静态化
-     * （network / invalid-json），不把响应体或异常 message 带进诊断对象。
-     */
-    async function runChannelProbe(key) {
-      const result = { status: null, via: null, error: null }
-      try {
-        const response = await fetch(CHANNEL[key], {
-          method: 'GET',
-          headers: { accept: 'application/json' },
-        })
-        result.status = response.status
-        try {
-          const body = await response.json()
-          if (body !== null && typeof body === 'object' && typeof body.via === 'string') result.via = body.via
-        } catch {
-          result.error = 'invalid-json'
-        }
-      } catch {
-        result.error = 'network'
+    /** 与 `src/shared/panel-state.js#reducePanel` 同款（无变化的分支返回原对象）。 */
+    function reducePanelInlined(state, action) {
+      switch (action.type) {
+        case 'toggle-overlay':
+          return {
+            ...state,
+            overlayOpen: !state.overlayOpen,
+            open: !state.overlayOpen && state.selectedNodeId !== null,
+            collapsed: false,
+          }
+        case 'open-overlay':
+          return { ...state, overlayOpen: true, open: state.selectedNodeId !== null, collapsed: false }
+        case 'close-overlay':
+          return { ...state, overlayOpen: false, open: false, collapsed: false }
+        case 'select':
+          return { ...state, selectedNodeId: action.nodeId, open: true, collapsed: false, tab: 'chat' }
+        case 'open-panel':
+          return state.selectedNodeId === null ? state : { ...state, open: true, collapsed: false }
+        case 'close-panel':
+          return { ...state, open: false, collapsed: false }
+        case 'collapse':
+          return state.open ? { ...state, collapsed: true } : state
+        case 'expand':
+          return state.selectedNodeId === null ? state : { ...state, open: true, collapsed: false }
+        case 'set-tab':
+          return { ...state, tab: action.tab }
+        default:
+          return state
       }
-      channelProbe[key] = result
-      return result
     }
 
-    /** 探针结果的一行文本（画布左下角）；`pending` 只活在一次点击到响应之间。 */
-    function describeProbe(entry) {
-      if (entry === null) return '未测'
-      if (entry.pending === true) return '请求中…'
-      // 有 HTTP 响应但 body 不是 JSON 时，status 仍然有意义，两个都显示。
-      if (entry.error !== null) {
-        return entry.status === null
-          ? `error=${entry.error}`
-          : `status=${String(entry.status)} error=${entry.error}`
-      }
-      return `status=${String(entry.status)} via=${entry.via === null ? '—' : entry.via}`
+    const panelStore = {
+      state: PANEL_INITIAL_STATE,
+      listeners: new Set(),
     }
 
-    // 画布（视图）与右栏 tab 是两个兄弟渲染树，靠模块级 store 共享「当前节点会话」。
-    // 只放内存：不写 URL、不写日志、不落盘（brief 约束）；页面刷新后回到「未创建」。
-    const selectionState = { value: null }
-    const selectionListeners = new Set()
-
-    function getSelection() {
-      return selectionState.value
+    function getPanelSnapshot() {
+      return panelStore.state
     }
 
-    function subscribeSelection(listener) {
-      selectionListeners.add(listener)
+    function subscribePanel(listener) {
+      panelStore.listeners.add(listener)
       return () => {
-        selectionListeners.delete(listener)
+        panelStore.listeners.delete(listener)
       }
     }
 
-    /** 设置当前节点会话；值未变化时不通知（useSyncExternalStore 要求快照稳定）。 */
-    function setSelection(next) {
-      const current = selectionState.value
-      if (
-        current !== null
-        && next !== null
-        && current.parentSessionId === next.parentSessionId
-        && current.nodeSessionId === next.nodeSessionId
-      ) return
-      selectionState.value = next
-      diag.selected = next !== null
-      diag.nodeSessionId = next === null ? null : next.nodeSessionId
-      for (const listener of [...selectionListeners]) listener()
+    /** 派发一个面板 action；state 未变化时不通知订阅者（useSyncExternalStore 要求快照稳定）。 */
+    function dispatchPanel(action) {
+      const next = reducePanelInlined(panelStore.state, action)
+      if (next === panelStore.state) return panelStore.state
+      panelStore.state = next
+      for (const listener of [...panelStore.listeners]) listener()
+      return next
     }
 
-    // ───────────────────────── 通用请求 / 超时 ─────────────────────────
+    function usePanelState() {
+      return React.useSyncExternalStore(subscribePanel, getPanelSnapshot, getPanelSnapshot)
+    }
+
+    // ───────────────────────── 诊断（`window.__orchP1`）─────────────────────────
+    // 只放调试用的静态状态：不含会话 id、不写 console、不落盘。
+    const diag = {
+      errors: [],
+      dataPhase: 'idle',
+      nodeCount: 0,
+      projectName: null,
+      driverKnown: false,
+      chatPhase: 'idle',
+      hasReference: false,
+    }
+
+    /** 记录一条静态化错误（最多 20 条；`error.message` 可能含宿主动态文本，但宿主错误都是静态短句）。 */
+    function pushDiagError(scope, error) {
+      const raw = error instanceof Error ? error.message : String(error)
+      const message = raw.length > 300 ? `${raw.slice(0, 300)}…` : raw
+      diag.errors.push({ scope, message })
+      if (diag.errors.length > 20) diag.errors.splice(0, diag.errors.length - 20)
+    }
+
+    function describeChatPhase() {
+      const state = panelStore.state
+      if (state.selectedNodeId === null) return 'idle'
+      return diag.chatPhase
+    }
+
+    // ───────────────────────── 通用请求 ─────────────────────────
 
     const errorText = (body) => {
       const code = typeof body?.code === 'string' && body.code !== '' ? body.code : 'error'
@@ -177,17 +280,10 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * create 的 host 探针等子会话**首轮**最多 90s（`probes.js` 的 first-turn 90_000），
-     * 随后还要读 2~3 次 sessionQuery（每次最长 20s），所以 120s 只是下限；这里给 150s。
-     * 之前 10s 会必然超时（用户实测踩中 N1），不要回退。
+     * 打一条 host `connection.fetch` 路由并返回解析后的 JSON body（形状 `{ok, code?, message?, data?}`）。
+     * 网络失败 / 超时 / 非 JSON / 非对象一律转成同形静态失败对象，调用方只判断 `ok`。
      */
-    const CREATE_TIMEOUT_MS = 150_000
-
-    /**
-     * 打 host dev 路由并返回解析后的 JSON body（形状 `{ok, code?, message?, data?}`）。
-     * 网络失败、超时、非 JSON、非对象一律转成同形的静态失败对象，调用方只判断 `ok`。
-     */
-    async function requestJson(url, init, timeoutMs = CREATE_TIMEOUT_MS) {
+    async function requestJson(url, init, timeoutMs = REQUEST_TIMEOUT_MS) {
       const controller = typeof AbortController === 'function' ? new AbortController() : undefined
       const timer = controller === undefined ? undefined : setTimeout(() => controller.abort(), timeoutMs)
       let response
@@ -195,629 +291,48 @@ window.__ModuleLoader__.load({
         response = await fetch(url, { ...init, ...(controller === undefined ? {} : { signal: controller.signal }) })
       } catch {
         return controller !== undefined && controller.signal.aborted
-          ? { ok: false, code: 'timeout', message: `宿主 dev 路由超时（${Math.round(timeoutMs / 1000)}s）` }
-          : { ok: false, code: 'network', message: '无法连接宿主 dev 路由' }
+          ? { ok: false, code: 'timeout', message: `编排台请求超时（${Math.round(timeoutMs / 1000)}s）` }
+          : { ok: false, code: 'network', message: '无法连接宿主路由' }
       } finally {
         if (timer !== undefined) clearTimeout(timer)
       }
       const type = typeof response.headers?.get === 'function' ? response.headers.get('content-type') ?? '' : ''
       if (!type.includes('application/json')) {
-        return { ok: false, code: `http-${response.status}`, message: `dev 路由返回 HTTP ${response.status}` }
+        return { ok: false, code: `http-${response.status}`, message: `路由返回 HTTP ${response.status}` }
       }
       let body
       try {
         body = await response.json()
       } catch {
-        return { ok: false, code: 'invalid-response', message: 'dev 路由响应不是合法 JSON' }
+        return { ok: false, code: 'invalid-response', message: '路由响应不是合法 JSON' }
       }
       if (body === null || typeof body !== 'object') {
-        return { ok: false, code: 'invalid-response', message: 'dev 路由响应格式不合法' }
+        return { ok: false, code: 'invalid-response', message: '路由响应格式不合法' }
       }
       return body
     }
 
-    // ───────────────────────── 右栏 tab：宿主 Chat ─────────────────────────
-
-    const BORDER = '1px solid var(--dsw-alias-border, #e7e7e2)'
-    const MUTED = 'var(--dsw-alias-label-secondary, #5f6368)'
-    const LABEL = 'var(--dsw-alias-label-primary, #1f1f1f)'
-    const DANGER = 'var(--dsw-alias-label-danger, #c0392b)'
-
-    /** 固定 Chat 选择：换掉 factory 的 view 区，其余（scrollBody/composer/历史）复用宿主实现。 */
-    function FixedChatView(props) {
-      return props.renderSlot('conversation.session', { view: 'chat' })
+    /** POST 一个 JSON body（content-type 必须显式给：carrier 只按 JSON 解析 buffered body）。 */
+    function postJson(url, payload, timeoutMs = REQUEST_TIMEOUT_MS) {
+      return requestJson(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(payload ?? {}),
+      }, timeoutMs)
     }
+
+    // ───────────────────────── 会话 / 图工具 ─────────────────────────
+
+    /** 模块级 `sessions` 服务（retain 用）与 `uiSession` 服务（读当前 on-screen 会话 id）。 */
+    let sessions
+    let uiSessionService
 
     /**
-     * 右栏 conversation slot 本体：按官方 sidebar-chat 的 phase 计算渲染宿主
-     * `conversation.content` factory（这里不在主对话 factory 树内，不会触发递归保护）。
-     */
-    function ConversationPanel(props) {
-      const { useSession, useConversation, useSessions, renderFactorySlot } = props
-      const session = useSession((value) => value)
-      const conversation = useConversation((value) => value)
-      const active = conversation.activeTargets.size > 0
-        || (!session.blank && !session.awaitingFirstTurn)
-        || session.running
-      const shellPhase = active ? 'active' : session.promptAttempted ? 'engaging' : 'blank'
-      const summaryBlank = useSessions((state) => state.byId[props.sessionId]?.blank)
-      const settling = shellPhase === 'blank' && session.openState === 'loading' && summaryBlank !== true
-      const hero = shellPhase === 'blank' && (session.openState === 'open' || summaryBlank === true)
-      const phase = settling ? 'settling' : hero ? 'hero' : 'active'
-      return renderFactorySlot('conversation.content', { variant: 'embedded', phase, hero }, {
-        slots: { views: FixedChatView },
-      })
-    }
-
-    /** tab 体内的占位/错误（没有节点会话、未选中、retain 失败）。 */
-    function ChatPlaceholder({ title, detail, danger }) {
-      return h('div', {
-        'data-orch-p0': 'chat-placeholder',
-        style: {
-          flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
-          alignItems: 'center', justifyContent: 'center', gap: 8, padding: 16,
-          textAlign: 'center', font: '13px/1.6 system-ui, sans-serif',
-          color: danger === true ? DANGER : MUTED,
-        },
-      },
-      h('div', null, title),
-      detail === undefined || detail === '' ? null : h('div', { style: { fontSize: 12 } }, detail))
-    }
-
-    /**
-     * 右栏 tab 体（`sidebar.right.pane.tab` 的 body）：读模块级选择 → retain 节点会话 →
-     * `SessionProvider` 把 scope 切到子会话 → 渲染自注册的 conversation slot。
-     * tab 隐藏/关闭时 unmount 并 release（下次挂载重新 retain、重读历史）。
-     */
-    function ChatTabBody(props) {
-      const tabProps = props === null || typeof props !== 'object' ? {} : props
-      const sessionId = tabProps.sessionId
-      const SessionProvider = tabProps.SessionProvider
-      const renderSlot = tabProps.renderSlot
-      const selection = React.useSyncExternalStore(subscribeSelection, getSelection, getSelection)
-      // 一次 retain 连同它的选择 key 一起存：选择一变，旧 reference 立刻停止被渲染
-      // （release 发生在 effect cleanup，而 cleanup 与重渲染之间可能还有一次 render，
-      // 拿已释放的 reference 去 SessionProvider 会抛「not active in this Controller」）。
-      const [heldState, setHeldState] = React.useState({ key: null, reference: null })
-      const [error, setError] = React.useState(null)
-      // 右栏是「会话自己」的栏：若选中的节点会话属于别的父会话，这里没有可显示的内容。
-      const mismatch = selection !== null && selection.parentSessionId !== sessionId
-      const selectionKey = selection === null
-        ? null
-        : `${selection.parentSessionId}\u0000${selection.nodeSessionId}`
-      const reference = heldState.key !== null && heldState.key === selectionKey
-        ? heldState.reference
-        : null
-
-      React.useEffect(() => {
-        setHeldState({ key: null, reference: null })
-        if (selection === null || mismatch) {
-          setError(null)
-          return undefined
-        }
-        if (sessions === undefined || sessions === null || typeof sessions.retain !== 'function') {
-          setError('sessions 服务不可用，无法打开节点会话')
-          return undefined
-        }
-        let held
-        try {
-          // target 用 SubagentAddress：刚建的子会话可能还没进 client 列表，裸 id 会被拒绝。
-          held = sessions.retain({
-            parentSessionId: selection.parentSessionId,
-            childSessionId: selection.nodeSessionId,
-            mode: 'continuable',
-          }, { source: 'orchestratorChat' })
-        } catch (caught) {
-          setError(`retain 失败：${caught instanceof Error ? caught.message : 'unknown'}`)
-          return undefined
-        }
-        setHeldState({ key: selectionKey, reference: held })
-        setError(null)
-        return () => {
-          try {
-            held.release()
-          } catch {
-            /* 已释放过就忽略；卸载路径不抛 */
-          }
-        }
-      }, [selectionKey, mismatch, sessionId])
-
-      let body
-      if (mismatch) {
-        body = h(ChatPlaceholder, {
-          title: '这个会话里没有节点对话',
-          detail: '先在编排台创建节点会话，再点「打开节点对话」。',
-        })
-      } else if (selection === null) {
-        body = h(ChatPlaceholder, {
-          title: '还没有节点会话',
-          detail: '先在编排台画布上点「创建节点会话」。',
-        })
-      } else if (error !== null) {
-        body = h('div', {
-          'data-orch-p0': 'chat-error',
-          style: {
-            flex: 1, minHeight: 0, padding: 16, color: DANGER,
-            font: '13px/1.6 system-ui, sans-serif', overflowWrap: 'anywhere',
-          },
-        }, error)
-      } else if (reference === null) {
-        body = h(ChatPlaceholder, { title: '正在打开节点会话…', detail: '子会话历史读取中。' })
-      } else if (SessionProvider === undefined || typeof renderSlot !== 'function') {
-        body = h(ChatPlaceholder, {
-          title: '右栏会话未就绪',
-          detail: 'SessionProvider/renderSlot 缺失（children 声明未生效）。',
-          danger: true,
-        })
-      } else {
-        body = h(SessionProvider, { session: reference }, renderSlot(CHAT_SLOT, {}))
-      }
-
-      return h('div', {
-        'data-orch-p0': 'chat-tab',
-        style: {
-          display: 'flex', width: '100%', height: '100%', minWidth: 0, minHeight: 0,
-          overflow: 'hidden', background: 'var(--dsw-alias-bg-base, #ffffff)',
-        },
-      }, body)
-    }
-
-    // ───────────────────────── 诊断 / 错误边界 ─────────────────────────
-
-    /** 左上角常驻诊断块（P0 临时；pointerEvents:none 不挡交互）。 */
-    function DebugBadge({ sessionId, sessions, chainActive, selected, rightTabOpened, phase, error, fatal }) {
-      const yes = (value) => (value === true ? '有' : '无')
-      const lines = [
-        'P0 诊断（E 方案：右栏宿主 Chat）',
-        `sessionId: ${yes(typeof sessionId === 'string' && sessionId !== '')}`,
-        `sessions 服务: ${yes(sessions !== undefined && sessions !== null)}`,
-        `chain 接管: ${chainActive === true ? '开' : '关'}`,
-        `selected node session: ${yes(selected === true)}`,
-        `右栏 tab 已开: ${rightTabOpened === true ? '是' : '否'}`,
-        `phase: ${phase}`,
-        `error: ${error === null ? '无' : error}`,
-      ]
-      if (typeof fatal === 'string' && fatal !== '') lines.push(`fatal: ${fatal}`)
-      return h('div', {
-        'data-orch-p0': 'debug',
-        style: {
-          position: 'absolute', left: 12, top: 12, zIndex: 6, maxWidth: '46%',
-          padding: '8px 10px', borderRadius: 10, border: BORDER,
-          background: 'var(--dsw-alias-bg-card, #ffffff)', color: MUTED,
-          font: '11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace',
-          whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', pointerEvents: 'none',
-        },
-      }, lines.join('\n'))
-    }
-
-    /** React error boundary：渲染异常显示到画布/右栏上，不白屏；可点「重试渲染」。 */
-    class P0ErrorBoundary extends React.Component {
-      constructor(props) {
-        super(props)
-        this.state = { error: null }
-      }
-
-      static getDerivedStateFromError(error) {
-        return { error }
-      }
-
-      componentDidCatch(error) {
-        diag.fatal = String(error?.message ?? error).slice(0, 300)
-      }
-
-      render() {
-        if (this.state.error !== null) {
-          const message = String(this.state.error?.message ?? this.state.error)
-          return h('div', {
-            'data-orch-p0': 'fatal',
-            style: {
-              position: 'absolute', inset: 0, zIndex: 8, display: 'flex', flexDirection: 'column',
-              alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24,
-              background: 'var(--dsw-alias-bg-base, #ffffff)', color: DANGER,
-              font: '13px/1.6 system-ui, sans-serif', textAlign: 'center', overflowWrap: 'anywhere',
-            },
-          },
-          h('strong', null, '编排台渲染出错（P0）'),
-          h('div', null, message),
-          h('button', {
-            type: 'button',
-            onClick: () => {
-              diag.fatal = null
-              this.setState({ error: null })
-            },
-            style: { padding: '6px 12px', borderRadius: 8, cursor: 'pointer' },
-          }, '重试渲染'))
-        }
-        return this.props.children
-      }
-    }
-
-    // ───────────────────────── 编排台视图（画布）─────────────────────────
-
-    function Canvas({ phase, selected, onCreate, onOpen, onProbe, channel }) {
-      const creating = phase === 'creating'
-      return h('div', {
-        'data-orch-p0': 'canvas',
-        style: {
-          position: 'absolute', inset: 0, overflow: 'hidden',
-          background: 'var(--dsw-alias-bg-base, #ffffff)',
-          display: 'flex', flexDirection: 'column', gap: 10,
-          alignItems: 'center', justifyContent: 'center',
-          color: MUTED, font: '13px/1.6 system-ui, sans-serif',
-        },
-      },
-      h('div', { style: { fontWeight: 600, color: LABEL } }, '编排台 P0 画布'),
-      h('div', { 'data-orch-p0': 'canvas-hint' }, '节点会话的宿主 Chat 在右侧栏「节点对话」tab 里'),
-      h('div', { style: { fontSize: 12 } }, selected ? '已选节点会话（右栏可对话）' : '还没有节点会话'),
-      h('div', { style: { display: 'flex', gap: 8, marginTop: 4 } },
-        h('button', {
-          'data-orch-p0': 'canvas-create',
-          type: 'button',
-          onClick: () => { void onCreate() },
-          disabled: creating,
-          style: { padding: '6px 14px', borderRadius: 8, cursor: creating ? 'default' : 'pointer' },
-        }, creating ? '创建节点会话…' : '创建节点会话'),
-        h('button', {
-          'data-orch-p0': 'canvas-open',
-          type: 'button',
-          onClick: onOpen,
-          style: { padding: '6px 14px', borderRadius: 8, cursor: 'pointer' },
-        }, '打开节点对话')),
-      // P0-3 通道探针（画布左下角；绝对定位，不遮挡中央「创建节点会话/打开节点对话」）。
-      h('div', {
-        'data-orch-p0': 'channel-probe',
-        style: {
-          position: 'absolute', left: 12, bottom: 12, zIndex: 6,
-          display: 'flex', flexDirection: 'column', gap: 6, maxWidth: '46%',
-          padding: '8px 10px', borderRadius: 10, border: BORDER,
-          background: 'var(--dsw-alias-bg-card, #ffffff)', color: MUTED,
-          font: '11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace',
-          overflowWrap: 'anywhere',
-        },
-      },
-      h('div', { style: { fontWeight: 600, color: LABEL } }, 'P0-3 通道探针'),
-      h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
-        h('button', {
-          'data-orch-p0': 'probe-connection',
-          type: 'button',
-          onClick: () => { void onProbe('connection') },
-          style: { padding: '3px 8px', borderRadius: 6, cursor: 'pointer', font: 'inherit' },
-        }, '/api/orchestrator/ping'),
-        h('button', {
-          'data-orch-p0': 'probe-webserver',
-          type: 'button',
-          onClick: () => { void onProbe('webServer') },
-          style: { padding: '3px 8px', borderRadius: 6, cursor: 'pointer', font: 'inherit' },
-        }, '/orchestrator-p0/ping')),
-      h('div', { 'data-orch-p0': 'probe-result', style: { whiteSpace: 'pre-wrap' } },
-        `connection.fetch: ${describeProbe(channel.connection)}\nwebServer: ${describeProbe(channel.webServer)}`)))
-    }
-
-    // chain 接管体：选举成立后由 renderChainResult 渲染，fallback 同时被 display:none
-    // 隐藏。这里什么都不渲染，所以宿主 composer 既不可见也不占位。
-    function ComposerTakeover() {
-      return null
-    }
-
-    // 当前挂载中的编排台视图所属 Session。chain 选举必须只命中这些 Session：同一页面
-    // 里还有别的 Session 的 composer（侧栏子会话的只读 composer 等），无路由的 select
-    // 会把它们一起抢掉。视图（session 作用域）的 standard props 里带 `sessionId`。
-    const activeSessions = new Set()
-
-    // 视图 mount 期间接管 composer 的 claim/release 由 apply 里安装；`composerChainInstalled`
-    // 是诊断用（chain 注册是否真的成功，失败时主要靠 VIEW_CSS 兜底）。
-    let claimComposer = () => () => {}
-    let composerChainInstalled = false
-
-    // chain 路由：只对「正在显示编排台的 Session」当选，其余 Session 一律 decline
-    // （返回 null = 不参与选举，fallback/其它 chain 条目照常生效）。这里只做只读判断，
-    // 没有副作用。
-    function selectComposer(owner) {
-      const sessionId = owner === null || typeof owner !== 'object' ? undefined : owner.sessionId
-      if (typeof sessionId !== 'string' || !activeSessions.has(sessionId)) return null
-      return { owner: 'orchestrator' }
-    }
-
-    // 用 layout effect：chain 注册要在本次 commit 的 paint 之前完成，否则切到编排台
-    // 的第一帧仍会闪出宿主 composer。浏览器端一定有 useLayoutEffect，`useEffect`
-    // 只是模块表被裁剪时的兜底。
-    const useMountEffect = React.useLayoutEffect ?? React.useEffect
-
-    /**
-     * 编排台视图：画布 + 创建/打开按钮 + 左上诊断；composer 仍由 chain 接管（画布全幅）。
-     * @param {object} props slot 注入的 standard props + apply 闭包注入的 `sessions`/`getSidebarRight`
-     */
-    function OrchestratorView(props) {
-      const viewProps = props === null || typeof props !== 'object' ? {} : props
-      // 全幅：`data-conversation-composer-overlay` 是 conversation 的既定约定——
-      // `.scrollBody:has(...)` 把 viewArea 变为 flex:1 1 0、composerSeat 变为
-      // absolute overlay；不写这个属性，视图只会占据内容高度的一部分。
-      const sessionId = viewProps.sessionId
-      const sessions = viewProps.sessions
-      // 右栏服务可能晚于本插件就绪，所以在点击时再读（getSidebarRight 是 apply 注入的闭包）。
-      const getSidebarRight = viewProps.getSidebarRight
-
-      const [phase, setPhase] = React.useState('idle')
-      const [chainActive, setChainActive] = React.useState(false)
-      const [error, setError] = React.useState(null)
-      const [selectedState, setSelectedState] = React.useState(() => getSelection())
-      const [tabOpened, setTabOpened] = React.useState(false)
-      // P0-3：通道探针的渲染快照（模块级 `channelProbe` 是 window.__orchP0.channel 的实时对象）。
-      const [channelState, setChannelState] = React.useState(() => ({ ...channelProbe }))
-
-      useMountEffect(() => {
-        const release = claimComposer(sessionId)
-        setChainActive(composerChainInstalled)
-        return () => {
-          release()
-          setChainActive(false)
-        }
-      }, [sessionId])
-
-      // 订阅模块级选择 store（画布与右栏 tab 共享）。只把「属于当前会话」的选择算作已选：
-      // 右栏是当前会话自己的栏，别的父会话下的节点会话不会出现在它的 tab 里。
-      React.useEffect(() => {
-        setSelectedState(getSelection())
-        return subscribeSelection(() => { setSelectedState(getSelection()) })
-      }, [])
-      const selectedHere = selectedState !== null && selectedState.parentSessionId === sessionId
-
-      const applyError = (text) => {
-        setError(text)
-        diag.error = text
-      }
-
-      // 调试快照：跟随视图状态（不写日志，不落盘）。
-      React.useEffect(() => {
-        diag.phase = phase
-        diag.error = error
-        diag.chainActive = chainActive
-        diag.rightTabOpened = tabOpened
-      }, [phase, error, chainActive, tabOpened])
-      React.useEffect(() => () => {
-        diag.phase = 'idle'
-        diag.error = null
-        diag.chainActive = false
-      }, [])
-
-      // 打开右栏「节点对话」tab。openTab 需要 on-screen Session 的 store 已 adopt；
-      // 编排台视图显示时该 Session 就是在屏会话，所以这里直接导航。
-      const openChat = () => {
-        const sidebarRight = typeof getSidebarRight === 'function' ? getSidebarRight() : undefined
-        if (sidebarRight === undefined || sidebarRight === null || typeof sidebarRight.openTab !== 'function') {
-          const text = 'sidebarRight 服务不可用，无法打开右栏 tab'
-          applyError(text)
-          diag.rightTabOpened = false
-          diag.rightTabError = text
-          setTabOpened(false)
-          return
-        }
-        try {
-          sidebarRight.openTab(TAB_KIND)
-          applyError(null)
-          diag.rightTabOpened = true
-          diag.rightTabError = null
-          setTabOpened(true)
-        } catch (caught) {
-          const text = `打开右栏 tab 失败：${caught instanceof Error ? caught.message : 'unknown'}`
-          applyError(text)
-          diag.rightTabOpened = false
-          diag.rightTabError = text
-          setTabOpened(false)
-        }
-      }
-
-      const create = async () => {
-        if (phase === 'creating') return
-        applyError(null)
-        setPhase('creating')
-        const body = await requestJson(DEV.create, {
-          method: 'POST',
-          headers: typeof sessionId === 'string' && sessionId !== '' ? { 'x-orch-session': sessionId } : {},
-        }, CREATE_TIMEOUT_MS)
-        if (body.ok !== true) {
-          applyError(errorText(body))
-          setPhase('error')
-          return
-        }
-        const id = body.data === null || typeof body.data !== 'object' ? undefined : body.data.sessionId
-        if (typeof id !== 'string' || id === '') {
-          applyError('create: 响应缺少 data.sessionId')
-          setPhase('error')
-          return
-        }
-        if (typeof sessionId !== 'string' || sessionId === '') {
-          applyError('视图缺少 sessionId，无法选择节点会话')
-          setPhase('error')
-          return
-        }
-        // 选择写进模块级 store，右栏 tab 体据此 retain；随后打开右栏。
-        setSelection({ parentSessionId: sessionId, nodeSessionId: id })
-        setPhase('ready')
-        openChat()
-      }
-
-      /**
-       * P0-3 通道探针：打一条 ping 路由并把结果写进 `window.__orchP0.channel` + 画布左下角。
-       * 只做只读 GET；失败也静态化显示（不发日志、不落盘）。
-       */
-      const probeChannel = async (key) => {
-        setChannelState((previous) => ({ ...previous, [key]: { pending: true } }))
-        const result = await runChannelProbe(key)
-        setChannelState((previous) => ({ ...previous, [key]: result }))
-      }
-
-      return h('div', {
-        'data-orch-p0': 'view',
-        'data-conversation-composer-overlay': '',
-        style: {
-          position: 'relative', width: '100%', height: '100%', minHeight: 0,
-          display: 'flex', overflow: 'hidden',
-        },
-      },
-      h('style', null, VIEW_CSS),
-      h(Canvas, {
-        phase,
-        selected: selectedHere,
-        onCreate: create,
-        onOpen: openChat,
-        onProbe: probeChannel,
-        channel: channelState,
-      }),
-      h(DebugBadge, {
-        sessionId,
-        sessions,
-        chainActive,
-        selected: selectedHere,
-        rightTabOpened: tabOpened,
-        phase,
-        error,
-        fatal: diag.fatal,
-      }),
-      error === null ? null : h('div', {
-        'data-orch-p0': 'view-error',
-        style: {
-          position: 'absolute', left: 16, right: 16, bottom: 12, zIndex: 7,
-          padding: '6px 10px', borderRadius: 8, border: BORDER,
-          background: 'var(--dsw-alias-bg-card, #ffffff)', color: DANGER,
-          font: '12px/1.5 system-ui, sans-serif', overflowWrap: 'anywhere',
-        },
-      }, error))
-    }
-
-    /**
-     * 视图级 CSS（P0 临时）：**composer CSS 兜底**——只要编排台视图在 DOM 里，就隐藏
-     * 「包含该视图的 conversation scrollBody」里的宿主 composer seat
-     * （`data-composer-seat` / `data-conversation-region="composer"`）。
-     * `:has()` 只命中主对话（右栏 tab 里的 scrollBody 不含本视图），chain 失效时
-     * 宿主 composer 也看不见、点不到。
-     */
-    const VIEW_CSS = [
-      '[data-conversation-scroll]:has([data-orch-p0="view"]) [data-composer-seat]{display:none !important}',
-      '[data-conversation-scroll]:has([data-orch-p0="view"]) [data-conversation-region="composer"]{display:none !important}',
-    ].join('\n')
-
-    // ───────────────────────── U5：shell.overlay 画布 + 卡片内原生 Chat ─────────────────────────
-
-    /**
-     * U5 spike：验证「画布覆盖工作区 + 卡片内 100% 原生 Chat」能否同时成立。
-     *
-     * 与 E 方案（右栏 tab）的区别只在**挂载位置**：覆盖层注册在 `shell.overlay`（root 作用域
-     * list slot，`dsh-client-ui-layout/src/client/index.ts:107`），位于主对话
-     * `conversation.content` factory 树之外，所以卡片里再渲染 `conversation.content`
-     * 不会触发 P0 的 `recursive render of factory` 保护。
-     *
-     * 注入依据（rc.2 源码）：
-     *   - 声明了非 root 作用域 children 的 entry 会拿到 `SessionProvider` 与 `renderSlot`
-     *     （`dsh-client-ui-renderer/src/client/scoped-slots.tsx` 的 `standardKit`，:590-641）；
-     *   - `renderFactorySlot` 对所有 entry 都注入（同文件 :591）；
-     *   - `sessions.retain(SubagentAddress)` 返回的 `SessionReference` 才能传给
-     *     `SessionProvider`（`dsh-client-ui-session/src/client/index.ts` 的 `bindingSource`）。
-     *
-     * 目录结构：
-     *   `sidebar.footer.action`（`orchestrator.u5.toggle`）→ 开关覆盖层；
-     *   `shell.overlay`（`orchestrator.u5.root`）→ 全屏画布 + 3 张节点卡片；
-     *   卡片内 `sessions.retain` → `SessionProvider` → `renderSlot('orchestrator.u5.chat')`
-     *   → `ConversationPanel`（复用 E 的 phase 计算）→ `renderFactorySlot('conversation.content',
-     *   {variant:'embedded', …}, {slots:{views:FixedChatView}})`。
-     *
-     * 约束：不 require 宿主 UI 包；颜色只用 `--dsw-alias-*`；childId 只在内存与 retain 里出现，
-     * 不打印、不落盘（`window.__orchU5.instances()` 只给前 6 位 prefix）。
-     */
-
-    /** U5 卡片里的会话作用域 child slot（由 overlay entry 声明，下面 inject 注册组件）。 */
-    const U5_CHAT_SLOT = 'orchestrator.u5.chat'
-    /** 侧栏底部入口（list slot，owner props 只有 `{ wide }`）。 */
-    const U5_TOGGLE_ID = 'orchestrator.u5.toggle'
-    /** 全屏覆盖层（root 作用域 list slot，注册时声明上面的 session child）。 */
-    const U5_OVERLAY_ID = 'orchestrator.u5.root'
-    /** 三张固定节点卡片：U5 只验证「多份原生 Chat 能否共存」，不做 P1 节点模型。 */
-    const U5_NODES = Object.freeze([
-      { nodeId: 'A', title: '节点 A' },
-      { nodeId: 'B', title: '节点 B' },
-      { nodeId: 'C', title: '节点 C' },
-    ])
-    const U5_CARD_WIDTH = 268
-    const U5_CARD_HEIGHT = 340
-    const U5_SCALE_MIN = 0.4
-    const U5_SCALE_MAX = 2
-
-    /**
-     * 节点卡片的模块级状态：只放内存，不写 URL / 日志 / 磁盘。`childId` 只用于
-     * `sessions.retain(SubagentAddress)`；关层时卡片 unmount → release，重开时同一个
-     * `childId` 重新 retain（宿主 Session 历史因此恢复）。
-     */
-    const u5NodeStates = U5_NODES.map((node) => ({
-      nodeId: node.nodeId,
-      title: node.title,
-      childId: null,
-      parentSessionId: null,
-      /** idle | creating | ready | error */
-      phase: 'idle',
-      error: null,
-      mounted: false,
-      chatMounted: false,
-      chatError: null,
-    }))
-
-    /** U5 诊断与开关状态（`errors` 即 `window.__orchU5.errors`，有界）。 */
-    const u5 = { open: false, version: 0, errors: [] }
-    const u5Listeners = new Set()
-
-    function u5Bump() {
-      u5.version += 1
-      for (const listener of [...u5Listeners]) listener()
-    }
-
-    function u5Subscribe(listener) {
-      u5Listeners.add(listener)
-      return () => { u5Listeners.delete(listener) }
-    }
-
-    function u5Version() {
-      return u5.version
-    }
-
-    function u5NodeState(nodeId) {
-      return u5NodeStates.find((node) => node.nodeId === nodeId)
-    }
-
-    /** 记录一条卡片错误（静态化文本，供复测/截图；不写 console、不落盘）。 */
-    function u5PushError(nodeId, label, error) {
-      const raw = error instanceof Error ? error.message : String(error)
-      u5.errors.push({ nodeId, label, message: raw.length > 300 ? `${raw.slice(0, 300)}…` : raw })
-      if (u5.errors.length > 20) u5.errors.splice(0, u5.errors.length - 20)
-    }
-
-    function u5SetOpen(next) {
-      const value = next === true
-      if (u5.open === value) return
-      u5.open = value
-      u5Bump()
-    }
-
-    /** `U5 instances: n / overlays`：n = 已挂载的原生 Chat 数，overlays = 打开中的覆盖层数。 */
-    function u5Instances() {
-      let mounted = 0
-      let chat = 0
-      for (const node of u5NodeStates) {
-        if (node.mounted) mounted += 1
-        if (node.chatMounted) chat += 1
-      }
-      return { mounted, chat, overlays: u5.open ? 1 : 0 }
-    }
-
-    /** 订阅模块级 U5 版本（getSnapshot 返回稳定原始值，满足 useSyncExternalStore）。 */
-    function useU5Version() {
-      return React.useSyncExternalStore(u5Subscribe, u5Version, u5Version)
-    }
-
-    /**
-     * 当前 on-screen 会话 id：`ctx.uiSession.adapter.current.getSnapshot().key`
+     * 当前 driver session id：`ctx.uiSession.adapter.current.getSnapshot().key`
      * （与 `dsh-client-ui-sidebar-right/src/client/index.ts:119` 同款）。
-     * 只用于 `x-orch-session` 头与 retain 的 parentSessionId，不打印。
+     * 只用于 `sessionId` 参数与 retain 的 parentSessionId，不打印、不落盘。
      */
-    function u5CurrentSessionId() {
+    function currentDriverSessionId() {
       const service = uiSessionService
       if (service === undefined || service === null) return null
       try {
@@ -829,379 +344,860 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** 节点在树里的层级（根=1）；父链缺失/成环时截断，保证不挂死。 */
+    function nodeLevel(nodes, node) {
+      if (node === null || node === undefined) return 1
+      const byId = new Map(nodes.map(entry => [entry.id, entry]))
+      let level = 1
+      let current = node
+      const seen = new Set()
+      while (current !== null && current !== undefined && current.parentId !== null && current.parentId !== undefined) {
+        if (seen.has(current.id)) break
+        seen.add(current.id)
+        const parent = byId.get(current.parentId)
+        if (parent === undefined) break
+        current = parent
+        level += 1
+      }
+      return level
+    }
+
+    // ───────────────────────── 原生 Chat（面板「对话」tab 体）─────────────────────────
+
     /**
-     * 卡片内「创建会话（探针）」：调 P0 dev 路由建 continuable 子会话（宿主等首轮最多 90s，
-     * 这里沿用 150s client 超时）。childId 只写内存。
+     * 固定 Chat 选择：换掉 factory 的 view 区，其余（消息列表 / composer / streaming /
+     * 工具卡片 / 历史）全部复用宿主实现。与官方 `dsh-client-ui-subagent`
+     * `FixedChatConversationView` 同款；local slot 组件会拿到 factory 的 `renderSlot`。
      */
-    async function u5CreateNode(nodeId) {
-      const node = u5NodeState(nodeId)
-      if (node === undefined || node.phase === 'creating') return
-      const parentSessionId = u5CurrentSessionId()
-      if (parentSessionId === null) {
-        node.phase = 'error'
-        node.error = '没有 on-screen 会话：拿不到 x-orch-session，无法创建节点会话'
-        u5PushError(nodeId, 'create', node.error)
-        u5Bump()
-        return
-      }
-      node.phase = 'creating'
-      node.error = null
-      u5Bump()
-      const body = await requestJson(DEV.create, {
-        method: 'POST',
-        headers: { 'x-orch-session': parentSessionId },
-      }, CREATE_TIMEOUT_MS)
-      if (body.ok !== true) {
-        node.phase = 'error'
-        node.error = errorText(body)
-        u5PushError(nodeId, 'create', node.error)
-        u5Bump()
-        return
-      }
-      const childId = body.data === null || typeof body.data !== 'object' ? undefined : body.data.sessionId
-      if (typeof childId !== 'string' || childId === '') {
-        node.phase = 'error'
-        node.error = 'create: 响应缺少 data.sessionId'
-        u5PushError(nodeId, 'create', node.error)
-        u5Bump()
-        return
-      }
-      node.childId = childId
-      node.parentSessionId = parentSessionId
-      node.phase = 'ready'
-      u5Bump()
+    function FixedChatView(props) {
+      return props.renderSlot('conversation.session', { view: 'chat' })
     }
 
-    /** 卡片「关闭会话」：清掉 childId → effect cleanup release；卡片回到「创建会话」。 */
-    function u5ReleaseNode(nodeId) {
-      const node = u5NodeState(nodeId)
-      if (node === undefined) return
-      node.childId = null
-      node.parentSessionId = null
-      node.phase = 'idle'
-      node.error = null
-      node.chatError = null
-      node.chatMounted = false
-      u5Bump()
-    }
-
-    /** 卡片内的单行占位/错误文本。 */
-    function U5CardPlaceholder({ text, danger }) {
+    /** 面板里的一行占位/错误（不依赖原生 Chat）。 */
+    function PanelPlaceholder({ title, detail, danger }) {
       return h('div', {
-        'data-orch-u5': 'card-placeholder',
-        style: {
-          flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
-          padding: 12, textAlign: 'center', font: '12px/1.6 system-ui, sans-serif',
-          color: danger === true ? DANGER : MUTED, overflowWrap: 'anywhere',
-        },
-      }, text)
+        className: 'orch-cp-placeholder',
+        'data-orch-panel-state': danger === true ? 'error' : 'placeholder',
+        style: danger === true ? { color: 'var(--orch-red)' } : undefined,
+      },
+        title === undefined || title === '' ? null : h('strong', null, title),
+        detail === undefined || detail === '' ? null : h('span', null, detail))
     }
 
     /**
-     * 卡片级 error boundary：任何卡片（含卡片内原生 Chat）的渲染异常只落在这一张卡片里，
-     * 并写进 `window.__orchU5.errors`；整个覆盖层不白屏。
+     * 面板「对话」tab 的会话持有者：target（parentSessionId/childSessionId）变化时先 release
+     * 旧 reference，再 `sessions.retain(SubagentAddress)` 新 reference，失败可重试。
+     * 只有关闭面板 / 换节点 / 退出覆盖层会 unmount（= release）；收起不 unmount。
      */
-    class U5CardBoundary extends React.Component {
-      constructor(props) {
-        super(props)
-        this.state = { error: null }
-      }
-
-      static getDerivedStateFromError(error) {
-        return { error }
-      }
-
-      componentDidCatch(error) {
-        const node = u5NodeState(this.props.nodeId)
-        if (node !== undefined) {
-          node.chatMounted = false
-          node.chatError = error instanceof Error ? error.message : String(error)
-        }
-        u5PushError(this.props.nodeId, 'render', error)
-        u5Bump()
-      }
-
-      render() {
-        if (this.state.error === null) return this.props.children
-        const message = this.state.error instanceof Error ? this.state.error.message : String(this.state.error)
-        return h('div', {
-          'data-orch-u5': 'card-error',
-          style: {
-            flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
-            alignItems: 'center', justifyContent: 'center', gap: 8, padding: 12,
-            textAlign: 'center', font: '12px/1.6 system-ui, sans-serif', overflowWrap: 'anywhere',
-            color: DANGER, background: 'var(--dsw-alias-bg-card, #ffffff)',
-          },
-        },
-        h('div', null, '卡片渲染出错'),
-        h('div', { style: { fontSize: 11, color: MUTED } }, message),
-        h('button', {
-          type: 'button',
-          onClick: () => { this.setState({ error: null }) },
-          style: { padding: '4px 10px', borderRadius: 8, cursor: 'pointer', font: 'inherit' },
-        }, '重试渲染'))
-      }
-    }
-
-    /** 覆盖层级 error boundary：覆盖层自身渲染异常时给出可关闭的错误面板。 */
-    class U5OverlayBoundary extends React.Component {
-      constructor(props) {
-        super(props)
-        this.state = { error: null }
-      }
-
-      static getDerivedStateFromError(error) {
-        return { error }
-      }
-
-      componentDidCatch(error) {
-        u5PushError(null, 'overlay', error)
-        u5Bump()
-      }
-
-      render() {
-        if (this.state.error === null) return this.props.children
-        const message = this.state.error instanceof Error ? this.state.error.message : String(this.state.error)
-        return h('div', {
-          'data-orch-u5': 'overlay-error',
-          style: {
-            position: 'fixed', inset: 0, zIndex: 1001, display: 'flex', flexDirection: 'column',
-            alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24,
-            textAlign: 'center', font: '13px/1.6 system-ui, sans-serif', overflowWrap: 'anywhere',
-            color: DANGER, background: 'var(--dsw-alias-bg-base, #ffffff)',
-          },
-        },
-        h('strong', null, '编排台覆盖层渲染出错（U5）'),
-        h('div', null, message),
-        h('button', {
-          type: 'button',
-          onClick: () => { this.setState({ error: null }) },
-          style: { padding: '6px 12px', borderRadius: 8, cursor: 'pointer' },
-        }, '重试渲染'),
-        h('button', {
-          type: 'button',
-          onClick: () => { u5SetOpen(false); this.setState({ error: null }) },
-          style: { padding: '6px 12px', borderRadius: 8, cursor: 'pointer' },
-        }, '关闭覆盖层'))
-      }
-    }
-
-    /**
-     * 一张节点卡片：childId 存在时 retain → `SessionProvider` → 渲染自注册的会话作用域
-     * child slot（`ConversationPanel` → 宿主 `conversation.content`）。
-     * 关卡片/关层时 release，重开重新 retain。
-     */
-    function U5Card(props) {
-      const nodeId = props.nodeId
-      const sessions = props.sessions
-      const renderSlot = props.renderSlot
-      const SessionProvider = props.SessionProvider
-      useU5Version()
-      const node = u5NodeState(nodeId)
+    function PanelChatBody({ parentSessionId, childSessionId, sessions: sessionsService, SessionProvider, renderFactorySlot }) {
       const [held, setHeld] = React.useState({ key: null, reference: null })
-      const [retainError, setRetainError] = React.useState(null)
-      const childId = node === undefined ? null : node.childId
-      const parentSessionId = node === undefined ? null : node.parentSessionId
-      const retainKey = childId === null || parentSessionId === null
-        ? null
-        : `${parentSessionId}\u0000${childId}`
+      const [error, setError] = React.useState(null)
+      const [retainNonce, setRetainNonce] = React.useState(0)
+      const retainKey = `${parentSessionId}\u0000${childSessionId}`
 
-      // 挂载计数（诊断实例数用）。
       React.useEffect(() => {
-        const current = u5NodeState(nodeId)
-        if (current === undefined) return undefined
-        current.mounted = true
-        u5Bump()
-        return () => {
-          current.mounted = false
-          current.chatMounted = false
-          u5Bump()
-        }
-      }, [nodeId])
-
-      // retain：key 变化（新建/关闭）时换 reference；cleanup 必 release。
-      React.useEffect(() => {
-        const current = u5NodeState(nodeId)
-        if (current === undefined) return undefined
         setHeld({ key: null, reference: null })
-        setRetainError(null)
-        current.chatError = null
-        if (retainKey === null) {
-          current.chatMounted = false
-          u5Bump()
-          return undefined
-        }
-        if (sessions === undefined || sessions === null || typeof sessions.retain !== 'function') {
-          const text = 'sessions 服务不可用，无法打开节点会话'
-          setRetainError(text)
-          current.chatError = text
-          u5PushError(nodeId, 'retain', text)
-          u5Bump()
+        setError(null)
+        diag.hasReference = false
+        if (sessionsService === undefined || sessionsService === null || typeof sessionsService.retain !== 'function') {
+          setError('sessions 服务不可用，无法打开节点会话')
+          diag.chatPhase = 'error'
           return undefined
         }
         let reference
         try {
-          // target 必传 SubagentAddress：宿主刚建的子会话未必已进 client 列表/子代理目录。
-          reference = sessions.retain({
+          // target 必须是 SubagentAddress：宿主刚建的子会话未必已进 client 列表/子代理目录，
+          // 裸 SessionId 会被 resolveTarget 以 `unknown session` 拒绝。
+          reference = sessionsService.retain({
             parentSessionId,
-            childSessionId: childId,
+            childSessionId,
             mode: 'continuable',
-          }, { source: 'orchestratorU5' })
+          }, { source: 'orchestratorPanel' })
         } catch (caught) {
-          const text = `retain 失败：${caught instanceof Error ? caught.message : 'unknown'}`
-          setRetainError(text)
-          current.chatError = text
-          u5PushError(nodeId, 'retain', caught)
-          u5Bump()
+          const message = `retain 失败：${caught instanceof Error ? caught.message : 'unknown'}`
+          setError(message)
+          diag.chatPhase = 'error'
+          pushDiagError('retain', message)
           return undefined
         }
         setHeld({ key: retainKey, reference })
-        u5Bump()
+        diag.hasReference = true
+        diag.chatPhase = 'ready'
         return () => {
+          diag.hasReference = false
           try {
             reference.release()
           } catch {
             /* 已释放过就忽略；卸载路径不抛 */
           }
         }
-      }, [retainKey, sessions, nodeId])
+      }, [parentSessionId, childSessionId, retainKey, sessionsService, retainNonce])
 
-      // 原生 Chat 挂载计数（心跳只给诊断；渲染异常由 U5CardBoundary 兜住）。
-      React.useEffect(() => {
-        const current = u5NodeState(nodeId)
-        if (current === undefined || held.reference === null) return undefined
-        current.chatMounted = true
-        u5Bump()
-        return () => {
-          current.chatMounted = false
-          u5Bump()
-        }
-      }, [held.reference, nodeId])
-
-      const chatReady = held.key !== null && held.key === retainKey && held.reference !== null
-      const status = node === undefined
-        ? 'unknown'
-        : node.phase === 'creating'
-          ? '创建中…'
-          : node.phase === 'error'
-            ? '出错'
-            : chatReady
-              ? '原生 Chat'
-              : childId === null ? '未创建' : '打开中…'
-
-      let body
-      if (retainError !== null || (node !== undefined && node.error !== null)) {
-        body = h('div', {
-          'data-orch-u5': 'node-error',
-          style: {
-            flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
-            alignItems: 'center', justifyContent: 'center', gap: 8, padding: 12,
-            textAlign: 'center', font: '12px/1.6 system-ui, sans-serif', overflowWrap: 'anywhere',
-            color: DANGER,
-          },
-        },
-        h('div', null, retainError ?? node.error),
-        h('button', {
-          type: 'button',
-          onClick: () => {
-            if (retainError !== null) {
-              // retain 失败：清掉 childId 重新创建（旧子会话不删，rc.2 无删除 API）。
-              u5ReleaseNode(nodeId)
-              setRetainError(null)
-            } else {
-              u5ReleaseNode(nodeId)
-            }
-          },
-          style: { padding: '4px 10px', borderRadius: 8, cursor: 'pointer', font: 'inherit' },
-        }, retainError !== null ? '重新创建' : '重试'))
-      } else if (node !== undefined && node.phase === 'creating') {
-        body = h(U5CardPlaceholder, { text: '创建节点会话中…（宿主等首轮，最长约 90s）' })
-      } else if (childId === null) {
-        body = h('div', {
-          style: { flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 12 },
-        },
-        h('button', {
-          'data-orch-u5': 'create',
-          type: 'button',
-          onClick: () => { void u5CreateNode(nodeId) },
-          style: {
-            padding: '8px 14px', borderRadius: 8, cursor: 'pointer',
-            border: BORDER, background: 'var(--dsw-alias-bg-base, #ffffff)', color: LABEL,
-            font: 'inherit',
-          },
-        }, '创建会话（探针）'))
-      } else if (!chatReady) {
-        body = h(U5CardPlaceholder, { text: '正在 retain 节点会话…' })
-      } else if (SessionProvider === undefined || typeof renderSlot !== 'function') {
-        body = h(U5CardPlaceholder, {
-          text: 'SessionProvider/renderSlot 未注入（children 声明未生效）',
+      if (error !== null) {
+        return h('div', { className: 'orch-cp-placeholder', 'data-orch-panel-state': 'error' },
+          h('strong', { style: { color: 'var(--orch-red)' } }, '节点会话打开失败'),
+          h('span', null, error),
+          h('button', {
+            type: 'button',
+            className: 'orch-btn',
+            'data-orch-act': 'retry-retain',
+            onClick: () => { setRetainNonce(value => value + 1) },
+          }, '重试'))
+      }
+      const reference = held.key === retainKey ? held.reference : null
+      if (reference === null) {
+        return h(PanelPlaceholder, {
+          title: '正在打开节点会话…',
+          detail: '子会话历史读取中。',
+        })
+      }
+      if (SessionProvider === undefined || typeof renderFactorySlot !== 'function') {
+        return h(PanelPlaceholder, {
+          title: '原生 Chat 注入缺失',
+          detail: 'SessionProvider / renderFactorySlot 未注入（覆盖层 children 声明未生效）。',
           danger: true,
         })
-      } else {
-        body = h('div', {
-          'data-orch-u5': 'chat',
-          style: { flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' },
-        },
-        h(SessionProvider, { session: held.reference }, renderSlot(U5_CHAT_SLOT, {})))
       }
-
-      return h('section', {
-        'data-orch-u5': 'card',
-        'data-orch-u5-node': nodeId,
-        'data-orch-u5-status': status,
-        style: {
-          width: '100%', height: '100%', display: 'flex', flexDirection: 'column',
-          minHeight: 0, overflow: 'hidden', borderRadius: 12,
-          border: BORDER, background: 'var(--dsw-alias-bg-card, #ffffff)',
-          boxShadow: '0 8px 24px rgba(0, 0, 0, 0.08)',
-          pointerEvents: 'auto',
-        },
-      },
-      h('header', {
-        style: {
-          flex: 'none', display: 'flex', alignItems: 'center', gap: 8,
-          height: 34, padding: '0 10px', borderBottom: BORDER,
-          font: '12px/1.4 system-ui, sans-serif',
-        },
-      },
-      h('span', { style: { fontWeight: 600, color: LABEL } }, node === undefined ? nodeId : node.title),
-      h('span', { style: { color: MUTED, fontSize: 11 } }, status),
-      h('span', { style: { flex: 1 } }),
-      childId === null
-        ? null
-        : h('button', {
-          'data-orch-u5': 'release',
-          type: 'button',
-          title: '关闭会话（release）',
-          onClick: () => { u5ReleaseNode(nodeId) },
-          style: {
-            border: 'none', background: 'transparent', color: MUTED, cursor: 'pointer',
-            font: '12px/1 system-ui, sans-serif', padding: 4,
-          },
-        }, '✕')),
-      h('div', { style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } },
-        h(U5CardBoundary, { nodeId, key: retainKey ?? 'none' }, body)))
+      // 宿主 `conversation.content` factory（消息列表 + composer + streaming + 工具卡片）。
+      return h('div', { className: 'orch-native-chat', 'data-native-chat': 'true' },
+        h(SessionProvider, { session: reference },
+          renderFactorySlot('conversation.content', {
+            variant: 'embedded',
+            phase: 'active',
+            hero: false,
+          }, { slots: { views: FixedChatView } })))
     }
 
-    /** 侧栏底部入口：打开/关闭覆盖层（rail 宽度下只显示图标）。 */
-    function U5Toggle(props) {
-      const wide = props !== null && typeof props === 'object' && props.wide === true
-      useU5Version()
-      const open = u5.open
-      return h('button', {
-        'data-orch-u5': 'toggle',
-        'data-orch-u5-open': open,
+    /** 面板「对话」tab 的兜底：原生 Chat 渲染异常不白屏，也不影响画布。 */
+    class ChatBoundary extends React.Component {
+      constructor(props) {
+        super(props)
+        this.state = { error: null }
+      }
+
+      static getDerivedStateFromError(error) {
+        return { error }
+      }
+
+      componentDidCatch(error) {
+        diag.chatPhase = 'error'
+        pushDiagError('chat-render', error)
+      }
+
+      render() {
+        if (this.state.error === null) return this.props.children
+        const message = this.state.error instanceof Error ? this.state.error.message : String(this.state.error)
+        return h('div', { className: 'orch-cp-placeholder', 'data-orch-panel-state': 'error' },
+          h('strong', { style: { color: 'var(--orch-red)' } }, '原生 Chat 渲染出错'),
+          h('span', null, message),
+          h('div', { style: { display: 'flex', gap: 8, marginTop: 4 } },
+            h('button', {
+              type: 'button',
+              className: 'orch-btn',
+              onClick: () => { this.setState({ error: null }) },
+            }, '重试渲染'),
+            h('button', {
+              type: 'button',
+              className: 'orch-btn',
+              onClick: () => { this.props.onClose?.() },
+            }, '关闭面板')))
+      }
+    }
+
+    // ───────────────────────── 悬浮面板 ─────────────────────────
+
+    /** 详情 tab（Task 7 的占位）：name/kind/status/acceptance/scope + 禁用的审批按钮。 */
+    function NodeDetail({ node, nodes }) {
+      if (node === null) return h(PanelPlaceholder, { title: '未选择节点', detail: '点击画布上的节点卡片。' })
+      const meta = kindMeta(node.kind)
+      const status = statusMeta(node.status)
+      const level = nodeLevel(nodes, node)
+      const acceptance = Array.isArray(node.acceptance) ? node.acceptance : []
+      const scope = Array.isArray(node.scope) ? node.scope : []
+      const section = (title, children) => h('div', { className: 'orch-dsec' },
+        h('div', { className: 'orch-dsec-h' }, title),
+        children)
+      return h('div', { className: 'orch-detail', 'data-orch-detail': 'placeholder' },
+        section('概览', h('div', { className: 'orch-kv' },
+          h('span', { className: 'k' }, '名称'), h('span', { className: 'v' }, node.name),
+          h('span', { className: 'k' }, '类型'), h('span', { className: 'v' }, `${meta.label}（${node.kind}）`),
+          h('span', { className: 'k' }, '状态'), h('span', { className: 'v' }, status.label),
+          h('span', { className: 'k' }, '执行者'), h('span', { className: 'v' }, node.executor === '' || node.executor === undefined ? 'worker' : node.executor),
+          h('span', { className: 'k' }, '层级'), h('span', { className: 'v' }, `L${String(level)}`))),
+        node.intent === undefined || node.intent === '' ? null : section('目标', h('div', { className: 'orch-note' }, node.intent)),
+        section('验收', acceptance.length === 0
+          ? h('div', { className: 'orch-note' }, '未设置验收要点。')
+          : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+            acceptance.map((item, index) => h('div', { className: 'orch-check', key: index },
+              h('span', { className: 'b' }, '✓'),
+              h('span', null, item))))),
+        section('写范围', scope.length === 0
+          ? h('div', { className: 'orch-note' }, '未设置涉及文件/范围。')
+          : h('div', { className: 'orch-scopelist' },
+            scope.map((item, index) => h('code', { key: index }, item)))),
+        section('审批', h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+          h('div', { className: 'orch-note' }, '统一审批点（计划 / 门禁 / 影响审批）。P1 只读占位，P2 接 ', h('code', null, 'sys:plan-approval'), '。'),
+          h('button', {
+            type: 'button',
+            className: 'orch-approve',
+            'data-approval': 'placeholder',
+            disabled: true,
+            title: 'P1 占位：审批流未实现',
+          }, '批准计划（占位）'))))
+    }
+
+    /**
+     * 悬浮对话面板（原型 `.chatpanel`）。收起/关闭都只加隐藏 class；区别是关闭会把
+     * 「对话」tab 体 unmount（→ release），收起保持 mounted。
+     */
+    function ChatPanel(props) {
+      const {
+        panel, panelHidden, selectedNode, nodes, target, opening, error,
+        sessions: sessionsService, SessionProvider, renderFactorySlot,
+        onSetTab, onClose, onCollapse, onOpenChat,
+      } = props
+      const noSelection = panel.selectedNodeId === null
+      const meta = selectedNode === null ? DEFAULT_KIND_META : kindMeta(selectedNode.kind)
+      const status = selectedNode === null ? null : statusMeta(selectedNode.status)
+      const level = selectedNode === null ? 1 : nodeLevel(nodes, selectedNode)
+      const title = selectedNode === null ? '未选择节点' : selectedNode.name
+      const subline = selectedNode === null
+        ? '编排台 · 画布'
+        : `${meta.label} · L${String(level)} · ${selectedNode.executor === '' || selectedNode.executor === undefined ? 'worker' : selectedNode.executor}`
+
+      const tabButton = (tab, label) => h('button', {
         type: 'button',
-        title: open ? '关闭编排台画布' : '打开编排台画布（U5 overlays）',
+        role: 'tab',
+        className: `orch-cptab${panel.tab === tab ? ' on' : ''}`,
+        'data-tab': tab,
+        'aria-selected': panel.tab === tab ? 'true' : 'false',
+        disabled: noSelection,
+        onClick: () => { if (!noSelection) onSetTab(tab) },
+      }, label)
+
+      // 「对话」tab 体：open 时始终 mounted（切到详情 tab 也保持 mounted，不 release）；
+      // collapsed 时也保持 mounted（只加隐藏 class）——因此 release 只发生在
+      // close-panel / 换节点 / 退出覆盖层。
+      let chatBody = null
+      if (!noSelection && panel.open) {
+        let inner
+        if (opening === panel.selectedNodeId) {
+          inner = h(PanelPlaceholder, {
+            title: '正在打开节点会话…',
+            detail: '宿主正在创建/唤醒节点会话（等首轮，最长约 90s）。',
+          })
+        } else if (error !== null) {
+          inner = h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, flex: 1, justifyContent: 'center' } },
+            h(PanelPlaceholder, { title: '节点会话打开失败', detail: error, danger: true }),
+            h('button', {
+              type: 'button',
+              className: 'orch-btn',
+              'data-orch-act': 'retry-open',
+              onClick: () => { onOpenChat() },
+            }, svgIcon('refresh', 12), '重试'))
+        } else if (target !== null) {
+          inner = h(ChatBoundary, {
+            key: `${target.parentSessionId}\u0000${target.childSessionId}`,
+            onClose,
+          }, h(PanelChatBody, {
+            parentSessionId: target.parentSessionId,
+            childSessionId: target.childSessionId,
+            sessions: sessionsService,
+            SessionProvider,
+            renderFactorySlot,
+          }))
+        } else {
+          inner = h(PanelPlaceholder, {
+            title: '这个节点还没有打开对话',
+            detail: '点「打开节点会话」在面板里与节点子代理对话（原生 DSH Chat）。',
+          })
+          inner = h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, flex: 1, justifyContent: 'center' } },
+            inner,
+            h('button', {
+              type: 'button',
+              className: 'orch-btn',
+              'data-orch-act': 'open-chat',
+              onClick: () => { onOpenChat() },
+            }, svgIcon('chat', 13), '打开节点会话'))
+        }
+        chatBody = h('div', {
+          className: 'orch-cp-chat',
+          style: { display: panel.tab === 'chat' ? 'flex' : 'none' },
+        }, inner)
+      }
+
+      const detailBody = !noSelection && panel.open && panel.tab === 'detail'
+        ? h('div', { className: 'orch-cp-body' }, h(NodeDetail, { node: selectedNode, nodes }))
+        : null
+
+      return h('section', {
+        id: 'orch-chat-panel',
+        className: `orch-panel${noSelection ? ' orch-no-selection' : ''}${panelHidden ? ' orch-hidden' : ''}`,
+        'data-orch-panel': 'chat',
+        'data-native-chat': 'true',
+        'data-hidden': panelHidden ? 'true' : 'false',
+        'data-no-selection': noSelection ? 'true' : 'false',
+        'data-panel-tab': panel.tab,
+        role: 'region',
+        'aria-label': '节点对话面板',
+        'aria-hidden': panelHidden ? 'true' : 'false',
+      },
+      h('div', { className: 'orch-cp-head' },
+        h('span', {
+          className: 'orch-kindicon',
+          'data-orch-kind': selectedNode === null ? '' : selectedNode.kind,
+          style: {
+            background: `var(--orch-${meta.tone}-soft)`,
+            color: `var(--orch-${meta.tone})`,
+          },
+        }, svgIcon(meta.icon, 14)),
+        h('div', { className: 'orch-cp-title' },
+          h('h3', { title }, title),
+          h('div', { className: 'orch-cp-sub' },
+            h('span', { 'data-orch-node-sub': 'true' }, subline),
+            status === null
+              ? null
+              : h('span', {
+                className: `orch-chip orch-chip-${status.tone}`,
+                'data-orch-status': selectedNode.status,
+              }, status.label))),
+        h('span', {
+          className: 'orch-cp-badge',
+          'data-native-chat': 'true',
+          title: '面板「对话」tab 由宿主原生 DSH Chat 渲染：消息/输入/流式/工具行全部宿主负责',
+        }, '原生 Chat'),
+        h('button', {
+          type: 'button',
+          className: 'orch-cp-btn',
+          'data-orch-act': 'collapse',
+          title: '收起到底部（O）',
+          'aria-label': '收起对话框',
+          onClick: onCollapse,
+        }, svgIcon('minus', 15)),
+        h('button', {
+          type: 'button',
+          className: 'orch-cp-btn',
+          'data-orch-act': 'close',
+          title: '关闭（释放节点会话）',
+          'aria-label': '关闭对话面板',
+          onClick: onClose,
+        }, svgIcon('close', 14))),
+      h('div', { className: 'orch-cp-tabs', role: 'tablist', 'aria-label': '节点面板' },
+        tabButton('chat', '对话'),
+        tabButton('detail', '详情'),
+        h('span', { style: { flex: 1 } }),
+        h('span', { className: 'orch-cp-hint' }, '原生 DSH 对话 · 本节点')),
+      noSelection
+        ? h('div', { className: 'orch-cp-body' },
+          h(PanelPlaceholder, {
+            title: '未选择节点',
+            detail: '点击画布上的节点卡片查看详情；点卡片上的「对话」在右侧打开该节点的原生 DSH 对话。',
+          }))
+        : chatBody,
+      detailBody)
+    }
+
+    /** 收起/关闭后出现的 FAB（原型 `.chatfab`）。 */
+    function ChatFab({ visible, expanded, onExpand }) {
+      return h('button', {
+        className: `orch-fab${visible ? ' show' : ''}`,
+        'data-orch-panel': 'fab',
+        type: 'button',
+        title: '打开对话面板（O）',
+        'aria-label': '打开对话面板（O）',
+        'aria-controls': 'orch-chat-panel',
+        'aria-expanded': expanded ? 'true' : 'false',
+        onClick: onExpand,
+      }, svgIcon('chat', 20),
+      h('span', { className: 'orch-fab-dot', 'aria-hidden': 'true' }))
+    }
+
+    // ───────────────────────── 覆盖层（顶栏 + 节点卡片占位网格）─────────────────────────
+
+    /** 节点卡片（Task 6 会换成完整画布卡片；这里先渲染名字/状态/动作行，供选中与对话）。 */
+    function NodeCard({ node, nodes, selected, chatPhase, onSelect, onOpenChat }) {
+      const meta = kindMeta(node.kind)
+      const status = statusMeta(node.status)
+      const level = nodeLevel(nodes, node)
+      const intent = typeof node.intent === 'string' ? node.intent : ''
+      return h('article', {
+        className: `orch-card orch-tone-${meta.tone}${selected ? ' selected' : ''}`,
+        'data-node-id': node.id,
+        'data-kind': node.kind,
+        'data-status': node.status,
+        'data-selected': selected ? 'true' : 'false',
+        'data-chat': chatPhase,
+        tabIndex: 0,
+        role: 'button',
+        'aria-pressed': selected,
+        'aria-label': `${node.name}（${meta.label}，${status.label}）`,
+        onClick: () => { onSelect() },
+        onKeyDown: (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            onSelect()
+          }
+        },
+      },
+      h('header', { className: 'orch-card-head' },
+        h('span', {
+          className: 'orch-kindicon',
+          style: { background: `var(--orch-${meta.tone}-soft)`, color: `var(--orch-${meta.tone})` },
+        }, svgIcon(meta.icon, 13)),
+        h('span', { className: 'orch-card-name', title: node.name }, node.name),
+        h('span', { className: `orch-chip orch-chip-${status.tone}`, 'data-status-chip': node.status }, status.label)),
+      intent === '' ? null : h('p', { className: 'orch-card-intent' }, intent),
+      h('div', { className: 'orch-card-meta' },
+        `${meta.label} · L${String(level)} · ${node.executor === '' || node.executor === undefined ? 'worker' : node.executor}`),
+      h('div', { className: 'orch-card-acts' },
+        h('button', {
+          type: 'button',
+          className: 'orch-act orch-act-chat',
+          'data-act': 'chat',
+          title: '在悬浮面板里打开该节点的原生 DSH 对话',
+          onClick: (event) => {
+            event.stopPropagation()
+            onOpenChat()
+          },
+        }, svgIcon('chat', 12), '对话'),
+        h('button', {
+          type: 'button',
+          className: 'orch-act',
+          'data-act': 'detail',
+          title: '在悬浮面板里查看节点详情',
+          onClick: (event) => {
+            event.stopPropagation()
+            onSelect('detail')
+          },
+        }, svgIcon('detail', 12), '详情')))
+    }
+
+    /** 占位舞台：loading / error / 无项目 / 无节点 / 卡片网格（Task 6 换成完整画布）。 */
+    function Stage(props) {
+      const { data, nodes, selectedNodeId, targets, openingNodeId, chatErrors, onRefresh, onSelect, onOpenChat } = props
+      const stateBlock = (title, detail, withRefresh) => h('div', { className: 'orch-state', 'data-orch-state': data.phase },
+        h('strong', null, title),
+        detail === undefined || detail === '' ? null : h('span', null, detail),
+        withRefresh === true
+          ? h('button', { type: 'button', className: 'orch-btn', 'data-orch-act': 'refresh', onClick: onRefresh }, svgIcon('refresh', 12), '刷新')
+          : null)
+
+      if (data.phase === 'loading') return stateBlock('读取编排项目…', '正在读取当前工作区的编排项目与节点。')
+      if (data.phase === 'error') return stateBlock('读取失败', data.error ?? '未知错误', true)
+      if (data.phase === 'empty') {
+        return stateBlock('当前工作区还没有编排项目', '让 agent 用 orch_project 创建项目（action:create），或点「刷新」重读。', true)
+      }
+      if (data.phase === 'idle') return stateBlock('准备中…', '打开覆盖层后读取项目。')
+      if (nodes.length === 0) {
+        return stateBlock(`项目「${data.project === null ? '未命名' : data.project.name}」还没有节点`,
+          '让 agent 用 orch_node 建根节点（kind:project，parentId:null），或点「刷新」重读。', true)
+      }
+      return h('div', { className: 'orch-grid', 'data-orch-stage': 'grid' },
+        nodes.map((node) => h(NodeCard, {
+          key: node.id,
+          node,
+          nodes,
+          selected: node.id === selectedNodeId,
+          chatPhase: openingNodeId === node.id
+            ? 'opening'
+            : chatErrors[node.id] !== undefined
+              ? 'error'
+              : targets[node.id] !== undefined
+                ? 'ready'
+                : 'idle',
+          onSelect: (tab) => { onSelect(node, tab) },
+          onOpenChat: () => { onOpenChat(node) },
+        })))
+    }
+
+    /** 覆盖层级 error boundary：覆盖层自身渲染异常时给出可关闭的错误面板（不白屏）。 */
+    class OverlayBoundary extends React.Component {
+      constructor(props) {
+        super(props)
+        this.state = { error: null }
+      }
+
+      static getDerivedStateFromError(error) {
+        return { error }
+      }
+
+      componentDidCatch(error) {
+        pushDiagError('overlay-render', error)
+      }
+
+      render() {
+        if (this.state.error === null) return this.props.children
+        const message = this.state.error instanceof Error ? this.state.error.message : String(this.state.error)
+        return h('div', {
+          'data-orch-surface': 'shell.overlay',
+          style: {
+            position: 'fixed', inset: 0, zIndex: 1001, display: 'flex', flexDirection: 'column',
+            alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24,
+            textAlign: 'center', font: '13px/1.6 system-ui, sans-serif', overflowWrap: 'anywhere',
+            color: 'var(--dsw-alias-state-error-primary, #c0392b)',
+            background: 'var(--dsw-alias-bg-base, #ffffff)',
+          },
+        },
+        h('strong', null, '编排台覆盖层渲染出错'),
+        h('div', null, message),
+        h('button', {
+          type: 'button',
+          style: { padding: '6px 12px', borderRadius: 8, cursor: 'pointer' },
+          onClick: () => { this.setState({ error: null }) },
+        }, '重试渲染'),
+        h('button', {
+          type: 'button',
+          style: { padding: '6px 12px', borderRadius: 8, cursor: 'pointer' },
+          onClick: () => {
+            dispatchPanel({ type: 'close-overlay' })
+            this.setState({ error: null })
+          },
+        }, '关闭覆盖层'))
+      }
+    }
+
+    /**
+     * 覆盖层根：数据层（project list / state）+ 顶栏 + 舞台 + 悬浮面板 + FAB + 快捷键。
+     *
+     * 关闭时 `return null`（面板 unmount → release 会话），但组件本身常驻，选中/已打开
+     * 的节点会话绑定（targets）与面板状态在模块级 store / 本组件 state 里保留，重开后恢复。
+     */
+    function OverlayRoot(props) {
+      const slotProps = props === null || typeof props !== 'object' ? {} : props
+      const renderFactorySlot = slotProps.renderFactorySlot
+      const SessionProvider = slotProps.SessionProvider
+      const panel = usePanelState()
+
+      const [data, setData] = React.useState({
+        phase: 'idle',
+        driverId: null,
+        project: null,
+        projects: [],
+        nodes: [],
+        edges: [],
+        error: null,
+      })
+      /** nodeId → { parentSessionId, childSessionId }（本页打开过的节点会话绑定）。 */
+      const [targets, setTargets] = React.useState({})
+      /** 正在等 session/open 的节点 id（同时只允许一个）。 */
+      const [openingNodeId, setOpeningNodeId] = React.useState(null)
+      /** nodeId → 打开会话的静态错误文本。 */
+      const [chatErrors, setChatErrors] = React.useState({})
+      const [reloadToken, setReloadToken] = React.useState(0)
+      const loadedDriverRef = React.useRef(null)
+      const openingRef = React.useRef(null)
+
+      // 数据层：打开覆盖层时读 driver session → project list → state（只读，不回写）。
+      React.useEffect(() => {
+        if (!panel.overlayOpen) return undefined
+        let cancelled = false
+        const load = async () => {
+          const driverId = currentDriverSessionId()
+          if (cancelled) return
+          if (driverId === null) {
+            diag.dataPhase = 'error'
+            diag.driverKnown = false
+            setData({
+              phase: 'error', driverId: null, project: null, projects: [], nodes: [], edges: [],
+              error: '没有 on-screen 会话：拿不到当前驱动会话 id，无法读取编排项目',
+            })
+            return
+          }
+          diag.driverKnown = true
+          diag.dataPhase = 'loading'
+          setData(previous => ({ ...previous, phase: 'loading', error: null }))
+
+          const listBody = await postJson(API.project, { sessionId: driverId, action: 'list' })
+          if (cancelled) return
+          if (listBody.ok !== true) {
+            diag.dataPhase = 'error'
+            setData({ phase: 'error', driverId, project: null, projects: [], nodes: [], edges: [], error: errorText(listBody) })
+            return
+          }
+          const projects = Array.isArray(listBody.data?.projects) ? listBody.data.projects : []
+          if (projects.length === 0) {
+            diag.dataPhase = 'empty'
+            setData({ phase: 'empty', driverId, project: null, projects: [], nodes: [], edges: [], error: null })
+            return
+          }
+          const project = projects[0]
+          const stateBody = await requestJson(
+            `${API.state}?sessionId=${encodeURIComponent(driverId)}&projectId=${encodeURIComponent(project.id)}`,
+            { method: 'GET', headers: { accept: 'application/json' } })
+          if (cancelled) return
+          if (stateBody.ok !== true) {
+            diag.dataPhase = 'error'
+            setData({ phase: 'error', driverId, project, projects, nodes: [], edges: [], error: errorText(stateBody) })
+            return
+          }
+          // driver 变了（用户在原生会话间切换后再开覆盖层）：上一 driver 的节点会话绑定不再适用。
+          if (loadedDriverRef.current !== null && loadedDriverRef.current !== driverId) {
+            setTargets({})
+            setChatErrors({})
+            setOpeningNodeId(null)
+            openingRef.current = null
+          }
+          loadedDriverRef.current = driverId
+          diag.dataPhase = 'ready'
+          setData({
+            phase: 'ready',
+            driverId,
+            project: stateBody.data?.project ?? project,
+            projects,
+            nodes: Array.isArray(stateBody.data?.nodes) ? stateBody.data.nodes : [],
+            edges: Array.isArray(stateBody.data?.edges) ? stateBody.data.edges : [],
+            error: null,
+          })
+        }
+        void load()
+        return () => { cancelled = true }
+      }, [panel.overlayOpen, reloadToken])
+
+      // 诊断镜像（只读调试快照；不写 console、不落盘）。
+      React.useEffect(() => {
+        diag.dataPhase = data.phase
+        diag.nodeCount = data.nodes.length
+        diag.projectName = data.project === null ? null : data.project.name
+      }, [data])
+
+      const selectedNode = panel.selectedNodeId === null
+        ? null
+        : data.nodes.find(node => node.id === panel.selectedNodeId) ?? null
+      const selectedTarget = panel.selectedNodeId === null ? null : targets[panel.selectedNodeId] ?? null
+      const selectedError = panel.selectedNodeId === null ? null : chatErrors[panel.selectedNodeId] ?? null
+      const selectedOpening = panel.selectedNodeId !== null && openingNodeId === panel.selectedNodeId
+
+      React.useEffect(() => {
+        diag.chatPhase = selectedOpening
+          ? 'opening'
+          : selectedError !== null
+            ? 'error'
+            : selectedTarget !== null
+              ? 'ready'
+              : 'idle'
+      }, [selectedOpening, selectedError, selectedTarget])
+
+      const selectNode = React.useCallback((node, tab) => {
+        if (node === null || node === undefined || typeof node.id !== 'string') return
+        dispatchPanel({ type: 'select', nodeId: node.id })
+        if (tab === 'detail') dispatchPanel({ type: 'set-tab', tab: 'detail' })
+      }, [])
+
+      /**
+       * 卡片/面板「对话」：选中节点 → 已有本 driver 的 chatSessionId 直接 retain（跳过请求），
+       * 否则 `POST session/open` 拿 child → 记 target（面板里的 PanelChatBody 负责 retain）。
+       */
+      const openNodeChat = React.useCallback((node) => {
+        if (node === null || node === undefined || typeof node.id !== 'string') return
+        const nodeId = node.id
+        dispatchPanel({ type: 'select', nodeId })
+        if (targets[nodeId] !== undefined) return
+        if (openingRef.current !== null) return
+        const driverId = data.driverId
+        const project = data.project
+        if (driverId === null || project === null) return
+        // 复用路径：节点已经由本 driver 建过 continuable 子会话（host 判据同款）。
+        if (typeof node.chatSessionId === 'string' && node.chatSessionId !== ''
+          && node.chatParentSessionId === driverId) {
+          setTargets(previous => ({ ...previous, [nodeId]: { parentSessionId: driverId, childSessionId: node.chatSessionId } }))
+          return
+        }
+        openingRef.current = nodeId
+        setOpeningNodeId(nodeId)
+        setChatErrors(previous => {
+          if (previous[nodeId] === undefined) return previous
+          const next = { ...previous }
+          delete next[nodeId]
+          return next
+        })
+        const open = async () => {
+          const body = await postJson(API.sessionOpen, {
+            sessionId: driverId,
+            projectId: project.id,
+            nodeId,
+          }, OPEN_TIMEOUT_MS)
+          openingRef.current = null
+          setOpeningNodeId(null)
+          if (body.ok !== true) {
+            const message = errorText(body)
+            pushDiagError('session-open', message)
+            setChatErrors(previous => ({ ...previous, [nodeId]: message }))
+            return
+          }
+          const parentSessionId = typeof body.data?.parentSessionId === 'string' && body.data.parentSessionId !== ''
+            ? body.data.parentSessionId
+            : driverId
+          const childSessionId = typeof body.data?.childSessionId === 'string' ? body.data.childSessionId : ''
+          if (childSessionId === '') {
+            const message = 'session/open: 响应缺少 data.childSessionId'
+            pushDiagError('session-open', message)
+            setChatErrors(previous => ({ ...previous, [nodeId]: message }))
+            return
+          }
+          setTargets(previous => ({ ...previous, [nodeId]: { parentSessionId, childSessionId } }))
+          // 回填本地节点记录（后续再选同一节点可直接 retain，不用再发请求）。
+          setData(previous => ({
+            ...previous,
+            nodes: previous.nodes.map(entry => entry.id === nodeId
+              ? { ...entry, chatSessionId: childSessionId, chatParentSessionId: parentSessionId }
+              : entry),
+          }))
+        }
+        void open()
+      }, [data.driverId, data.project, targets])
+
+      const refresh = React.useCallback(() => {
+        openingRef.current = null
+        setOpeningNodeId(null)
+        setReloadToken(value => value + 1)
+      }, [])
+
+      // 全局快捷键（只在本覆盖层打开且焦点不在输入框时生效）：
+      //   Esc  先收起面板（若可见），再关闭覆盖层（原型级联）；
+      //   O    切换面板（收起 ↔ 展开）。
+      React.useEffect(() => {
+        if (!panel.overlayOpen) return undefined
+        const onKeyDown = (event) => {
+          if (event.isComposing === true) return
+          const target = event.target
+          const typing = target instanceof Element && (
+            target.tagName === 'INPUT'
+            || target.tagName === 'TEXTAREA'
+            || target.tagName === 'SELECT'
+            || target.isContentEditable === true
+          )
+          if (typing) return
+          const state = getPanelSnapshot()
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            if (state.selectedNodeId !== null && state.open && !state.collapsed) {
+              dispatchPanel({ type: 'collapse' })
+              return
+            }
+            if (state.overlayOpen) dispatchPanel({ type: 'close-overlay' })
+            return
+          }
+          if (event.metaKey === true || event.ctrlKey === true || event.altKey === true) return
+          if (event.key === 'o' || event.key === 'O') {
+            event.preventDefault()
+            if (state.selectedNodeId === null) return
+            if (state.open && !state.collapsed) dispatchPanel({ type: 'collapse' })
+            else dispatchPanel({ type: 'expand' })
+          }
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => { window.removeEventListener('keydown', onKeyDown) }
+      }, [panel.overlayOpen])
+
+      if (!panel.overlayOpen) return null
+
+      const noSelection = panel.selectedNodeId === null
+      // 无选中：面板以 no-selection 空态显示（tabs 禁用）。选中后由 open/collapsed 决定隐藏。
+      const panelHidden = !noSelection && (!panel.open || panel.collapsed)
+      const fabVisible = !noSelection && panelHidden
+      const nodes = data.nodes
+      const projectName = data.project === null ? '未选择项目' : data.project.name
+
+      return h('div', {
+        className: 'orch-overlay',
+        'data-orch-surface': 'shell.overlay',
+        'data-surface': 'shell.overlay',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': '编排台',
+      },
+      h('style', null, OVERLAY_CSS),
+      h('header', { className: 'orch-toolbar', 'data-orch-toolbar': 'true' },
+        h('span', { className: 'orch-title' }, '编排台'),
+        h('span', { className: 'orch-sep', 'aria-hidden': 'true' }),
+        h('span', {
+          className: 'orch-project-name',
+          'data-orch-project': data.project === null ? '' : data.project.id,
+          title: projectName,
+        }, projectName),
+        data.nodes.length === 0
+          ? null
+          : h('span', { className: 'orch-count', 'data-orch-node-count': String(data.nodes.length) }, `${String(data.nodes.length)} 个节点`),
+        h('span', { style: { flex: 1 } }),
+        h('span', { className: 'orch-tools' },
+          h('button', { type: 'button', className: 'orch-btn', 'data-orch-tool': 'zoom-out', disabled: true, title: '缩小（Task 6 接入画布后启用）' }, svgIcon('minus', 12)),
+          h('span', { className: 'orch-zoom', 'data-orch-tool': 'zoom-label' }, '100%'),
+          h('button', { type: 'button', className: 'orch-btn', 'data-orch-tool': 'zoom-in', disabled: true, title: '放大（Task 6 接入画布后启用）' }, svgIcon('plus', 12)),
+          h('button', { type: 'button', className: 'orch-btn', 'data-orch-tool': 'fit', disabled: true, title: '适应画面（Task 6 接入画布后启用）' }, '适应'),
+          h('button', {
+            type: 'button',
+            className: 'orch-btn',
+            'data-orch-tool': 'refresh',
+            title: '重新读取项目与节点',
+            onClick: refresh,
+          }, svgIcon('refresh', 12), '刷新')),
+        h('button', {
+          type: 'button',
+          className: 'orch-btn orch-return',
+          'data-orch-act': 'back',
+          title: '关闭覆盖层，回到原生对话（Esc）',
+          onClick: () => dispatchPanel({ type: 'close-overlay' }),
+        }, svgIcon('back', 12), '返回对话')),
+      h('div', {
+        className: 'orch-stage',
+        'data-orch-stage': 'placeholder',
+        style: { paddingRight: panelHidden ? 24 : 436 },
+      },
+      h(Stage, {
+        data,
+        nodes,
+        selectedNodeId: panel.selectedNodeId,
+        targets,
+        openingNodeId,
+        chatErrors,
+        onRefresh: refresh,
+        onSelect: selectNode,
+        onOpenChat: openNodeChat,
+      })),
+      h(ChatFab, {
+        visible: fabVisible,
+        expanded: !panelHidden,
+        onExpand: () => dispatchPanel({ type: 'expand' }),
+      }),
+      h(ChatPanel, {
+        panel,
+        panelHidden,
+        selectedNode,
+        nodes,
+        target: selectedTarget,
+        opening: selectedOpening ? panel.selectedNodeId : null,
+        error: selectedError,
+        sessions,
+        SessionProvider,
+        renderFactorySlot,
+        onSetTab: (tab) => dispatchPanel({ type: 'set-tab', tab }),
+        onClose: () => dispatchPanel({ type: 'close-panel' }),
+        onCollapse: () => dispatchPanel({ type: 'collapse' }),
+        onOpenChat: () => { if (selectedNode !== null) openNodeChat(selectedNode) },
+      }))
+    }
+
+    // ───────────────────────── 侧栏底部入口 ─────────────────────────
+
+    /** 侧栏底部「编排台」入口（rail 宽度下只显示图标）。样式内联：覆盖层 CSS 只在覆盖层内生效。 */
+    function EntryButton(props) {
+      const wide = props !== null && typeof props === 'object' && props.wide === true
+      const panel = usePanelState()
+      const open = panel.overlayOpen
+      return h('button', {
+        'data-orch-entry': 'true',
+        'data-orch-entry-open': open ? 'true' : 'false',
+        type: 'button',
+        title: open ? '关闭编排台覆盖层' : '打开编排台覆盖层',
         'aria-pressed': open,
-        onClick: () => { u5SetOpen(!u5.open) },
+        onClick: () => { dispatchPanel({ type: 'toggle-overlay' }) },
         style: {
           display: 'inline-flex', alignItems: 'center', justifyContent: wide ? 'flex-start' : 'center',
           gap: 8, width: wide ? '100%' : 36, height: wide ? 42 : 36,
           margin: wide ? '8px 0 0' : '0', padding: wide ? '0 10px 0 8px' : 0,
           border: 'none', borderRadius: wide ? 12 : 999,
-          background: open ? 'var(--dsw-alias-interactive-bg-hover)' : 'transparent',
-          color: 'var(--dsw-alias-text-primary, #1f1f1f)',
+          background: open ? 'var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.06))' : 'transparent',
+          color: 'var(--dsw-alias-label-primary, #1f1f1f)',
           font: 'inherit', fontSize: 14, cursor: 'pointer', overflow: 'hidden',
         },
       },
@@ -1213,371 +1209,209 @@ window.__ModuleLoader__.load({
         : null)
     }
 
-    /**
-     * 全屏覆盖层：顶栏（标题 + 实例数 + 关闭）、画布视口（背景拖拽平移、滚轮缩放）、
-     * 世界层里三张节点卡片。画布固定在 `fixed inset:0`，取代工作区。
-     *
-     * 交互边界：卡片内的滚轮/指针事件一律留给原生 Chat（缩放与平移只在卡片之外触发），
-     * 这样「平移/缩放画布」不会吃掉 Chat 的滚动与输入。
-     */
-    function U5Overlay(props) {
-      const sessions = props.sessions
-      const renderSlot = props.renderSlot
-      const SessionProvider = props.SessionProvider
-      useU5Version()
-      const open = u5.open
-      const [view, setView] = React.useState({ x: 32, y: 24, scale: 1 })
-      const [dragging, setDragging] = React.useState(false)
-      const viewportRef = React.useRef(null)
-      const dragRef = React.useRef(null)
-
-      // Esc 关闭（用户复测步骤 1/6）。
-      React.useEffect(() => {
-        if (!open) return undefined
-        const onKey = (event) => {
-          if (event.key === 'Escape') u5SetOpen(false)
-        }
-        window.addEventListener('keydown', onKey)
-        return () => { window.removeEventListener('keydown', onKey) }
-      }, [open])
-
-      // 滚轮缩放：卡片内滚轮不拦截（交给原生 Chat 滚动），卡片外以光标为锚点缩放。
-      React.useEffect(() => {
-        if (!open) return undefined
-        const element = viewportRef.current
-        if (element === null) return undefined
-        const onWheel = (event) => {
-          const target = event.target
-          if (target instanceof Element && target.closest('[data-orch-u5="card"]') !== null) return
-          event.preventDefault()
-          const rect = element.getBoundingClientRect()
-          const pointerX = event.clientX - rect.left
-          const pointerY = event.clientY - rect.top
-          setView((previous) => {
-            const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12
-            const scale = Math.min(U5_SCALE_MAX, Math.max(U5_SCALE_MIN, previous.scale * factor))
-            if (scale === previous.scale) return previous
-            const worldX = (pointerX - previous.x) / previous.scale
-            const worldY = (pointerY - previous.y) / previous.scale
-            return { scale, x: pointerX - worldX * scale, y: pointerY - worldY * scale }
-          })
-        }
-        element.addEventListener('wheel', onWheel, { passive: false })
-        return () => { element.removeEventListener('wheel', onWheel) }
-      }, [open])
-
-      // 背景拖拽平移（起点不在卡片/顶栏内，避免抢走 Chat 的指针事件）。
-      React.useEffect(() => {
-        if (!dragging) return undefined
-        const onMove = (event) => {
-          const drag = dragRef.current
-          if (drag === null || event.pointerId !== drag.pointerId) return
-          setView((previous) => ({
-            ...previous,
-            x: drag.originX + (event.clientX - drag.startX),
-            y: drag.originY + (event.clientY - drag.startY),
-          }))
-        }
-        const onEnd = (event) => {
-          const drag = dragRef.current
-          if (drag === null || event.pointerId !== drag.pointerId) return
-          dragRef.current = null
-          setDragging(false)
-        }
-        window.addEventListener('pointermove', onMove)
-        window.addEventListener('pointerup', onEnd)
-        window.addEventListener('pointercancel', onEnd)
-        return () => {
-          window.removeEventListener('pointermove', onMove)
-          window.removeEventListener('pointerup', onEnd)
-          window.removeEventListener('pointercancel', onEnd)
-        }
-      }, [dragging])
-
-      if (!open) return null
-
-      const onPointerDown = (event) => {
-        if (event.button !== 0) return
-        const target = event.target
-        if (target instanceof Element) {
-          if (target.closest('[data-orch-u5="card"]') !== null) return
-          if (target.closest('[data-orch-u5="toolbar"]') !== null) return
-        }
-        event.preventDefault()
-        dragRef.current = {
-          pointerId: event.pointerId,
-          startX: event.clientX,
-          startY: event.clientY,
-          originX: view.x,
-          originY: view.y,
-        }
-        setDragging(true)
-      }
-
-      const summary = u5Instances()
-      const worldStyle = {
-        position: 'absolute', left: 0, top: 0,
-        width: U5_CARD_WIDTH * U5_NODES.length + 40 * (U5_NODES.length + 1),
-        height: U5_CARD_HEIGHT + 120,
-        transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
-        transformOrigin: '0 0',
-        willChange: 'transform',
-      }
-
-      return h('div', {
-        'data-orch-u5': 'root',
-        role: 'dialog',
-        'aria-modal': 'true',
-        'aria-label': '编排台画布（U5 实验）',
-        style: {
-          position: 'fixed', inset: 0, zIndex: 1000,
-          display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0,
-          background: 'var(--dsw-alias-bg-base, #ffffff)',
-          color: LABEL, font: '13px/1.5 system-ui, sans-serif',
-          pointerEvents: 'auto',
-        },
-      },
-      h('div', {
-        'data-orch-u5': 'toolbar',
-        style: {
-          flex: 'none', height: 48, display: 'flex', alignItems: 'center', gap: 12,
-          padding: '0 16px', borderBottom: BORDER,
-          background: 'var(--dsw-alias-bg-base, #ffffff)',
-        },
-      },
-      h('span', { style: { fontWeight: 600 } }, '编排台 U5 · shell.overlay 画布'),
-      h('span', {
-        'data-orch-u5': 'instances',
-        style: {
-          font: '11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace', color: MUTED,
-        },
-      }, `U5 instances: ${summary.chat} / overlays ${summary.overlays}`),
-      h('span', { style: { flex: 1 } }),
-      h('span', { style: { fontSize: 11, color: MUTED } }, '背景拖拽平移 · 滚轮缩放（卡片内滚轮=Chat 滚动）'),
-      h('button', {
-        'data-orch-u5': 'reset-view',
-        type: 'button',
-        onClick: () => { setView({ x: 32, y: 24, scale: 1 }) },
-        style: {
-          padding: '4px 10px', borderRadius: 8, cursor: 'pointer', font: '12px/1 system-ui, sans-serif',
-          border: BORDER, background: 'var(--dsw-alias-bg-base, #ffffff)', color: LABEL,
-        },
-      }, '重置视图'),
-      h('button', {
-        'data-orch-u5': 'close',
-        type: 'button',
-        title: '关闭覆盖层（Esc）',
-        onClick: () => { u5SetOpen(false) },
-        style: {
-          padding: '4px 12px', borderRadius: 8, cursor: 'pointer', font: '12px/1 system-ui, sans-serif',
-          border: BORDER, background: 'var(--dsw-alias-bg-base, #ffffff)', color: LABEL,
-        },
-      }, '关闭')),
-      h('div', {
-        'data-orch-u5': 'viewport',
-        ref: viewportRef,
-        onPointerDown,
-        style: {
-          position: 'relative', flex: 1, minHeight: 0, overflow: 'hidden',
-          cursor: dragging ? 'grabbing' : 'grab', touchAction: 'none',
-          background: 'var(--dsw-alias-bg-base, #ffffff)',
-          backgroundImage: 'radial-gradient(var(--dsw-alias-border-l2, #e0e0e0) 1px, transparent 1px)',
-          backgroundSize: '24px 24px',
-        },
-      },
-      h('div', { 'data-orch-u5': 'world', style: worldStyle },
-        U5_NODES.map((node, index) => h('div', {
-          key: node.nodeId,
-          style: {
-            position: 'absolute',
-            left: 40 + index * (U5_CARD_WIDTH + 40),
-            top: 40,
-            width: U5_CARD_WIDTH,
-            height: U5_CARD_HEIGHT,
-          },
-        },
-        h(U5Card, {
-          nodeId: node.nodeId,
-          sessions,
-          renderSlot,
-          SessionProvider,
-        }))))))
-    }
-
-    // 模块级 `sessions`（tab 体 retain 用）；apply 时从 ctx 取一次。
-    let sessions
-    // `uiSession` 服务（U5 读当前 on-screen 会话 id 用）；组合里晚就绪时由 ctx.inject 等它。
-    let uiSessionService
-    // 右栏服务的惰性引用：它可能在组合里晚于本插件就绪（或用 ctx.inject 等它）。
-    let sidebarRightService
-
-    function getSidebarRight() {
-      return sidebarRightService
-    }
+    // ───────────────────────── 覆盖层 CSS（照原型 v0.4；token 优先，字面值仅 fallback）─────────────────────────
+    const OVERLAY_CSS = `
+.orch-overlay{
+  --orch-bg:var(--dsw-alias-bg-base,#ffffff);
+  --orch-surface:var(--dsw-alias-bg-layer-1,#ffffff);
+  --orch-border:var(--dsw-alias-border-l1,#e7e7e2);
+  --orch-border-strong:var(--dsw-alias-border-l2,#d5d5cf);
+  --orch-text:var(--dsw-alias-label-primary,#1f1f1f);
+  --orch-text-2:var(--dsw-alias-label-secondary,#5f6368);
+  --orch-text-3:color-mix(in srgb,var(--dsw-alias-label-secondary,#5f6368) 62%,transparent);
+  --orch-accent:var(--dsw-alias-brand-primary,#4d6bfe);
+  --orch-accent-soft:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 12%,transparent);
+  --orch-green:var(--dsw-alias-state-success-primary,#1f9d55);
+  --orch-green-soft:color-mix(in srgb,var(--dsw-alias-state-success-primary,#1f9d55) 13%,transparent);
+  --orch-amber:var(--dsw-alias-state-warn-primary,#8a4f08);
+  --orch-amber-soft:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#8a4f08) 14%,transparent);
+  --orch-red:var(--dsw-alias-state-error-primary,#d64545);
+  --orch-red-soft:color-mix(in srgb,var(--dsw-alias-state-error-primary,#d64545) 12%,transparent);
+  --orch-slate:var(--dsw-alias-state-idle-primary,#64748b);
+  --orch-slate-soft:color-mix(in srgb,var(--dsw-alias-state-idle-primary,#64748b) 14%,transparent);
+  --orch-violet:var(--dsw-alias-brand-primary,#7b61ff);
+  --orch-violet-soft:color-mix(in srgb,var(--dsw-alias-brand-primary,#7b61ff) 12%,transparent);
+  position:fixed;inset:0;z-index:1000;display:flex;flex-direction:column;
+  min-width:0;min-height:0;background:var(--orch-bg);color:var(--orch-text);
+  font-size:13px;line-height:1.5;pointer-events:auto;
+}
+.orch-toolbar{flex:none;display:flex;align-items:center;gap:10px;height:48px;padding:0 16px;
+  border-bottom:1px solid var(--orch-border);background:var(--orch-bg)}
+.orch-title{font-size:14px;font-weight:600;letter-spacing:.01em}
+.orch-sep{width:1px;height:18px;background:var(--orch-border)}
+.orch-project-name{font-size:12px;color:var(--orch-text-2);max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.orch-count{font-size:11px;color:var(--orch-text-3);font-variant-numeric:tabular-nums}
+.orch-tools{display:flex;align-items:center;gap:4px}
+.orch-zoom{font-size:10.5px;color:var(--orch-text-2);min-width:40px;text-align:center;font-variant-numeric:tabular-nums}
+.orch-btn{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:8px;
+  border:1px solid var(--orch-border);background:var(--orch-surface);color:var(--orch-text-2);
+  font:inherit;font-size:11px;line-height:16px;cursor:pointer;white-space:nowrap}
+.orch-btn:hover{color:var(--orch-text);border-color:var(--orch-border-strong)}
+.orch-btn:disabled{opacity:.5;cursor:not-allowed}
+.orch-return:hover{color:var(--orch-text)}
+.orch-stage{position:relative;flex:1;min-height:0;overflow:auto;background:var(--orch-bg);
+  background-image:radial-gradient(color-mix(in srgb,var(--dsw-alias-border-l2,#d5d5cf) 80%,transparent) 1px,transparent 1px);
+  background-size:24px 24px}
+.orch-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(268px,1fr));gap:18px;
+  align-content:start;padding:28px 24px 24px}
+.orch-card{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px 13px;border-radius:12px;
+  border:1px solid var(--orch-border);background:var(--orch-surface);box-shadow:0 1px 2px rgba(16,24,40,.04);
+  cursor:pointer;transition:border-color .12s,box-shadow .12s,transform .12s;text-align:left}
+.orch-card:hover{border-color:var(--orch-border-strong);box-shadow:0 8px 20px rgba(16,24,40,.08);transform:translateY(-1px)}
+.orch-card.selected{border-color:transparent;outline:2px solid var(--orch-accent);outline-offset:1px}
+.orch-card:focus-visible{outline:2px solid var(--orch-accent);outline-offset:2px}
+.orch-card-head{display:flex;align-items:center;gap:8px;min-width:0}
+.orch-kindicon{width:22px;height:22px;flex:none;border-radius:6px;display:flex;align-items:center;justify-content:center}
+.orch-card-name{flex:1;min-width:0;font-size:13px;font-weight:600;color:var(--orch-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.orch-chip{font-size:10px;line-height:16px;padding:0 6px;border-radius:20px;font-weight:600;white-space:nowrap;flex:none}
+.orch-chip-slate{background:var(--orch-slate-soft);color:var(--orch-slate)}
+.orch-chip-accent{background:var(--orch-accent-soft);color:var(--orch-accent)}
+.orch-chip-green{background:var(--orch-green-soft);color:var(--orch-green)}
+.orch-chip-amber{background:var(--orch-amber-soft);color:var(--orch-amber)}
+.orch-chip-red{background:var(--orch-red-soft);color:var(--orch-red)}
+.orch-card-intent{margin:0;font-size:11.5px;line-height:1.55;color:var(--orch-text-2);
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.orch-card-meta{font-size:10.5px;color:var(--orch-text-3);font-variant-numeric:tabular-nums}
+.orch-card-acts{display:flex;gap:6px;margin-top:2px;opacity:.78;transition:opacity .12s}
+.orch-card:hover .orch-card-acts,.orch-card.selected .orch-card-acts,.orch-card:focus-visible .orch-card-acts{opacity:1}
+.orch-card[data-chat="ready"] .orch-act-chat{background:var(--orch-accent-soft);color:var(--orch-accent);border-color:transparent}
+.orch-card[data-chat="opening"] .orch-act-chat{opacity:.6;cursor:progress}
+.orch-card[data-chat="error"] .orch-act-chat{background:var(--orch-red-soft);color:var(--orch-red);border-color:transparent}
+.orch-act{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:6px;
+  border:1px solid var(--orch-border);background:transparent;color:var(--orch-text-2);
+  font:inherit;font-size:11px;line-height:17px;cursor:pointer}
+.orch-act:hover{background:var(--orch-accent-soft);color:var(--orch-accent);border-color:transparent}
+.orch-state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+  padding:96px 24px 48px;text-align:center;font-size:12.5px;line-height:1.7;color:var(--orch-text-2)}
+.orch-state strong{font-size:13px;font-weight:600;color:var(--orch-text)}
+.orch-state .orch-btn{margin-top:4px}
+.orch-panel{position:absolute;right:16px;top:70px;bottom:16px;width:404px;z-index:40;
+  display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;
+  background:var(--orch-surface);border:1px solid var(--orch-border);border-radius:14px;
+  box-shadow:0 18px 48px rgba(16,24,40,.16);transition:opacity .16s,transform .16s}
+.orch-panel.orch-hidden{opacity:0;transform:translateY(8px) scale(.98);pointer-events:none}
+.orch-panel.orch-no-selection .orch-cp-tabs{opacity:.35;pointer-events:none}
+.orch-cp-head{display:flex;align-items:flex-start;gap:8px;padding:11px 12px 9px;border-bottom:1px solid var(--orch-border);flex:none}
+.orch-cp-head .orch-kindicon{width:24px;height:24px;border-radius:7px;margin-top:0}
+.orch-cp-title{flex:1;min-width:0}
+.orch-cp-title h3{margin:0;font-size:13px;font-weight:650;line-height:18px;color:var(--orch-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.orch-cp-sub{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;font-size:10.5px;color:var(--orch-text-3)}
+.orch-cp-badge{flex:none;align-self:flex-start;margin-top:1px;font-size:9.5px;line-height:15px;padding:0 6px;
+  border-radius:5px;background:var(--orch-green-soft);color:var(--orch-green);font-weight:650;letter-spacing:.02em}
+.orch-cp-btn{width:24px;height:24px;flex:none;display:flex;align-items:center;justify-content:center;
+  border:none;border-radius:6px;background:transparent;color:var(--orch-text-3);cursor:pointer;padding:0}
+.orch-cp-btn:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary,#1f1f1f) 6%,transparent);color:var(--orch-text)}
+.orch-cp-tabs{display:flex;align-items:center;gap:2px;padding:7px 10px 0;flex:none}
+.orch-cptab{font:inherit;font-size:11.5px;line-height:18px;padding:4px 10px;border-radius:6px;border:none;
+  background:transparent;color:var(--orch-text-2);cursor:pointer}
+.orch-cptab.on{background:var(--orch-slate-soft);color:var(--orch-text);font-weight:600}
+.orch-cptab:disabled{cursor:not-allowed}
+.orch-cp-hint{font-size:10px;color:var(--orch-text-3);padding-right:2px;white-space:nowrap}
+.orch-cp-chat{flex:1;min-height:0;display:flex;overflow:hidden;background:var(--orch-surface)}
+.orch-native-chat{display:flex;width:100%;height:100%;min-width:0;min-height:0}
+.orch-cp-body{flex:1;min-height:0;overflow:auto;padding:12px}
+.orch-cp-body::-webkit-scrollbar{width:8px}
+.orch-cp-body::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--dsw-alias-label-primary,#1f1f1f) 14%,transparent);border-radius:8px}
+.orch-cp-placeholder{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:6px;padding:18px;text-align:center;font-size:12px;line-height:1.65;color:var(--orch-text-2);overflow-wrap:anywhere}
+.orch-cp-placeholder strong{font-size:12.5px;font-weight:600;color:var(--orch-text)}
+.orch-detail{display:flex;flex-direction:column;gap:14px}
+.orch-dsec{display:flex;flex-direction:column;gap:6px}
+.orch-dsec-h{font-size:10.5px;font-weight:650;color:var(--orch-text-3);letter-spacing:.06em;text-transform:uppercase}
+.orch-kv{display:grid;grid-template-columns:70px 1fr;gap:6px;font-size:11.5px;line-height:1.6}
+.orch-kv .k{color:var(--orch-text-3)}
+.orch-kv .v{min-width:0;color:var(--orch-text-2);word-break:break-word}
+.orch-check{display:flex;gap:6px;font-size:11.5px;line-height:1.6;color:var(--orch-text-2)}
+.orch-check .b{flex:none;color:var(--orch-green)}
+.orch-scopelist{display:flex;flex-direction:column;gap:3px}
+.orch-scopelist code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;width:fit-content;max-width:100%;
+  overflow-wrap:anywhere;background:var(--orch-slate-soft);padding:2px 6px;border-radius:5px;color:var(--orch-text-2)}
+.orch-note{font-size:11.5px;line-height:1.6;color:var(--orch-text-2)}
+.orch-note code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;background:var(--orch-slate-soft);padding:1px 4px;border-radius:4px}
+.orch-approve{display:inline-flex;align-items:center;gap:5px;align-self:flex-start;padding:4px 12px;border-radius:7px;
+  border:1px solid var(--orch-border);background:var(--orch-surface);color:var(--orch-text-2);
+  font:inherit;font-size:11px;cursor:not-allowed;opacity:.55}
+.orch-fab{position:absolute;right:16px;bottom:70px;width:46px;height:46px;border-radius:14px;z-index:45;
+  display:none;align-items:center;justify-content:center;background:var(--orch-surface);
+  border:1px solid var(--orch-border);box-shadow:0 12px 28px rgba(16,24,40,.18);color:var(--orch-accent);cursor:pointer;padding:0}
+.orch-fab.show{display:flex}
+.orch-fab:hover{box-shadow:0 18px 48px rgba(16,24,40,.2)}
+.orch-fab-dot{position:absolute;top:8px;right:9px;width:7px;height:7px;border-radius:50%;background:var(--orch-amber)}
+.orch-fab svg{width:20px;height:20px}
+@media (prefers-reduced-motion:reduce){.orch-panel,.orch-card{transition:none}}
+`
 
     return {
-      // 顶层只依赖画布必需的服务（slots/sessions），保证任何组合下画布都能加载；
-      // 右栏相关服务用 ctx.inject 等就绪（官方 ui-subagent 同款），缺失时只是没有右栏 tab。
+      // 只依赖画布必需的服务；`uiSession` 可能晚就绪，用 ctx.inject 等它（官方 ui-subagent 同款）。
       inject: ['slots', 'sessions'],
       apply(ctx) {
         sessions = ctx.get('sessions')
 
-        ctx.inject(['sidebarRight'], (scope) => scope.effect(() => {
-          sidebarRightService = scope.sidebarRight
-          return () => { sidebarRightService = undefined }
-        }, 'orchestrator: sidebarRight reference'))
-
-        // U5：当前 on-screen 会话 id 的唯一来源（`ctx.uiSession.adapter.current`）。
-        // 与官方 ui-sidebar-right 同款；服务晚就绪时 ctx.inject 会等它，缺失时只是创建按钮报错。
         ctx.inject(['uiSession'], (scope) => scope.effect(() => {
           uiSessionService = scope.uiSession
           return () => { uiSessionService = undefined }
         }, 'orchestrator: uiSession reference'))
 
-        // chain 条目在注册时就必须带 select（SlotCore 校验），且按 priority 升序选举：
-        // -100 排在 ui-subagent 的只读 composer（-10）之前；但只有当 owner 的 sessionId
-        // 正在显示编排台时 selectComposer 才会当选，所以不会跨 Session 抢占 composer。
-        const installComposerChain = () => ctx.slots.inject('conversation.composer', () => ctx.slots.register({
-          name: 'conversation.composer',
-          priority: -100,
-          select: selectComposer,
-        }, ComposerTakeover))
-
-        // 已挂载的编排台视图 Session 集合：首个 mount 注册 chain，最后一个 unmount 注销。
-        // 实践中注册的 conversation.view 只会在主对话里渲染，所以集合大小是 0/1；
-        // 引用计数保证重复 mount 时不会重复注册。
-        let uninstallChain = null
-        claimComposer = (sessionId) => {
-          if (typeof sessionId !== 'string' || sessionId === '') return () => {}
-          activeSessions.add(sessionId)
-          if (activeSessions.size === 1) {
-            try {
-              uninstallChain = installComposerChain()
-              composerChainInstalled = true
-            } catch {
-              // chain 注册失败也不能白屏：VIEW_CSS 仍会隐藏宿主 composer；诊断块显示「关」。
-              uninstallChain = null
-              composerChainInstalled = false
-            }
-          }
-          let released = false
-          return () => {
-            if (released) return
-            released = true
-            activeSessions.delete(sessionId)
-            if (activeSessions.size > 0) return
-            const uninstall = uninstallChain
-            uninstallChain = null
-            composerChainInstalled = false
-            if (uninstall !== null) uninstall()
-          }
-        }
-
-        // 右栏 tab 的三件注册都等在 sidebarRightTabs 就绪后做（组合里没有右栏时整个跳过）。
-        ctx.inject(['sidebarRightTabs'], (scope) => {
-          // 1) 右栏 tab 类型（页面型：无 patterns/canOpen，openTab 按 kind 打开）。
-          scope.effect(() => scope.sidebarRightTabs.register({
-            id: ID,
-            kind: TAB_KIND,
-            title: () => TAB_TITLE,
-          }), 'orchestrator: right sidebar chat tab type')
-
-          // 2) 右栏 tab 体（keyed slot，key=tab 类型的 id）；children 声明让渲染器注入
-          //    SessionProvider/renderSlot（见文件头证据）。
-          scope.effect(() => scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({
-            name: 'sidebar.right.pane.tab',
-            key: ID,
-            children: { [CHAT_SLOT]: { kind: 'single', scope: 'session' } },
-          }, (tabProps) => h(P0ErrorBoundary, null, h(ChatTabBody, { ...tabProps, sessions })))), 'orchestrator: right sidebar chat tab body')
-
-          // 3) 自注册的 conversation slot：照官方 sidebar-chat，在右栏 factory 树之外
-          //    渲染宿主 `conversation.content`（不会触发递归保护）。
-          scope.effect(() => scope.slots.inject(CHAT_SLOT, () => scope.slots.register({
-            name: CHAT_SLOT,
-          }, (panelProps) => h(P0ErrorBoundary, null, h(ConversationPanel, panelProps)))), 'orchestrator: right sidebar conversation')
-        })
-
-        // 4) 编排台视图（画布）；套一层 error boundary：任何渲染异常都显示到画布上（不白屏）。
-        ctx.effect(() => ctx.slots.inject('conversation.view', () => ctx.slots.register({
-          name: 'conversation.view',
-          id: VIEW_ID,
-          order: 20,
-          label: () => '编排台',
-        }, (viewProps) => h(P0ErrorBoundary, null,
-          h(OrchestratorView, { ...viewProps, sessions, getSidebarRight })))), 'orchestrator: conversation.view')
-
-        // 5) U5：侧栏底部入口（list slot，owner props 只有 `{ wide }`）。
+        // 1) 侧栏底部「编排台」入口（list slot，owner props 只有 `{ wide }`）。
         ctx.effect(() => ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
           name: 'sidebar.footer.action',
-          id: U5_TOGGLE_ID,
+          id: ENTRY_ID,
           order: 40,
-        }, (toggleProps) => h(U5Toggle, toggleProps))), 'orchestrator: u5 sidebar footer toggle')
+        }, (entryProps) => h(EntryButton, entryProps))), 'orchestrator: sidebar footer entry')
 
-        // 6) U5：`shell.overlay` 全屏画布（root 作用域 list slot，位于 conversation factory 树外）。
-        //    `children` 声明是这个 entry 被注入 `SessionProvider`/`renderSlot` 的唯一前提：
-        //    `scoped-slots.tsx` 的 standardKit 只在 entry.children 里出现非 root 作用域时
-        //    才注入 SessionProvider（:623-641），而 renderSlot 在声明 children 后注入（:590）。
+        // 2) `shell.overlay` 全屏覆盖层（root 作用域 list slot，位于 conversation factory 树外）。
+        //    `children` 声明是这个 entry 被注入 `SessionProvider` 的唯一前提：
+        //    `scoped-slots.tsx` 的 standardKit 只在 entry.children 里出现非 root 作用域时才注入
+        //    SessionProvider；声明 children 即注入 renderSlot；renderFactorySlot 对所有 entry
+        //    都注入。该子槽只为注入而声明，不在 UI 里渲染（面板直接 renderFactorySlot）。
         ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
-          id: U5_OVERLAY_ID,
+          id: OVERLAY_ID,
           order: 200,
-          children: { [U5_CHAT_SLOT]: { kind: 'single', scope: 'session' } },
-        }, (overlayProps) => h(U5OverlayBoundary, null,
-          h(U5Overlay, { ...overlayProps, sessions })))), 'orchestrator: u5 overlay canvas')
+          children: { [ANCHOR_SLOT]: { kind: 'single', scope: 'session' } },
+        }, (overlayProps) => h(OverlayBoundary, null,
+          h(OverlayRoot, { ...overlayProps, sessions })))), 'orchestrator: shell overlay')
 
-        // 7) U5：卡片内会话作用域 Chat 子 slot（由上面的 children 声明，和 E 的 tab body 同款）。
-        //    它拿到 session 标准 kit（useSession/useConversation），再复用 E 的 ConversationPanel
-        //    渲染宿主 `conversation.content` factory。
-        ctx.effect(() => ctx.slots.inject(U5_CHAT_SLOT, () => ctx.slots.register({
-          name: U5_CHAT_SLOT,
-        }, (panelProps) => h(ConversationPanel, panelProps))), 'orchestrator: u5 overlay conversation')
-
-        window.__orchP0 = {
-          version: '0.0.0-p0e',
-          view: VIEW_ID,
-          tabKind: TAB_KIND,
-          // 后续探针挂载点：报告当前是否处于「编排台视图接管 composer」状态。
-          composerOwned: () => activeSessions.size > 0,
-          // chain 是否真的注册成功（与 composerOwned 区分；失败时靠 CSS 兜底）。
-          composerRegistered: () => composerChainInstalled,
-          // E 方案诊断：选择/右栏 tab 状态；节点会话 id 只在内存（不打印、不落盘）。
-          diag: () => ({ ...diag }),
-          // P0-3 通道探针结果（点击画布左下角按钮后原地更新；只含 status/via/error）。
-          channel: channelProbe,
-          selection: () => (selectionState.value === null ? null : { ...selectionState.value }),
-          openChat: () => { getSidebarRight()?.openTab?.(TAB_KIND) },
+        // 3) P1 诊断（临时；Task 8 再决定去留）。只暴露布尔/名称/节点 id，不暴露会话 id。
+        window.__orchP1 = {
+          version: '0.1.0-p1',
+          entryId: ENTRY_ID,
+          overlayId: OVERLAY_ID,
+          state: () => {
+            const state = panelStore.state
+            return {
+              surface: 'shell.overlay',
+              overlayOpen: state.overlayOpen,
+              selectedNodeId: state.selectedNodeId,
+              open: state.open,
+              collapsed: state.collapsed,
+              tab: state.tab,
+              panelVisible: state.selectedNodeId === null || (state.open && !state.collapsed),
+              dataPhase: diag.dataPhase,
+              projectName: diag.projectName,
+              nodeCount: diag.nodeCount,
+              driverKnown: diag.driverKnown,
+              chatPhase: describeChatPhase(),
+              hasReference: diag.hasReference,
+              errorCount: diag.errors.length,
+            }
+          },
+          panel: () => {
+            const state = panelStore.state
+            return {
+              open: state.open,
+              collapsed: state.collapsed,
+              tab: state.tab,
+              node: state.selectedNodeId,
+              surface: 'shell.overlay',
+              nativeChat: true,
+              approval: 'placeholder',
+            }
+          },
+          dispatch: (action) => dispatchPanel(action),
+          errors: diag.errors,
         }
-        window.__orchP0.pluginId = ID
-
-        // U5 诊断（临时）：`state()/instances()/errors` + 打开/关闭入口。
-        // 只暴露 childId 前 6 位 prefix；不写 console、不落盘。
-        window.__orchU5 = {
-          version: '0.0.0-u5',
-          overlayId: U5_OVERLAY_ID,
-          toggleId: U5_TOGGLE_ID,
-          open: () => { u5SetOpen(true) },
-          close: () => { u5SetOpen(false) },
-          state: () => ({
-            open: u5.open,
-            instances: u5Instances(),
-            nodes: u5NodeStates.map((node) => ({
-              nodeId: node.nodeId,
-              phase: node.phase,
-              hasChild: node.childId !== null,
-              mounted: node.mounted,
-              chatMounted: node.chatMounted,
-            })),
-            errors: u5.errors.length,
-          }),
-          instances: () => u5NodeStates.map((node) => ({
-            nodeId: node.nodeId,
-            childIdPrefix: node.childId === null ? null : node.childId.slice(0, 6),
-            mounted: node.mounted,
-            chatMounted: node.chatMounted,
-            error: node.chatError ?? node.error,
-          })),
-          errors: u5.errors,
-        }
+        window.__orchP1.pluginId = ID
       },
     }
   },
