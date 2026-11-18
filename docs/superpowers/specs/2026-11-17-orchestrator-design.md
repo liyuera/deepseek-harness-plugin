@@ -1199,7 +1199,7 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 
 ### 11.10 详情 tab 与唯一审批面
 
-> **v0.4.0（U5）**：详情 tab 位于**悬浮面板内**（与「对话」并列，§11.9），是审批的唯一入口。P1 先只读渲染 + 审批动作占位（原型 `data-approval="placeholder"`），P2 接 `sys:plan-approval-v*` 与真实审批 action。
+> **v0.4.0（U5）**：详情 tab 位于**悬浮面板内**（与「对话」并列，§11.9），是审批的唯一入口。P1 只读渲染；**P2 已接** `sys:plan-approval-v*` 与真实审批 action：选中的是计划门禁且项目 `awaiting-approval` 时，审批区渲染 planVersion、节点/叶子数、checks 全量、写范围并集、首波节点、attempts/token 估算、风险项，以及「批准计划 / 驳回（理由）」动作；请求走 `POST /api/orchestrator/action`，带 `expectedVersion=planVersion`，成功后刷新 state。
 
 详情 tab 是**所有人工动作的唯一入口**（右键菜单只做视图操作）。区块顺序：
 

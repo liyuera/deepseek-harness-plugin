@@ -1,6 +1,6 @@
 # @liyuera/dsh-orchestrator
 
-DSH 的「编码长任务编排」可视化面：左栏一级面板「编排台」里的无限画布、节点详情与**原生 DSH Chat** 悬浮面板。P1 只做**画布与视图**——领域/存储、节点树读写入口、画布骨架、悬浮面板里的原生 Chat、详情（审批占位）、DX/AX/i18n；执行引擎、计划审批的真实动作在 P2/P3。
+DSH 的「编码长任务编排」可视化面：左栏一级面板「编排台」里的无限画布、节点详情与**原生 DSH Chat** 悬浮面板。P1 交付**画布与视图**（领域/存储、节点树读写、画布、原生 Chat、DX/AX/i18n）；P2 交付**计划闭环**（`orch_scan` / `orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 人工审批门禁与详情审批面）。执行引擎在 P3。
 
 设计冻结：`docs/superpowers/specs/2026-11-17-orchestrator-design.md`（**v0.5.0**：kind 契约 / 能力 / 确定性状态机），原型与截图在 `docs/superpowers/mocks/`（原型 **v0.5.0**）。画布 v0.5 增量（去层级刻度、kind[·cat]、attempt/停滞、待人工强提醒）按 spec §11.18；其余视觉仍与 v0.4/v0.3 冻结面一致。
 
@@ -14,7 +14,7 @@ dsh plugin --profile desktop add link:/Users/liyu/Documents/www/DeepSeek/deepsee
 
 本包名 `@liyuera/dsh-orchestrator`，`package.json#dsh.bundle.patch` → `cordis.patch.yml` 插入插件本体 `orchestrator`。本包**未发布 npm**，目前只支持本地 `link:` 安装（开发即改即生效）。
 
-安装/更新后：
+安装/更新后（P2 host 新增 `orch_scan`/`orch_plan` 工具与 `/api/orchestrator/action` 路由，**必须重启 DSH**）：
 
 - **host 半边改动（例如 P1 收尾删除 `orch_p0_probe` 工具与 `/orchestrator-p0/*` 路由）必须退出重开 DSH**——host 只在应用启动时装配；
 - 只改 client 半边（`client.js`）时，**刷新 GUI（Cmd+R）**即可。
@@ -35,9 +35,10 @@ dsh plugin --profile desktop add link:/Users/liyu/Documents/www/DeepSeek/deepsee
 ## 能力（P1 范围）
 
 - **画布**：24k×18k 无限画布、点阵网格；树布局（v0.5 起**不再画层级参考线/列标题**，深度只决定缩进；卡片 268、水平 84、垂直 26、自适应实测高）；六态（default/hover/active/disabled/loading/focused）+ 选中三轴 `data-state/data-selected/data-rel`；选中关系高亮（上游 amber 实线 / 下游 accent 双线 / 兄弟 violet 虚线 / 无关 `rel-dim`）；折叠胶囊外挂不裁；小地图、图例、项目卡、工具栏（搜索/筛选/工具组）、缩放条、提示条、toast。v0.5 节点卡片显示 attempt 序号/最近失败原因，`stalled` 显示「停滞」，`awaiting-human` 用画布顶部 `role=alert` 横幅 + 面板警示条 + 红色徽标三重强提醒（折叠子树也计入）。
-- **原生 Chat 悬浮面板**：404px、right16/top70/bottom16；「对话」tab 体是 `sessions.retain(SubagentAddress)` + `SessionProvider` + `renderFactorySlot('conversation.content', {variant:'embedded'})` 的 **100% 宿主 Chat**（消息列表/composer/停止/Markdown/工具卡片都由 DSH 渲染，插件不自绘）；「详情」tab 是本节点只读详情与**审批占位**。
+- **原生 Chat 悬浮面板**：404px、right16/top70/bottom16；「对话」tab 体是 `sessions.retain(SubagentAddress)` + `SessionProvider` + `renderFactorySlot('conversation.content', {variant:'embedded'})` 的 **100% 宿主 Chat**（消息列表/composer/停止/Markdown/工具卡片都由 DSH 渲染，插件不自绘）；「详情」tab 是本节点只读详情；选中 `sys:plan-approval-v*` 时展示 **P2 计划审批面**（checks / scope / 首波 / 预算 + 批准/驳回）。
 - **节点会话**：选中节点后「对话」/双击 → `POST /api/orchestrator/session/open` 懒创建；宿主用 `subagents.startActivation` 建 `workspace-write` 子会话并显式 pin 沙箱，`chatSessionId/chatParentSessionId/chatSandboxPinned` 落库复用。收起面板 → FAB（`data-orch-panel` 保持 mounted，不 release）；关闭/离开面板才 release。
-- **写入口（P1 只有三个工具）**：`orch_project`（create/list/open/status）、`orch_node`（create/update/delete + 边）、`orch_status`（紧凑树）。全部按调用会话 cwd 校验归属；`chat*` 会话字段只允许 session/open 服务写。
+- **写入口（P2 五个工具）**：`orch_project`（create/list/open/status）、`orch_node`（create/update/delete + 边）、`orch_status`（紧凑树）、`orch_scan`（工作区画像）、`orch_plan`（v0.5 计划提交）。全部按调用会话 cwd 校验归属；`chat*` 会话字段只允许 session/open 服务写。
+- **P2 计划闭环**：`orch_plan` 先跑 V1–V21 子集校验（kind/cat/父子/scope/验收/边/环/上限）；校验失败**不写任何节点**。通过后 planVersion+1、节点落为 draft、项目 `awaiting-approval`，并生成 `sys:plan-approval-vN`（awaiting-human，画布会强提醒）。人工在详情 tab 批准 → 全部非系统叶子 `ready`、项目 `running`、写 `approvedPlanVersion`；驳回 → 门禁 `cancelled`、项目回 `planning`。
 - **DX/AX/i18n**：`window.orchestratorUI`（0.5.0，见下；`getSurface().depthGuides === false`、`getReminders()`）；画布 shadow DOM 内 `role=tree/treeitem`、roving tabindex、方向键导航、aria-live、边 `aria-hidden`；面板 tabs `tablist/tab/tabpanel` 键盘可达；`locale.register('orchestrator', {zh,en})`，语言切换画布/详情同步。
 
 ## v0.5 设计增量（spec §6 / §8.10 / §11.18）
@@ -64,7 +65,8 @@ orchestrator/
     domain-open.js         域生命周期：单飞打开、already-open 重试、卸载关闭
     store.js               storageDomain 适配 + 写队列 + 项目/节点/边 CRUD（唯一 writer）
     tools.js               orch_project / orch_node / orch_status
-    routes.js              connection.fetch 四条 exact 路由 + payload 归属校验
+    plan.js                P2 计划服务：工作区勘察、计划校验/落库、审批状态机
+    routes.js              connection.fetch 五条 exact 路由 + payload 归属校验
     sessions.js            节点会话创建/复用 + workspace-write pin + chatSessionId 落库
   src/shared/              client 内联逻辑的 Node 可测副本（ax/detail/dx/i18n/kind-contract/
                            panel-state/panel-surface/canvas-data/permission-ui/canvas-run-state）
@@ -94,7 +96,7 @@ npm run baseline              # P0 基线证据冒烟（scripts/baseline-probe.m
 ## 限制（P1 已知边界）
 
 - **无执行引擎**：P1 不派发、不调度、不跑验收命令、不写 attempt/证据；详情里的「最近执行/证据」是稳定占位。节点状态只是画布展示（由 `orch_node` 工具写）。
-- **审批是占位**：详情审批按钮 `data-approval="placeholder"` 禁用；P2 才接 `sys:plan-approval-v*` 与 `data-action` 写动作。计划/门禁审批、暂停/停止项目按钮目前只给 toast/占位反馈。
+- **审批（P2 已接）**：详情审批面走 `POST /api/orchestrator/action`（approve-plan / reject-plan，带 `expectedVersion=planVersion`），成功后刷新 state；计划/门禁之外的暂停/停止项目按钮仍是占位反馈。
 - **选中不持久化**：选中节点只在内存；刷新/关闭主面板后重新选节点继续聊。折叠/拖拽位置也不入库。
 - **原型拷贝需同步**：画布 stage 模板/CSS 与 `docs/superpowers/mocks/orchestrator-ui.html`（v0.4 冻结）同源，改原型需同步 `client.js`；`src/shared/*` 在 `client.js` 里是逐字内联副本，改 shared 忘记同步会让 `test/client-drift.test.js` / `test/ax-contract.test.js` 变红。
 - **i18n 部分覆盖**：面板 tabs/详情字段/AX 文案走字典；画布模板里的中文标签、`KIND_META`/`STATUS_META` 中文、部分旧面板文案仍是字面值（en 下会中英混排）。

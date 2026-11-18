@@ -125,7 +125,7 @@ test('tool definitions resolve the workspace from exec.agent and reject unknown 
       return typeof cwd === 'string' && cwd !== '' ? { cwd, sessionId: agent.id } : undefined
     },
   })
-  assert.deepEqual(definitions.map((definition) => definition.name).sort(), ['orch_node', 'orch_project', 'orch_status'])
+  assert.deepEqual(definitions.map((definition) => definition.name).sort(), ['orch_node', 'orch_plan', 'orch_project', 'orch_scan', 'orch_status'])
   for (const definition of definitions) {
     assert.equal(definition.parameters.additionalProperties, false)
     assert.equal(typeof definition.execute, 'function')
@@ -199,4 +199,65 @@ test('orch_node strips client-supplied chat session fields: create null, update 
   assert.equal(after.chatSessionId, 'real-child')
   assert.equal(after.chatParentSessionId, 'driver-1')
   assert.equal(after.chatSandboxPinned, true)
+})
+
+test('orch_scan: bounded workspace profile for the caller cwd', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orch-scan-'))
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'scan-demo', scripts: { test: 'node --test' }, dependencies: { zod: '^3.0.0' } }))
+  fs.writeFileSync(path.join(root, 'README.md'), '# demo\n')
+  fs.mkdirSync(path.join(root, 'src'))
+  fs.mkdirSync(path.join(root, '.git'))
+  fs.writeFileSync(path.join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+  const { store, handlers } = harness()
+  const scanned = await handlers.scan({}, { cwd: root, sessionId: 'driver-1' })
+  assert.equal(scanned.ok, true)
+  assert.equal(scanned.data.name, path.basename(root))
+  assert.equal(scanned.data.packageName, 'scan-demo')
+  assert.deepEqual(scanned.data.scripts, ['test'])
+  assert.ok(scanned.data.dirs.includes('src'))
+  assert.equal(scanned.data.readme, 'README.md')
+  assert.deepEqual(scanned.data.git, { branch: 'main' })
+  const outside = await handlers.scan({ path: '../outside' }, { cwd: root })
+  assert.equal(outside.code, 'invalid-path')
+  fs.rmSync(root, { recursive: true, force: true })
+})
+
+test('orch_plan: valid v0.5 plan enters awaiting-approval; invalid plan writes nothing', async () => {
+  const { handlers } = harness()
+  await handlers.project({ action: 'create', name: 'P2 演示', cwd: '/tmp/demo' }, workspace)
+  const projectId = (await handlers.project({ action: 'list' }, workspace)).data.projects[0].id
+  const plan = {
+    mode: 'merge',
+    nodes: [
+      { id: 'root', parent: null, kind: 'project', title: 'P2 演示' },
+      { id: 'phase-1', parent: 'root', kind: 'phase', title: '阶段 1' },
+      { id: 'task-1', parent: 'phase-1', kind: 'task', cat: 'api', title: '登录接口', acceptance: ['401 不泄露'], scope: ['src/auth/**'], estimate: { files: 3 } },
+    ],
+    edges: [],
+  }
+  const submitted = await handlers.plan({ projectId, ...plan }, workspace)
+  assert.equal(submitted.ok, true)
+  assert.equal(submitted.data.status, 'awaiting-approval')
+  assert.equal(submitted.data.planVersion, 1)
+  assert.equal(submitted.data.gateNodeId, 'sys:plan-approval-v1')
+  const status = await handlers.status({ projectId }, workspace)
+  assert.equal(status.data.project.status, 'awaiting-approval')
+  assert.equal(status.data.nodes.find((node) => node.id === 'task-1').status, 'draft')
+
+  // 旧 kind → V15；节点/边一个都不能写。
+  const before = status.data.nodes.length
+  const invalid = await handlers.plan({
+    projectId,
+    mode: 'merge',
+    nodes: [{ ...plan.nodes[2], id: 'old-api', kind: 'api' }],
+    edges: [],
+  }, workspace)
+  assert.equal(invalid.ok, false)
+  assert.equal(invalid.code, 'invalid-plan')
+  assert.ok(invalid.errors.some((error) => error.rule === 'V15'))
+  const after = await handlers.status({ projectId }, workspace)
+  assert.equal(after.data.nodes.length, before)
 })

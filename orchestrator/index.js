@@ -23,6 +23,7 @@
  * 缺席只降级对应能力并记一条 warn，不拖挂 apply。
  */
 import { closeDomain, openDomain } from './src/host/domain-open.js'
+import { createPlanService } from './src/host/plan.js'
 import { makeRouteHandlers, registerChannelRoutes } from './src/host/routes.js'
 import { createNodeSessionService } from './src/host/sessions.js'
 import { createStore } from './src/host/store.js'
@@ -94,7 +95,8 @@ export function apply(ctx) {
           ctx.logger?.warn?.('[orchestrator] session/open 未装配：agents/subagents 服务不可用')
         }
 
-        const definitions = makeToolDefinitions({ store, workspaceOf })
+        const planService = createPlanService({ store })
+        const definitions = makeToolDefinitions({ store, workspaceOf, planService })
         for (const definition of definitions) {
           try {
             storageCtx.tools.register(definition)
@@ -104,7 +106,7 @@ export function apply(ctx) {
           }
         }
 
-        const handlers = makeRouteHandlers({ store, lookupWorkspace, openSession })
+        const handlers = makeRouteHandlers({ store, lookupWorkspace, openSession, planService })
         const connection = readService(storageCtx, 'connection')
         let disposeRoutes
         if (connection !== undefined && connection !== null && typeof connection.fetch?.register === 'function') {

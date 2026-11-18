@@ -210,6 +210,7 @@ export function adaptCanvasNodes({ nodes, edges } = {}) {
       title: typeof node.name === 'string' ? node.name : node.id,
       status: canvasStatusOf(node.status),
       statusText: canvasStatusText(node.status),
+      cat: typeof node.cat === 'string' && node.cat !== '' ? node.cat : null,
       // v0.5：保留 host 真实状态，供 awaiting-human 强提醒与卡片专属样式使用（视觉档位仍走 status）。
       hostStatus: typeof node.status === 'string' ? node.status : 'draft',
       ...(typeof node.attempts === 'string' ? { attempts: node.attempts } : {}),

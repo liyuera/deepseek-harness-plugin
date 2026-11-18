@@ -15,7 +15,7 @@ test('node schema normalizes status/kind and rejects unknown kind', () => {
   assert.equal(ok.ok, true)
   assert.equal(ok.value.status, 'draft')
   assert.equal(NODE_SCHEMA.parse({ id: 'n1', projectId: 'p1', kind: 'nope', name: 'x' }).ok, false)
-  assert.equal(NODE_KINDS.length, 25)
+  assert.equal(NODE_KINDS.length, 26) // 25 旧 kind + v0.5 task
   assert.ok(CONTAINER_KINDS.has('project'))
 })
 

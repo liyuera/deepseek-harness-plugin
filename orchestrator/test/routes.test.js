@@ -132,12 +132,13 @@ function fakeConnection() {
   }
 }
 
-test('channel registers four exact routes and enforces the JSON body contract', async () => {
+test('channel registers five exact routes and enforces the JSON body contract', async () => {
   const connection = fakeConnection()
   const warnings = []
   const dispose = registerChannelRoutes(connection, routes, { log: (message) => warnings.push(message) })
-  assert.equal(connection.registered.size, 4)
+  assert.equal(connection.registered.size, 5)
   assert.deepEqual([...connection.registered.keys()].sort(), [
+    '/api/orchestrator/action',
     '/api/orchestrator/node',
     '/api/orchestrator/project',
     '/api/orchestrator/session/open',
@@ -148,6 +149,8 @@ test('channel registers four exact routes and enforces the JSON body contract', 
   assert.equal(connection.registered.get('/api/orchestrator/project').requestBody, 'buffered')
   assert.deepEqual(connection.registered.get('/api/orchestrator/session/open').methods, ['POST'])
   assert.equal(connection.registered.get('/api/orchestrator/session/open').requestBody, 'buffered')
+  assert.deepEqual(connection.registered.get('/api/orchestrator/action').methods, ['POST'])
+  assert.equal(connection.registered.get('/api/orchestrator/action').requestBody, 'buffered')
   assert.deepEqual(warnings, [])
 
   const state = connection.registered.get('/api/orchestrator/state')
@@ -442,4 +445,60 @@ test('node write strips forged chat fields, so session/open still creates instea
   assert.equal(after.chatSessionId, 'child-forged-1')
   assert.equal(after.chatParentSessionId, 'driver-1')
   assert.equal(after.chatSandboxPinned, true)
+})
+
+// ── P2：state.plan + action 审批（human-only 客户端通道） ─────────────────
+
+test('state.plan / action approve-plan: human channel flips project to running', async () => {
+  const { createPlanService } = await import('../src/host/plan.js')
+  const store = createStore(fakeDomain())
+  const planService = createPlanService({ store })
+  const handlers = makeRouteHandlers({
+    store,
+    lookupWorkspace: (sessionId) => live.get(sessionId),
+    planService,
+  })
+  const project = await store.openProject({ id: 'p2', name: 'P2 计划', cwd: '/tmp/demo' })
+  assert.equal(project.ok, true)
+  const plan = {
+    mode: 'merge',
+    nodes: [
+      { id: 'root', parent: null, kind: 'project', title: 'P2 计划' },
+      { id: 'phase-1', parent: 'root', kind: 'phase', title: '阶段 1' },
+      { id: 'task-1', parent: 'phase-1', kind: 'task', cat: 'api', title: '接口', acceptance: ['通过'], scope: ['src/api/**'] },
+    ],
+    edges: [],
+  }
+  const submitted = await planService.submitPlan({ projectId: 'p2', input: plan })
+  assert.equal(submitted.ok, true)
+
+  const state = await call(handlers.state, { sessionId: 'driver-1', query: 'projectId=p2' })
+  const stateBody = await bodyOf(state)
+  assert.equal(stateBody.data.project.status, 'awaiting-approval')
+  assert.equal(stateBody.data.plan.planVersion, 1)
+  assert.equal(stateBody.data.plan.gateNodeId, 'sys:plan-approval-v1')
+
+  // 跨工作区 / 非法 action 被拒。
+  const other = await call(handlers.action, { sessionId: 'driver-2', body: { action: 'approve-plan', projectId: 'p2' } })
+  assert.equal(other.status, 404)
+  const invalid = await call(handlers.action, { sessionId: 'driver-1', body: { action: 'nope', projectId: 'p2' } })
+  assert.equal(invalid.status, 400)
+
+  const approved = await call(handlers.action, {
+    sessionId: 'driver-1',
+    body: { action: 'approve-plan', projectId: 'p2', expectedVersion: 1 },
+  })
+  assert.equal(approved.status, 200)
+  const approvedBody = await bodyOf(approved)
+  assert.equal(approvedBody.data.project.status, 'running')
+  assert.equal(approvedBody.data.project.approvedPlanVersion, 1)
+  assert.equal(approvedBody.data.nodes.find((node) => node.id === 'task-1').status, 'ready')
+
+  // 已批准后再批准 → 409（不是 awaiting-approval）。
+  const again = await call(handlers.action, {
+    sessionId: 'driver-1',
+    body: { action: 'approve-plan', projectId: 'p2', expectedVersion: 1 },
+  })
+  assert.equal(again.status, 409)
+  assert.equal((await bodyOf(again)).code, 'not-awaiting-approval')
 })

@@ -37,7 +37,7 @@ export const DOMAIN_VERSION = 1
 /** Declared table names, in declaration order. */
 export const TABLE_NAMES = Object.freeze(['projects', 'nodes', 'edges', 'meta'])
 
-const EDGE_TYPES = Object.freeze(['depends', 'informs', 'blocks', 'verifies'])
+const EDGE_TYPES = Object.freeze(['depends', 'informs', 'blocks', 'verifies', 'consumes'])
 const NODE_KIND_NAMES = Object.freeze([...NODE_KINDS])
 const NODE_STATUS_NAMES = Object.freeze([...NODE_STATUSES])
 
@@ -67,6 +67,13 @@ export function buildValueSchemas({ z } = {}) {
       name: z.string().min(1),
       cwd: z.string().min(1),
       planVersion: z.number().int().nonnegative(),
+      // v0.5 / P2：计划审批状态。旧记录没有这些字段，全部 optional 以兼容打开。
+      brief: z.string().optional(),
+      status: z.string().optional(),
+      approvedPlanVersion: z.number().int().positive().nullable().optional(),
+      planApprovals: z.array(z.unknown()).optional(),
+      settings: z.unknown().optional(),
+      updatedAt: z.number().optional(),
       createdAt: z.number(),
     }),
     nodeValueSchema: z.looseObject({
@@ -74,8 +81,18 @@ export function buildValueSchemas({ z } = {}) {
       projectId: z.string().min(1),
       parentId: z.string().min(1).nullable(),
       kind: z.enum(NODE_KIND_NAMES),
+      cat: z.string().nullable().optional(),
       name: z.string().min(1),
       status: z.enum(NODE_STATUS_NAMES),
+      readOnly: z.boolean().optional(),
+      checks: z.array(z.unknown()).optional(),
+      targetNodeId: z.string().min(1).nullable().optional(),
+      waitFor: z.string().optional(),
+      estimateFiles: z.number().nonnegative().nullable().optional(),
+      pinnedVersion: z.number().int().positive().nullable().optional(),
+      attempts: z.string().optional(),
+      stalled: z.boolean().optional(),
+      lastFail: z.string().optional(),
       intent: z.string(),
       executor: z.string(),
       acceptance: z.array(z.string()),

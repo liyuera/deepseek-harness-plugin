@@ -474,7 +474,7 @@ test('aria-live 播报器：选中/折叠/搜索/操作提示同一份文案，�
   assert.ok(CLIENT_TEXT.includes("role: 'status'"))
 })
 
-test('详情 tab：完整只读区块 + 唯一审批面占位（data-orch-detail / data-approval）', () => {
+test('详情 tab：完整只读区块 + P2 计划审批面（data-orch-detail / data-orch-approval）', () => {
   assert.ok(CLIENT_TEXT.includes("'data-orch-detail': 'full'"), '详情根必须是完整详情（不是 placeholder）')
   assert.ok(CLIENT_TEXT.includes('data-orch-detail-section'), '详情区块缺少稳定标记')
   for (const sectionKey of [
@@ -483,11 +483,17 @@ test('详情 tab：完整只读区块 + 唯一审批面占位（data-orch-detail
   ]) {
     assert.ok(CLIENT_TEXT.includes(`section('${sectionKey}'`), `详情缺少区块 ${sectionKey}`)
   }
-  assert.ok(CLIENT_TEXT.includes("'data-approval': 'placeholder'"), '审批按钮必须 data-approval=placeholder')
-  assert.ok(CLIENT_TEXT.includes("'data-orch-approval': 'placeholder'"), '审批区块缺少占位标记')
-  assert.ok(CLIENT_TEXT.includes('disabled: true'), '审批按钮 P1 必须禁用')
+  assert.ok(CLIENT_TEXT.includes("'data-orch-approval': 'ready'"), '计划审批面缺少 ready 标记')
+  assert.ok(CLIENT_TEXT.includes("'data-orch-act': 'approve-plan'"), '缺少批准计划动作')
+  assert.ok(CLIENT_TEXT.includes("'data-orch-act': 'reject-plan'"), '缺少驳回计划动作')
+  assert.ok(CLIENT_TEXT.includes("'data-orch-approval-version'"), '审批面缺少 planVersion 标记')
+  assert.ok(CLIENT_TEXT.includes("action: '/api/orchestrator/action'"), 'client 缺少 P2 action 路由')
+  assert.ok(CLIENT_TEXT.includes('function PlanApproval('), 'client 缺少 PlanApproval 审批面')
+  assert.equal(CLIENT_TEXT.includes("'data-approval': 'placeholder'"), false, 'P2 不应再渲染占位审批按钮')
+  assert.ok(CLIENT_TEXT.includes('onApprove'), '审批面必须接 onApprove')
+  assert.ok(CLIENT_TEXT.includes('onReject'), '审批面必须接 onReject')
   assert.ok(CLIENT_TEXT.includes('buildDetailModel(node, { nodes, edges, driverId })'), '详情未用 shared 详情模型')
-  assert.ok(CLIENT_TEXT.includes('h(NodeDetail, { node: selectedNode, nodes, edges, driverId })'), '面板未把 edges/driverId 传给详情')
+  assert.ok(CLIENT_TEXT.includes('h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, approvalBusy, onApprovePlan, onRejectPlan })'), '面板未把 project/plan/审批回调传给详情')
 })
 
 test('面板 tabs：tablist/tab/tabpanel + aria-selected/controls + 方向键切换', () => {

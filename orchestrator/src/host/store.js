@@ -81,6 +81,24 @@ export function createStore(domain) {
     return { ok: true, node: next }
   }
 
+  async function updateProject(projectId, patch) {
+    if (typeof projectId !== 'string' || projectId === '') return fail('unknown-project', '项目不存在')
+    return withWrite(async () => {
+      const existing = getProject(projectId)
+      if (existing === undefined) return fail('unknown-project', `项目不存在：${projectId}`)
+      const parsed = PROJECT_SCHEMA.parse({ ...existing, ...(patch !== null && typeof patch === 'object' ? patch : {}) })
+      if (!parsed.ok) return parsed
+      const next = { ...parsed.value, updatedAt: Date.now(), createdAt: existing.createdAt }
+      try {
+        await projects.put(projectId, next)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, project: next }
+    })
+  }
+
   async function openProject(input) {
     const parsed = PROJECT_SCHEMA.parse(input)
     if (!parsed.ok) return parsed
@@ -197,7 +215,7 @@ export function createStore(domain) {
   }
 
   return {
-    openProject, listProjects, getProject,
+    openProject, updateProject, listProjects, getProject,
     putNode, getNode, listNodes, deleteNode,
     putEdge, listEdges, setNodeCollapsed, setNodeChat,
     health: () => ({ openedAt, projects: rows(projects).length, nodes: rows(nodes).length }),

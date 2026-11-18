@@ -166,6 +166,7 @@ window.__ModuleLoader__.load({
       project: '/api/orchestrator/project',
       state: '/api/orchestrator/state',
       sessionOpen: '/api/orchestrator/session/open',
+      action: '/api/orchestrator/action',
     }
     /** 列表/状态读取的 client 超时；`session/open` 要等宿主首轮（≤90s），用更长的。 */
     const REQUEST_TIMEOUT_MS = 20_000
@@ -176,6 +177,7 @@ window.__ModuleLoader__.load({
     const KIND_META = Object.freeze({
       project: { label: '项目', icon: 'folder', tone: 'slate' },
       phase: { label: '阶段', icon: 'flag', tone: 'slate' },
+      task: { label: '任务', icon: 'spark', tone: 'accent' },
       stream: { label: '泳道', icon: 'layers', tone: 'slate' },
       module: { label: '模块', icon: 'grid', tone: 'slate' },
       feature: { label: '功能', icon: 'spark', tone: 'slate' },
@@ -201,6 +203,11 @@ window.__ModuleLoader__.load({
       human: { label: '人工', icon: 'eye', tone: 'slate' },
     })
     const DEFAULT_KIND_META = Object.freeze({ label: '节点', icon: 'file', tone: 'slate' })
+    /** v0.5 task.cat 展示名（只影响文案/图标，不改变行为）。 */
+    const CAT_LABELS = Object.freeze({
+      spec: '规格', decision: '决策', contract: '契约', api: '接口', page: '页面',
+      component: '组件', migration: '迁移', integration: '联调', test: '测试', doc: '文档', bugfix: '修复',
+    })
 
     const STATUS_META = Object.freeze({
       draft: { label: '草稿', tone: 'slate' },
@@ -1397,6 +1404,7 @@ window.__ModuleLoader__.load({
           title: typeof node.name === 'string' ? node.name : node.id,
           status: canvasStatusOf(node.status),
           statusText: canvasStatusText(node.status),
+          cat: typeof node.cat === 'string' && node.cat !== '' ? node.cat : null,
           // v0.5：保留 host 真实状态，供 awaiting-human 强提醒与卡片专属样式使用（视觉档位仍走 status）。
           hostStatus: typeof node.status === 'string' ? node.status : 'draft',
           ...(typeof node.attempts === 'string' ? { attempts: node.attempts } : {}),
@@ -1657,21 +1665,109 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * P2 计划审批面：只在 `sys:plan-approval-vN` 门禁节点、且项目 `awaiting-approval` 时
+     * 渲染真实动作；其它节点保留只读说明。所有动作走 `POST /api/orchestrator/action`，
+     * 带 `expectedVersion = project.planVersion`，成功后父层 refresh。
+     *
+     * @param {{node: object, plan: object|null, project: object|null, busy?: boolean,
+     *   onApprove?: Function, onReject?: Function}} props
+     */
+    function PlanApproval({ node, plan, project, busy, onApprove, onReject }) {
+      const [reason, setReason] = React.useState('')
+      const isPlanGate = node.system === true && typeof node.id === 'string' && node.id.startsWith('sys:plan-approval-v')
+      const awaiting = isPlanGate && project !== null && project !== undefined && project.status === 'awaiting-approval'
+      const summary = plan !== null && plan !== undefined && typeof plan === 'object' ? plan : null
+      if (!awaiting) {
+        const note = !isPlanGate
+          ? t('detail.approvalNote')
+          : project !== null && project !== undefined && project.status === 'running' && Number.isInteger(project.approvedPlanVersion)
+            ? `计划 v${String(project.approvedPlanVersion)} 已批准，项目运行中；新的 orch_plan 会生成新的审批门禁。`
+            : project !== null && project !== undefined && project.status === 'planning'
+              ? '当前没有待审批的计划；让主 agent 提交 orch_plan 后会出现新的审批节点。'
+              : '当前没有待审批的计划。'
+        return h('div', {
+          className: 'orch-note',
+          'data-orch-approval': 'idle',
+          'data-orch-approval-note': 'true',
+        }, note)
+      }
+      const planVersion = summary?.planVersion ?? project.planVersion
+      const checks = Array.isArray(summary?.checks) ? summary.checks : []
+      const scopeUnion = Array.isArray(summary?.scopeUnion) ? summary.scopeUnion : []
+      const firstWave = Array.isArray(summary?.firstWave) ? summary.firstWave : []
+      const risks = Array.isArray(summary?.risks) ? summary.risks : []
+      return h('div', {
+        className: 'orch-approval',
+        'data-orch-approval': 'ready',
+        'data-orch-approval-version': String(planVersion),
+      },
+      h('div', { className: 'orch-approval-h' }, `计划审批 v${String(planVersion)}`),
+      h('div', { className: 'orch-kv' },
+        h('span', { className: 'k' }, '节点'), h('span', { className: 'v' }, `${String(summary?.nodeCount ?? '?')} 个（叶子 ${String(summary?.leafCount ?? '?')}）`),
+        h('span', { className: 'k' }, '首波'), h('span', { className: 'v' }, `${String(firstWave.length)} 个`),
+        h('span', { className: 'k' }, '预算估算'), h('span', { className: 'v' }, `attempts ≈ ${String(summary?.attemptsEstimate ?? '?')} · token ≈ ${String(summary?.tokenEstimate ?? '?')}`)),
+      h('div', { className: 'orch-dsec-h' }, 'checks（全量）'),
+      checks.length === 0
+        ? h('div', { className: 'orch-note' }, '没有节点级 checks；项目 checks 仍会在执行时生效。')
+        : h('div', { className: 'orch-plan-checks' }, checks.slice(0, 20).map((check, index) => h('div', {
+          className: 'orch-plan-check',
+          key: `check:${String(index)}`,
+        }, h('code', null, check.command === '' ? check.name : check.command), h('span', null, check.nodeId)))),
+      h('div', { className: 'orch-dsec-h' }, '写范围并集'),
+      scopeUnion.length === 0
+        ? h('div', { className: 'orch-note' }, '无写范围（设计/审批类计划）')
+        : h('div', { className: 'orch-scopelist' }, scopeUnion.slice(0, 20).map((scope, index) => h('code', { key: `scope:${String(index)}` }, scope))),
+      h('div', { className: 'orch-dsec-h' }, '首波节点'),
+      h('div', { className: 'orch-plan-wave' }, firstWave.length === 0
+        ? h('div', { className: 'orch-note' }, '首波没有候选（检查依赖/空容器）')
+        : firstWave.map((item, index) => h('div', { className: 'orch-plan-wave-item', key: `wave:${String(index)}` },
+          h('span', null, item.title),
+          h('code', null, item.cat === null || item.cat === undefined ? item.kind : `${item.kind} · ${item.cat}`)))),
+      risks.length > 0 ? h('div', { className: 'orch-plan-risk' }, risks.slice(0, 5).map((risk, index) => h('div', { key: `risk:${String(index)}` }, `⚠ ${String(risk)}`))) : null,
+      h('div', { className: 'orch-approval-actions' },
+        h('input', {
+          className: 'orch-approval-reason',
+          type: 'text',
+          value: reason,
+          placeholder: '驳回理由（可选）',
+          'aria-label': '驳回理由',
+          onChange: (event) => { setReason(event.target.value) },
+        }),
+        h('button', {
+          type: 'button',
+          className: 'orch-btn',
+          'data-orch-act': 'approve-plan',
+          disabled: busy === true,
+          onClick: () => { if (typeof onApprove === 'function') onApprove() },
+        }, busy === true ? '处理中…' : '批准计划'),
+        h('button', {
+          type: 'button',
+          className: 'orch-btn',
+          'data-orch-act': 'reject-plan',
+          disabled: busy === true,
+          onClick: () => { if (typeof onReject === 'function') onReject(reason) },
+        }, '驳回')))
+    }
+
+    /**
      * 详情 tab（Task 7）：只读完整详情 + 唯一审批面占位（P2 接 `sys:plan-approval-v*`）。
      *
      * 数据来自 shared `buildDetailModel`（client 内联副本，纯函数可测）；字段标题 / AX
      * 标签 / 空态文案全部走 `t()`。区块顺序：概览 → 意图 → 验收标准 → 写范围 → 依赖 →
      * 会话信息 → 最近执行/证据（P1 占位）→ 审批（`data-approval="placeholder"`）。
      *
-     * @param {{node: object|null, nodes: Array<object>, edges: Array<object>, driverId: string|null}} props
+     * @param {{node: object|null, nodes: Array<object>, edges: Array<object>, driverId: string|null,
+     *   project?: object|null, plan?: object|null, approvalBusy?: boolean,
+     *   onApprovePlan?: Function, onRejectPlan?: Function}} props
      */
-    function NodeDetail({ node, nodes, edges, driverId }) {
+    function NodeDetail({ node, nodes, edges, driverId, project, plan, approvalBusy, onApprovePlan, onRejectPlan }) {
       const model = buildDetailModel(node, { nodes, edges, driverId })
       if (model === null) {
         return h(PanelPlaceholder, { title: t('detail.noNodeTitle'), detail: t('detail.noNodeText') })
       }
       const meta = kindMeta(model.kind)
       const status = statusMeta(model.status)
+      const catLabel = node !== null && node !== undefined && typeof node.cat === 'string' ? CAT_LABELS[node.cat] : undefined
       const section = (titleKey, children) => h('div', {
         className: 'orch-dsec',
         'data-orch-detail-section': titleKey,
@@ -1702,7 +1798,7 @@ window.__ModuleLoader__.load({
       },
       section('detail.overview', h('div', { className: 'orch-kv' },
         h('span', { className: 'k' }, t('detail.name')), h('span', { className: 'v' }, model.name),
-        h('span', { className: 'k' }, t('detail.kind')), h('span', { className: 'v' }, `${meta.label}（${model.kind}）`),
+        h('span', { className: 'k' }, t('detail.kind')), h('span', { className: 'v' }, `${meta.label}${catLabel === undefined ? '' : ` · ${catLabel}`}（${model.kind}）`),
         h('span', { className: 'k' }, t('detail.status')), h('span', { className: 'v' }, status.label),
         h('span', { className: 'k' }, t('detail.executor')), h('span', { className: 'v' }, model.executor === '' ? t('detail.executorUnset') : model.executor),
         h('span', { className: 'k' }, t('detail.level')), h('span', { className: 'v' }, `L${String(model.level)}`),
@@ -1746,19 +1842,14 @@ window.__ModuleLoader__.load({
         className: 'orch-note',
         'data-orch-evidence': model.evidence.available ? 'available' : 'empty',
       }, model.evidence.available ? String(model.evidence.count) : t('detail.evidenceEmpty'))),
-      section('detail.approval', h('div', {
-        style: { display: 'flex', flexDirection: 'column', gap: 8 },
-        'data-orch-approval': 'placeholder',
-      },
-      h('div', { className: 'orch-note', 'data-orch-approval-note': 'true' }, t('detail.approvalNote')),
-      h('button', {
-        type: 'button',
-        className: 'orch-approve',
-        'data-approval': 'placeholder',
-        disabled: true,
-        'aria-disabled': 'true',
-        title: t('detail.approvePlanTitle'),
-      }, t('detail.approvePlan')))))
+      section('detail.approval', h(PlanApproval, {
+        node,
+        plan,
+        project,
+        busy: approvalBusy === true,
+        onApprove,
+        onReject,
+      })))
     }
 
     /**
@@ -1767,18 +1858,20 @@ window.__ModuleLoader__.load({
      */
     function ChatPanel(props) {
       const {
-        panel, panelHidden, selectedNode, nodes, edges, driverId, target, opening, error,
+        panel, panelHidden, selectedNode, nodes, edges, driverId, project, plan, approvalBusy,
+        target, opening, error,
         sessions: sessionsService, SessionProvider, renderFactorySlot, panelRef,
-        onSetTab, onCollapse, onOpenChat,
+        onSetTab, onCollapse, onOpenChat, onApprovePlan, onRejectPlan,
       } = props
       const noSelection = panel.selectedNodeId === null
       const meta = selectedNode === null ? DEFAULT_KIND_META : kindMeta(selectedNode.kind)
       const status = selectedNode === null ? null : statusMeta(selectedNode.status)
       const title = selectedNode === null ? '未选择节点' : selectedNode.name
       // v0.5：去掉 L0–L4 层级字样（深度只是布局，不是语义）；显示 kind + 执行者。
+      const catLabel = selectedNode !== null && typeof selectedNode.cat === 'string' ? CAT_LABELS[selectedNode.cat] : undefined
       const subline = selectedNode === null
         ? '编排台 · 画布'
-        : `${meta.label} · ${selectedNode.executor === '' || selectedNode.executor === undefined ? 'worker' : selectedNode.executor}`
+        : `${meta.label}${catLabel === undefined ? '' : ` · ${catLabel}`} · ${selectedNode.executor === '' || selectedNode.executor === undefined ? 'worker' : selectedNode.executor}`
       const reminder = selectedNode === null
         ? null
         : selectedNode.status === 'awaiting-human'
@@ -1940,7 +2033,7 @@ window.__ModuleLoader__.load({
           role: 'tabpanel',
           id: 'orch-tabpanel-detail',
           'aria-labelledby': 'orch-tab-detail',
-        }, h(NodeDetail, { node: selectedNode, nodes, edges, driverId }))
+        }, h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, approvalBusy, onApprovePlan, onRejectPlan }))
         : null
 
       return h('section', {
@@ -3061,7 +3154,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       </div>
       <span class="dot"></span>
     </div>
-    <div class="meta"><span>${escapeCanvasHtml(kind.label)}</span><span class="sp">·</span><span>${escapeCanvasHtml(exec)}</span><span class="sp">·</span><span>${escapeCanvasHtml(label)}</span></div>
+    <div class="meta"><span>${escapeCanvasHtml(node.cat !== null && node.cat !== undefined && CAT_LABELS[node.cat] !== undefined ? kind.label + ' · ' + CAT_LABELS[node.cat] : kind.label)}</span><span class="sp">·</span><span>${escapeCanvasHtml(exec)}</span><span class="sp">·</span><span>${escapeCanvasHtml(label)}</span></div>
     ${progress}
     <div class="metrics">${container ? containerMetrics(node) : leafMetrics(node)}</div>
     <div class="foot"><div class="badges">${badgesHTML(node)}</div>${actions}</div>
@@ -4876,6 +4969,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         projects: [],
         nodes: [],
         edges: [],
+        plan: null,
         error: null,
       })
       /** nodeId → { parentSessionId, childSessionId }（本页打开过的节点会话绑定）。 */
@@ -4885,6 +4979,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       /** nodeId → 打开会话的静态错误文本。 */
       const [chatErrors, setChatErrors] = React.useState({})
       const [reloadToken, setReloadToken] = React.useState(0)
+      /** 计划审批请求进行中（禁用重复点击；成功后 refresh 重读 state）。 */
+      const [approvalBusy, setApprovalBusy] = React.useState(false)
       /** light DOM toast（`data-orch-toast`）：画布 `onNotice` 推来的可见反馈，2.6s 自动消失。 */
       const [toast, setToast] = React.useState(null)
       const toastNonceRef = React.useRef(0)
@@ -4978,6 +5074,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             projects,
             nodes: Array.isArray(stateBody.data?.nodes) ? stateBody.data.nodes : [],
             edges: Array.isArray(stateBody.data?.edges) ? stateBody.data.edges : [],
+            plan: stateBody.data?.plan ?? null,
             error: null,
           })
         }
@@ -5084,6 +5181,33 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         setOpeningNodeId(null)
         setReloadToken(value => value + 1)
       }, [])
+
+      /** 计划审批（human-only）：批准 / 驳回当前 planVersion，成功后重读 state。 */
+      const runPlanAction = React.useCallback(async (action, extra) => {
+        const project = data.project
+        const driverId = data.driverId
+        if (project === null || driverId === null || approvalBusy) return
+        setApprovalBusy(true)
+        try {
+          const body = await postJson(API.action, {
+            sessionId: driverId,
+            projectId: project.id,
+            action,
+            expectedVersion: Number.isInteger(project.planVersion) ? project.planVersion : undefined,
+            ...(extra !== null && typeof extra === 'object' ? extra : {}),
+          })
+          if (body.ok !== true) {
+            showToast(errorText(body))
+            return
+          }
+          showToast(action === 'approve-plan'
+            ? `已批准计划 v${String(body.data?.plan?.planVersion ?? project.planVersion)}，叶子已置 ready`
+            : '已驳回计划，项目回到 planning')
+          refresh()
+        } finally {
+          setApprovalBusy(false)
+        }
+      }, [data.project, data.driverId, approvalBusy, refresh, showToast])
 
       /**
        * 画布可见反馈入口（Task 6d）：主面板 light DOM toast。重复文案用 nonce 重置计时，
@@ -5387,6 +5511,11 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         nodes,
         edges: data.edges,
         driverId: data.driverId,
+        project: data.project,
+        plan: data.plan,
+        approvalBusy,
+        onApprovePlan: () => { void runPlanAction('approve-plan') },
+        onRejectPlan: (reason) => { void runPlanAction('reject-plan', { reason }) },
         target: selectedTarget,
         opening: selectedOpening ? panel.selectedNodeId : null,
         error: selectedError,
@@ -5845,6 +5974,24 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-approve{display:inline-flex;align-items:center;gap:5px;align-self:flex-start;padding:4px 12px;border-radius:7px;
   border:1px solid var(--orch-border);background:var(--orch-surface);color:var(--orch-text-2);
   font:inherit;font-size:11px;cursor:not-allowed;opacity:.55}
+/* P2：计划审批面（详情 tab） */
+.orch-approval{display:flex;flex-direction:column;gap:8px;padding:9px 10px;border:1px solid color-mix(in srgb,var(--orch-amber) 42%,var(--orch-border));
+  border-radius:9px;background:var(--orch-amber-soft)}
+.orch-approval-h{font-size:12px;font-weight:650;color:var(--orch-text)}
+.orch-plan-checks{display:flex;flex-direction:column;gap:3px;max-height:150px;overflow:auto}
+.orch-plan-check{display:flex;align-items:center;gap:6px;min-width:0;font-size:10.5px;line-height:1.5;color:var(--orch-text-2)}
+.orch-plan-check code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;background:var(--orch-surface);padding:1px 5px;border-radius:4px;border:1px solid var(--orch-border)}
+.orch-plan-check span{flex:none;font-size:9.5px;color:var(--orch-text-3)}
+.orch-plan-wave{display:flex;flex-direction:column;gap:3px}
+.orch-plan-wave-item{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;color:var(--orch-text-2)}
+.orch-plan-wave-item code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9.5px;color:var(--orch-text-3);
+  background:var(--orch-surface);padding:1px 5px;border-radius:4px;border:1px solid var(--orch-border)}
+.orch-plan-risk{display:flex;flex-direction:column;gap:2px;font-size:10.5px;line-height:1.5;color:var(--orch-amber)}
+.orch-approval-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px}
+.orch-approval-reason{flex:1;min-width:120px;border:1px solid var(--orch-border);border-radius:6px;background:var(--orch-surface);
+  color:var(--orch-text);font:inherit;font-size:11px;padding:4px 7px;outline:none}
+.orch-approval-reason:focus{border-color:var(--orch-accent)}
 .orch-fab{position:absolute;right:16px;bottom:70px;width:46px;height:46px;border-radius:14px;z-index:45;
   display:none;align-items:center;justify-content:center;background:var(--orch-surface);
   border:1px solid var(--orch-border);box-shadow:0 12px 28px rgba(16,24,40,.18);color:var(--orch-accent);cursor:pointer;padding:0}

@@ -26,11 +26,20 @@
  * clients that validate it, and as machine-readable documentation).
  */
 import { NODE_KINDS, NODE_STATUSES, stripChatSessionFields } from './domain.js'
+import { createPlanService, scanWorkspace } from './plan.js'
+import path from 'node:path'
 
 const NODE_KIND_NAMES = [...NODE_KINDS]
 const NODE_STATUS_NAMES = [...NODE_STATUSES]
 
 const fail = (code, message) => ({ ok: false, code, message })
+
+/** 工作区内的相对路径解析（拒绝绝对路径、`..`、symlink 越界由 realpath 前缀检查兜底）。 */
+function resolveWorkspacePath(cwd, relative) {
+  if (typeof relative !== 'string' || relative.trim() === '') return null
+  if (relative.startsWith('/') || relative.startsWith('~') || relative.includes('..')) return null
+  return path.join(cwd, relative)
+}
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
@@ -68,6 +77,51 @@ const nodeInputSchema = objectSchema({
   order: { type: 'number', description: '同级排序' },
 })
 
+/** v0.5 plan node（`orch_plan.nodes[]`）的 JSON Schema。 */
+const planNodeSchema = objectSchema({
+  id: { type: 'string' },
+  parent: { ...nullableString, description: '父节点 id（兼容旧写法）' },
+  parentId: { ...nullableString, description: '父节点 id' },
+  kind: { type: 'string', enum: ['project', 'phase', 'task', 'review', 'gate', 'human'] },
+  cat: {
+    type: 'string',
+    enum: ['spec', 'decision', 'contract', 'api', 'page', 'component', 'migration', 'integration', 'test', 'doc', 'bugfix'],
+    description: '仅 task 的交付物类别',
+  },
+  title: { type: 'string' },
+  name: { type: 'string' },
+  intent: { type: 'string' },
+  acceptance: { type: 'array', items: { type: 'string' } },
+  scope: { type: 'array', items: { type: 'string' } },
+  readOnly: { type: 'boolean' },
+  checks: {
+    type: 'array',
+    items: objectSchema({
+      id: { type: 'string' },
+      name: { type: 'string' },
+      command: { type: 'string' },
+      kind: { type: 'string' },
+      timeoutMs: { type: 'number' },
+      weight: { type: 'number' },
+      required: { type: 'boolean' },
+      expectExit: { type: 'number' },
+      paths: { type: 'array', items: { type: 'string' } },
+    }),
+  },
+  estimate: objectSchema({ files: { type: 'number' } }),
+  targetNodeId: { ...nullableString },
+  gate: { type: 'string', enum: ['none', 'human'] },
+  executor: { type: 'string' },
+  order: { type: 'number' },
+})
+
+const planEdgeSchema = objectSchema({
+  id: { type: 'string' },
+  from: { type: 'string' },
+  to: { type: 'string' },
+  type: { type: 'string', enum: ['depends', 'informs', 'blocks', 'verifies', 'consumes'] },
+}, ['from', 'to'])
+
 /** Parameters registered with the host; also the shape the model sees. */
 export const TOOL_PARAMETERS = Object.freeze({
   project: objectSchema({
@@ -83,6 +137,16 @@ export const TOOL_PARAMETERS = Object.freeze({
     cascade: { type: 'boolean', description: 'delete 时是否级联删除子孙（默认 false）' },
     node: { ...nodeInputSchema, description: 'create/update 的节点内容' },
   }, ['action', 'projectId']),
+  scan: objectSchema({
+    path: { type: 'string', description: '可选：工作区内的相对目录（默认当前工作区根）' },
+  }),
+  plan: objectSchema({
+    projectId: { type: 'string', description: '所属项目 id' },
+    mode: { type: 'string', enum: ['merge', 'replace-subtree'], description: 'P2 仅支持 merge' },
+    project: objectSchema({ title: { type: 'string' }, brief: { type: 'string' } }),
+    nodes: { type: 'array', items: planNodeSchema, description: 'v0.5 节点（kind/cat/parent/scope/acceptance…）' },
+    edges: { type: 'array', items: planEdgeSchema, description: '边（可省略 id，宿主补）' },
+  }, ['projectId', 'nodes']),
   status: objectSchema({
     projectId: { type: 'string', description: '要读取状态的项目 id' },
   }, ['projectId']),
@@ -93,6 +157,8 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   project: '编排台项目：create 在当前工作区新建项目、list 列出当前工作区项目、open 读取项目（含节点/边）。',
   node: '编排台节点：在项目内 create/update/delete 节点（改父级/状态/验收等）；delete 有子节点时需要 cascade。',
   status: '编排台项目状态：返回项目、节点、边与统计（total/done/running）。',
+  scan: '编排台工作区勘察：返回技术栈/包管理器/目录/测试/README/git 分支等有界画像（不跑子进程、不读凭据）。',
+  plan: '编排台计划提交：v0.5 计划校验（V1–V21 子集）→ merge 落库 → planVersion+1 → 生成 sys:plan-approval-vN 人工审批门禁；校验失败不写任何节点。',
 })
 
 /**
@@ -101,13 +167,14 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
  * @param {{store: object}} deps the Task 2 store (`createStore(domain)`)
  * @returns {{project: Function, node: Function, status: Function}}
  */
-export function makeToolHandlers({ store } = {}) {
+export function makeToolHandlers({ store, planService: providedPlanService } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeToolHandlers({ store }) requires the opened project store')
   }
 
   let sequence = 0
   const nextId = (prefix) => `${prefix}-${Date.now().toString(36)}-${(sequence += 1)}`
+  const planService = providedPlanService ?? createPlanService({ store })
 
   const requireWorkspace = (workspace) => (
     isPlainObject(workspace) && nonEmptyString(workspace.cwd) ? workspace : null
@@ -234,6 +301,38 @@ export function makeToolHandlers({ store } = {}) {
         },
       }
     },
+
+    /**
+     * @param {{path?: string}} args 相对工作区路径（可选）
+     * @param {{cwd: string, sessionId?: string}} workspace
+     */
+    async scan(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const input = isPlainObject(args) ? args : {}
+      let target = current.cwd
+      if (nonEmptyString(input.path)) {
+        const candidate = resolveWorkspacePath(current.cwd, input.path)
+        if (candidate === null) return fail('invalid-path', 'path 必须是工作区内的相对目录')
+        target = candidate
+      }
+      const scanned = scanWorkspace(target)
+      return scanned.ok ? { ok: true, data: scanned.workspace } : scanned
+    },
+
+    /**
+     * @param {{projectId?: string, mode?: string, project?: object, nodes?: Array<object>, edges?: Array<object>}} args
+     * @param {{cwd: string, sessionId?: string}} workspace
+     */
+    async plan(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const input = isPlainObject(args) ? args : {}
+      const guard = assertProject(input.projectId, current)
+      if (!guard.ok) return guard
+      const result = await planService.submitPlan({ projectId: guard.project.id, input })
+      return result.ok ? { ok: true, data: result } : result
+    },
   }
 }
 
@@ -260,11 +359,11 @@ const unknownArgument = (parameters, args) => {
  *   (`exec.agent.session.header.cwd` / `exec.agent.id`); `index.js` supplies it.
  * @returns {object[]} three tool definitions
  */
-export function makeToolDefinitions({ store, workspaceOf } = {}) {
+export function makeToolDefinitions({ store, workspaceOf, planService } = {}) {
   if (typeof workspaceOf !== 'function') {
     throw new TypeError('makeToolDefinitions({ workspaceOf }) requires a workspace resolver')
   }
-  const handlers = makeToolHandlers({ store })
+  const handlers = makeToolHandlers({ store, planService })
 
   const define = (name, description, parameters, invoke) => ({
     name,
@@ -304,5 +403,9 @@ export function makeToolDefinitions({ store, workspaceOf } = {}) {
       (args, workspace) => handlers.node(args, workspace)),
     define('orch_status', TOOL_DESCRIPTIONS.status, TOOL_PARAMETERS.status,
       (args, workspace) => handlers.status(args, workspace)),
+    define('orch_scan', TOOL_DESCRIPTIONS.scan, TOOL_PARAMETERS.scan,
+      (args, workspace) => handlers.scan(args, workspace)),
+    define('orch_plan', TOOL_DESCRIPTIONS.plan, TOOL_PARAMETERS.plan,
+      (args, workspace) => handlers.plan(args, workspace)),
   ]
 }

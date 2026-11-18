@@ -79,8 +79,8 @@ test('可委托能力只包含 delegable:true 的子集', () => {
   assert.deepEqual(delegableCapabilities(null), [])
 })
 
-test('旧 25 种 kind 全部可映射到 v0.5；未知 kind 返回 null', () => {
-  assert.equal(NODE_KINDS.length, 25)
+test('旧 25 种 kind + v0.5 task 全部可映射；未知 kind 返回 null', () => {
+  assert.equal(NODE_KINDS.length, 26) // 25 旧 kind + v0.5 task
   for (const legacy of NODE_KINDS) {
     const mapped = mapLegacyKind(legacy)
     assert.notEqual(mapped, null, `旧 kind 缺少迁移映射：${legacy}`)

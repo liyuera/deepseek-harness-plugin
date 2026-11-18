@@ -1,8 +1,8 @@
-# 编排台 DETAIL（P1 实现说明）
+# 编排台 DETAIL（P1 画布 + P2 计划闭环）
 
 > 面向实现者/评审者。用户入口、安装与限制见 [README.md](README.md)；冻结设计见
 > `docs/superpowers/specs/2026-11-17-orchestrator-design.md` v0.5.0；验收清单见
-> `docs/superpowers/plans/2026-11-18-orchestrator-p1-acceptance.md`。
+> `docs/superpowers/plans/2026-11-18-orchestrator-p1-acceptance.md`（P1）、`docs/superpowers/plans/2026-11-18-orchestrator-p2-acceptance.md`（P2）。
 
 ## 1. 半边与模块
 
@@ -10,12 +10,13 @@
 
 | 模块 | 职责 | 关键约束 |
 | --- | --- | --- |
-| `index.js` | 装配：`inject ['tools','connection','agents','subagents']` → `storageDomain`+`agents` 子注入 → 开域 → store → 三个工具 → 四条 `connection.fetch` 路由 → 节点会话服务 → `session/open` | 可选服务缺席只降级（warn）不拖挂 `apply`；卸载先摘路由再关域 |
+| `index.js` | 装配：`inject ['tools','connection','agents','subagents']` → `storageDomain`+`agents` 子注入 → 开域 → store → 五个工具 → 五条 `connection.fetch` 路由 → 节点会话服务 → `session/open` | 可选服务缺席只降级（warn）不拖挂 `apply`；卸载先摘路由再关域 |
 | `src/host/domain.js` | 类型/状态/边类型常量、`PROJECT/NODE/EDGE_SCHEMA.parse`、`validateGraph`（唯一根、父子环、跨项目、依赖环）、`stripChatSessionFields` | 纯逻辑，不 import `@deepseek-ai/*` |
 | `src/host/domain-schema.js` | storageDomain 的 zod 声明：`orchestrator` v1，表 `projects/nodes/edges/meta` | 用 `z.looseObject` 让持久值原样返回；不静态 import zod（Electron-as-node 校验用注入） |
 | `src/host/domain-open.js` | 域生命周期：单飞打开、`already-open` 10×100ms 重试、per-fiber 缓存、幂等关闭 | 重载竞争时旧 fiber 关闭 vs 新 fiber 打开 |
 | `src/host/store.js` | 唯一 writer：storageDomain 适配、写队列串行化、项目/节点/边 CRUD、整图校验、`chat*` 会话字段写入 | `entries()` 单次迭代器必须立即物化；读→校验→写整体留在队列 |
-| `src/host/tools.js` | `orch_project` / `orch_node` / `orch_status` 定义与纯 handler | 工作区来自 `exec.agent.session.header.cwd`；未知参数/字段自行拒绝（宿主普通注册不预校验）；`chatSessionId/chatParentSessionId/chatSandboxPinned` 从节点写入口剥离 |
+| `src/host/tools.js` | `orch_project` / `orch_node` / `orch_status` / `orch_scan` / `orch_plan` 定义与纯 handler | 工作区来自 `exec.agent.session.header.cwd`；未知参数/字段自行拒绝（宿主普通注册不预校验）；`chatSessionId/chatParentSessionId/chatSandboxPinned` 从节点写入口剥离 |
+| `src/host/plan.js` | P2 计划服务：工作区画像、v0.5 计划校验/落库、planVersion、`sys:plan-approval-v*` 门禁、approve/reject 状态机 | 审批动作 human-only；校验失败零写入；merge 模式 |
 | `src/host/routes.js` | `makeRouteHandlers`（纯 handler）+ `registerChannelRoutes`（官方 `/api` exact 路由） | JSON object only、≤64KiB；静态错误文本；payload 级 session→workspace 归属校验 |
 | `src/host/sessions.js` | `createNodeSessionService(...).openForNode`：driver 必须是 live agent；已有 `chatSessionId` 且 parent 匹配则复用；否则 `subagents.startActivation`（provider `spawn`、label `orch-node`、永不过期 signal、prompt 只回 READY）→ 等 child 进 live registry → `session.append('sandbox/mode',{mode:'workspace-write'})` → 落库；并发同 driver+节点用 in-flight map 串行化 | 创建后立即 pin（首轮 confined call 之前），结果 forever 落库（true/false，旧记录 null）；复用分支不硬编码 true；容量错误 409、结构错误 500 |
 
@@ -27,9 +28,9 @@
 | --- | --- |
 | 常量/元数据 | `PANEL_SURFACE='main.panel'`、`PANEL_KEY/PANEL_ROW`、`KIND_META/STATUS_META/ICONS`、`API` 路径、超时（读 20s / session-open 150s） |
 | 纯逻辑内联副本 | `panel-state`（`reducePanelInlined/derivePanelVisibilityInlined`）、`panel-surface`（`returnToConversation`）、`canvas-data`（adapt/badges）、`ax`（roving/aria/替代文本）、`detail`（`buildDetailModel`）、`dx`（`createOrchestratorUI`）、`i18n`（zh/en 字典）、`permission-ui`（权限选择器识别）——与 `src/shared/*` 逐字一致，有防漂移测试 |
-| shadow 画布引擎 | 原型 v0.4 的 stage 结构/CSS（`PROTOTYPE_CANVAS_CSS/STAGE`）→ `#viewport/#world/#nodes/#edges/#guides`、小地图、图例、菜单、快捷键浮层、announcer；布局 `computeLayout`（列=深度、X 352、Y 26、实测卡高）；zoom tier、关系高亮、命中/淡化、拖拽、折叠、搜索/筛选、fit/focus |
+| shadow 画布引擎 | 原型 v0.4 的 stage 结构/CSS（`PROTOTYPE_CANVAS_CSS/STAGE`）→ `#viewport/#world/#nodes/#edges`、小地图、图例、菜单、快捷键浮层、announcer、awaiting-human 强提醒横幅；布局 `computeLayout`（列=深度、X 352、Y 26、实测卡高）；zoom tier、关系高亮、命中/淡化、拖拽、折叠、搜索/筛选、fit/focus |
 | React 主面板 | `MainPanelRoot`：数据读取、面板状态机、toast、悬浮面板/FAB、权限 chip、快捷键、DX 注册、locale/theme 订阅 |
-| React 悬浮面板 | `ChatPanel`（404 外壳、tabs、头部、`data-native-chat`）、`PanelChatBody`（`sessions.retain` + `SessionProvider` + `renderFactorySlot('conversation.content',{variant:'embedded'})`）、`NodeDetail`（只读详情 + 审批占位） |
+| React 悬浮面板 | `ChatPanel`（404 外壳、tabs、头部、`data-native-chat`）、`PanelChatBody`（`sessions.retain` + `SessionProvider` + `renderFactorySlot('conversation.content',{variant:'embedded'})`）、`NodeDetail`（只读详情 + P2 计划审批面 `PlanApproval`） |
 
 ## 2. 数据流
 
@@ -54,7 +55,7 @@ main 槽 keyed entry（key=orchestrator）挂载 MainPanelRoot
         │        └─ POST /api/orchestrator/session/open {sessionId,projectId,nodeId}
         │              → host: 复用或 startActivation + pin + 落库
         │              → sessions.retain(SubagentAddress) → SessionProvider → 原生 Chat
-        ├─ 「详情」→ buildDetailModel(node, edges, driverId) → 只读详情（审批占位）
+        ├─ 「详情」→ buildDetailModel(node, edges, driverId) → 只读详情；sys:plan-approval-v* 显示计划审批面
         ├─ 收起 → FAB（面板 mounted、不 release）；O 切换；Esc 级联
         └─ 返回对话 / 关闭 → exitToConversation() → layout.selectPanel(null) + release
 ```
@@ -109,25 +110,26 @@ spec §11.16 的 `orchestrator:selection/panel/theme` CustomEvent **P1 未实现
 - **工具写面**：`workspace` 只从 `exec.agent` 取，不信任参数；跨工作区 id 猜不到就读不到；`chat*` 字段不可由工具写。
 - **日志**：只打错误级别与静态 code/stage，不打印存储内容/请求 body/会话 id。
 
-### 5.3 路由一览（P1）
+### 5.3 路由一览（P1 + P2）
 
 | 方法/路径 | body/query | 返回 |
 | --- | --- | --- |
-| `GET /api/orchestrator/state` | `?sessionId=&projectId=` | `{ok,data:{project,nodes,edges}}` |
+| `GET /api/orchestrator/state` | `?sessionId=&projectId=` | `{ok,data:{project,nodes,edges,plan}}` |
 | `POST /api/orchestrator/project` | `{sessionId,action:'list'|'create'|'open'|'status',name?,projectId?,cwd?}` | 项目/列表 |
 | `POST /api/orchestrator/node` | `{sessionId,action,projectId,node?,nodeId?,cascade?}` | 节点/图 |
 | `POST /api/orchestrator/session/open` | `{sessionId,projectId,nodeId}` | `{parentSessionId,childSessionId,mode,created,sandboxPinned}` |
+| `POST /api/orchestrator/action` | `{sessionId,projectId,action:'approve-plan'|'reject-plan',expectedVersion,note?,reason?}` | 项目/节点/plan 摘要 |
 
-## 6. P2 接入点清单
+## 6. P3 接入点（P2 之后）
 
-按 spec §13，P1 已留好形状、P2 只需接线（**不改画布/面板几何**）：
+P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 与详情审批动作。剩余：
 
-1. **计划工具**：新增 `orch_plan`（原子、`basePlanVersion`、V1–V21 校验、≤`patchLimit`）与 `orch_scan`；`POST /api/orchestrator/action` 统一写动作（`start/pause/resume/stop/continue/retry/...`，带 `actionId`+`expectedVersion`，幂等账本）。`src/host/store.js` 的 `withWrite` 队列可直接承载整树事务。
-2. **审批**：详情 tab 把 `data-approval="placeholder"` 换成真实动作区——`sys:plan-approval-v*` 节点、`checks/scope/首波` 渲染、`data-action`（`approve-plan/reject-plan/approve-gate/reject-gate`）+ 二次确认 + `expectedVersion`；`data-orch-approval-note` 改为真实文案。
-3. **调度器**：`src/host/` 新增 dispatcher/lease/attempt/evidence 模块；节点状态从工具写改为宿主推进；画布 `running` 计时/脉冲、项目卡统计已按真实字段读取，无需改视觉。
-4. **快照/轮询**：`GET /api/orchestrator/snapshot`、`/node`、`/session`、`/scan`、`/health`（spec §13.3）；client 现为「进入面板读一次 + 手动刷新」，P2 加可见 2s/不可见 10s 轮询与断连细条。
-5. **事件**：host `agent/created`/`session/event`/`agent/disposed` 注册节点会话与线程/attempt 绑定；`systemPrompt.section/context` 注入驱动会话 playbook 与节点上下文；`subagents.sendMessage` 唤醒；`tokenMeter.measure` 结算预算。
-6. **UI 写动作**：项目卡「暂停/停止」从 toast/占位改为真实 action；详情动作区；影响卡/提议（`orch_propose`、`orchestrator:selection/panel/theme` 事件）在 P4。
-7. **调试补全**：spec §11.16 的 `whenIdle()/loadFixture({nodes,edges,threads,proposals})/reset()` 只在调试开关下加；当前 `window.orchestratorDebug.perf(count)` 已示范了「显式 flag + 不暴露生产 API」的接法。
-8. **preset/守卫**：`orchestrator-worker/verifier/planner` preset、`agent.ctx.tools.restrict` 白名单、`tools.guard` 对 `run_in_background` 的结构化拒绝、env 白名单——P3 随派发一起接。
-9. **持久化/恢复**：P5 重载恢复、冷会话 resume、驱动租约；当前域数据已持久化，选中/折叠/拖拽位置按用户决定不落库。
+1. **执行引擎**：dispatcher/lease/attempt/evidence；批准后叶子 `ready` 由调度器按依赖/契约/预算/租约门控派发；节点状态由引擎推进（模型只能 claim，spec §8.10）。
+2. **验收与重试**：引擎执行 checks、完成率 continuation（5 轮）、崩溃重试（初次+3）、停滞 20min、awaiting-human 强提醒。
+3. **快照/轮询**：`GET /api/orchestrator/snapshot`、`/node`、`/session`、`/scan`、`/health`；client 现为「进入面板读一次 + 手动刷新」，P3 加可见 2s/不可见 10s 轮询与断连细条。
+4. **事件**：host `agent/created`/`session/event`/`agent/disposed` 注册节点会话与线程/attempt 绑定；`systemPrompt.section/context` 注入驱动会话 playbook 与节点上下文；`subagents.sendMessage` 唤醒；`tokenMeter.measure` 结算预算。
+5. **UI 写动作**：项目卡「暂停/停止」真实 action、门禁/契约审批、影响卡/提议（P4）。
+6. **preset/守卫**：`orchestrator-manager/worker/verifier/gate` preset、工具白名单、env 白名单、git ref 审计（spec §6.4/§13.5）。
+7. **持久化/恢复**：P5 重载恢复、冷会话 resume、驱动租约；P2 计划数据已落库。
+8. **计划回滚**：P2 提交不是存储事务（校验失败零写入；极端存储失败可能部分写入）；P3 用批量事务/回滚补齐。
+

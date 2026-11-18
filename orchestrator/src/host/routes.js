@@ -103,7 +103,7 @@ const storeError = (status, result) => staticError(status, result.code, STORE_ME
  *   then answers a static 500.
  * @returns {{state: Function, project: Function, node: Function, sessionOpen: Function}}
  */
-export function makeRouteHandlers({ store, lookupWorkspace, openSession } = {}) {
+export function makeRouteHandlers({ store, lookupWorkspace, openSession, planService } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeRouteHandlers({ store }) requires the opened project store')
   }
@@ -153,10 +153,14 @@ export function makeRouteHandlers({ store, lookupWorkspace, openSession } = {}) 
       const projectId = url?.searchParams?.get('projectId') ?? null
       const owned = ownedProject(projectId, auth.workspace)
       if (owned.error !== undefined) return owned.error
+      const summary = planService !== undefined && typeof planService.planSummary === 'function'
+        ? await planService.planSummary(owned.project.id)
+        : null
       return ok({
         project: owned.project,
         nodes: store.listNodes(owned.project.id),
         edges: store.listEdges(owned.project.id),
+        plan: summary !== null && summary.ok === true ? summary.summary : null,
       })
     },
 
@@ -190,6 +194,47 @@ export function makeRouteHandlers({ store, lookupWorkspace, openSession } = {}) 
       })
       if (!created.ok) return storeError(400, created)
       return ok({ project: created.project })
+    },
+
+    /**
+     * Human-only plan actions (approve/reject). Agent tools cannot call this:
+     * it is reachable only through the authenticated client channel.
+     *
+     * @param {{sessionId?: string, body?: object}} input
+     */
+    async action({ sessionId, body } = {}) {
+      const auth = authorize(sessionId)
+      if (auth.error !== undefined) return auth.error
+      const payload = isPlainObject(body) ? body : {}
+      const owned = ownedProject(payload.projectId, auth.workspace)
+      if (owned.error !== undefined) return owned.error
+      if (planService === undefined || typeof planService.approvePlan !== 'function') {
+        return staticError(500, 'plan-service-unavailable', '计划服务不可用')
+      }
+      const expectedVersion = Number.isInteger(payload.expectedVersion) ? payload.expectedVersion : undefined
+      let result
+      if (payload.action === 'approve-plan') {
+        result = await planService.approvePlan({ projectId: owned.project.id, expectedVersion, note: typeof payload.note === 'string' ? payload.note : undefined })
+      } else if (payload.action === 'reject-plan') {
+        result = await planService.rejectPlan({ projectId: owned.project.id, expectedVersion, reason: typeof payload.reason === 'string' ? payload.reason : undefined })
+      } else {
+        return staticError(400, 'invalid-action', '未知 action')
+      }
+      if (result === null || result === undefined || result.ok !== true) {
+        const code = typeof result?.code === 'string' ? result.code : 'plan-action-failed'
+        if (code === 'invalid-plan') return json(400, { ok: false, code, message: '计划校验未通过', errors: result.errors, warnings: result.warnings })
+        if (code === 'not-awaiting-approval') return staticError(409, code, '项目不在等待审批状态')
+        if (code === 'stale-plan') return staticError(409, code, '计划版本已变化，请刷新')
+        if (code === 'unknown-gate') return staticError(409, code, '审批门禁不存在，请刷新')
+        return staticError(500, code, '计划动作失败')
+      }
+      const summary = typeof planService.planSummary === 'function' ? await planService.planSummary(owned.project.id) : null
+      return ok({
+        project: result.project,
+        nodes: result.nodes ?? store.listNodes(owned.project.id),
+        edges: result.edges ?? store.listEdges(owned.project.id),
+        plan: summary !== null && summary.ok === true ? summary.summary : null,
+      })
     },
 
     /** @param {{sessionId?: string, body?: object}} input */
@@ -359,6 +404,7 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
     ['/api/orchestrator/project', ['POST'], 'project'],
     ['/api/orchestrator/node', ['POST'], 'node'],
     ['/api/orchestrator/session/open', ['POST'], 'sessionOpen'],
+    ['/api/orchestrator/action', ['POST'], 'action'],
   ]
   const registered = routeSpecs
     .filter(([path, methods, handlerName]) => registerRoute(path, methods, handlerName))
