@@ -310,6 +310,35 @@ window.__ModuleLoader__.load({
       "panel.tab.detail": "详情",
       "panel.noSelectionTitle": "未选择节点",
       "panel.noSelectionText": "点击画布上的节点卡片查看详情；点卡片上的「对话」在右侧打开该节点的原生 DSH 对话。",
+      "shortcuts.title": "画布快捷键与节点状态",
+      "shortcuts.pan": "平移画布",
+      "shortcuts.kbd.dragBlank": "拖动空白",
+      "shortcuts.kbd.wheel": "滚轮",
+      "shortcuts.zoom": "缩放",
+      "shortcuts.fit": "适应画面",
+      "shortcuts.focus": "居中选中节点",
+      "shortcuts.expandCollapse": "展开 / 折叠",
+      "shortcuts.search": "搜索",
+      "shortcuts.panel": "打开 / 收起对话面板",
+      "shortcuts.escape": "取消选中 → 收起面板",
+      "shortcuts.closeOverlay": "关闭覆盖层（回原生会话）",
+      "shortcuts.kbd.toolbarExit": "工具栏「返回对话」",
+      "shortcuts.help": "显示本快捷键",
+      "shortcuts.menu": "聚焦卡片上打开菜单",
+      "shortcuts.dblclick": "双击节点",
+      "shortcuts.dblclickAction": "直接打开对话",
+      "shortcuts.contextmenu": "右键节点 / 空白",
+      "shortcuts.contextmenuAction": "上下文菜单",
+      "shortcuts.blankClick": "点击画布空白",
+      "shortcuts.blankClickAction": "取消选中与关联高亮",
+      "shortcuts.statesTitle": "节点六态",
+      "shortcuts.state.default": "默认",
+      "shortcuts.state.hover": "悬停",
+      "shortcuts.state.active": "按下",
+      "shortcuts.state.disabled": "禁用",
+      "shortcuts.state.loading": "加载",
+      "shortcuts.state.focused": "聚焦",
+      "shortcuts.close": "知道了",
       "detail.overview": "概览",
       "detail.name": "名称",
       "detail.kind": "类型",
@@ -350,6 +379,7 @@ window.__ModuleLoader__.load({
       "detail.approval": "审批",
       "detail.approvePlan": "批准计划（占位）",
       "detail.approvePlanTitle": "P1 占位：审批流未实现",
+      "detail.approvalNote": "统一审批点（计划 / 门禁 / 影响审批）。P1 只读占位，P2 接 sys:plan-approval。",
       "detail.noNodeTitle": "未选择节点",
       "detail.noNodeText": "点击画布上的节点卡片。"
     }
@@ -373,6 +403,35 @@ window.__ModuleLoader__.load({
       "panel.tab.detail": "Details",
       "panel.noSelectionTitle": "No node selected",
       "panel.noSelectionText": "Click a node card to view details; click \"Chat\" on a card to open that node's native DSH conversation.",
+      "shortcuts.title": "Canvas shortcuts and node states",
+      "shortcuts.pan": "Pan canvas",
+      "shortcuts.kbd.dragBlank": "Drag blank",
+      "shortcuts.kbd.wheel": "Wheel",
+      "shortcuts.zoom": "Zoom",
+      "shortcuts.fit": "Fit view",
+      "shortcuts.focus": "Center selected node",
+      "shortcuts.expandCollapse": "Expand / collapse",
+      "shortcuts.search": "Search",
+      "shortcuts.panel": "Open / minimize chat panel",
+      "shortcuts.escape": "Clear selection → minimize panel",
+      "shortcuts.closeOverlay": "Close overlay (back to conversation)",
+      "shortcuts.kbd.toolbarExit": "toolbar \"Back to conversation\"",
+      "shortcuts.help": "Show this help",
+      "shortcuts.menu": "Open menu on focused card",
+      "shortcuts.dblclick": "Double-click a node",
+      "shortcuts.dblclickAction": "Open chat directly",
+      "shortcuts.contextmenu": "Right-click node / blank",
+      "shortcuts.contextmenuAction": "Context menu",
+      "shortcuts.blankClick": "Click blank canvas",
+      "shortcuts.blankClickAction": "Clear selection and relation highlight",
+      "shortcuts.statesTitle": "Node states",
+      "shortcuts.state.default": "Default",
+      "shortcuts.state.hover": "Hover",
+      "shortcuts.state.active": "Active",
+      "shortcuts.state.disabled": "Disabled",
+      "shortcuts.state.loading": "Loading",
+      "shortcuts.state.focused": "Focused",
+      "shortcuts.close": "Got it",
       "detail.overview": "Overview",
       "detail.name": "Name",
       "detail.kind": "Type",
@@ -413,6 +472,7 @@ window.__ModuleLoader__.load({
       "detail.approval": "Approval",
       "detail.approvePlan": "Approve plan (placeholder)",
       "detail.approvePlanTitle": "P1 placeholder: approval flow not implemented",
+      "detail.approvalNote": "A single approval gate (plan / gate / impact). Read-only placeholder in P1; P2 wires sys:plan-approval.",
       "detail.noNodeTitle": "No node selected",
       "detail.noNodeText": "Click a node card on the canvas."
     }
@@ -590,6 +650,99 @@ window.__ModuleLoader__.load({
       if (depends.some(edge => edge.to === source.id)) return t('ax.annot.upstream')
       return t('ax.annot.none')
     }
+
+    /**
+     * 键盘事件命中「交互控件」的判定（Task 7 修复轮）。
+     *
+     * 卡片 `.node`（treeitem）内部有「对话/详情」按钮与折叠胶囊：它们的 Enter/Space 必须走
+     * 原生按钮激活，不能被卡片 keydown 抢成 select。判定只看事件路径上离目标最近的元素信息
+     * （由引擎从 `event.composedPath()` 取出，纯函数便于测试）。
+     *
+     * @param {{tagName?: string, contentEditable?: boolean, hasAct?: boolean, hasCollapse?: boolean}} info
+     * @returns {boolean} true = 交给原生控件处理（Esc/← 除外，见 `treeKeyIntent`）
+     */
+    function isInteractiveKeyTarget(info) {
+      const source = info === null || typeof info !== 'object' ? {} : info
+      const tag = typeof source.tagName === 'string' ? source.tagName.toUpperCase() : ''
+      if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+      if (source.contentEditable === true) return true
+      return source.hasAct === true || source.hasCollapse === true
+    }
+
+    /**
+     * 树内 keydown 的语义裁决（纯函数）：卡片本身 vs 卡片内按钮/输入框。
+     *
+     * - 交互控件：Enter/Space/方向键都是原生行为（`native`），只有 Esc/← 回卡片（`focus-card`）；
+     * - 卡片：Enter/Space 选中（`select`）、方向键导航（`navigate`）、F10/M 开菜单（`menu`）。
+     * 返回的 preventDefault/stopPropagation 让调用方直接照做，避免两边各写一份条件。
+     *
+     * @param {string} key KeyboardEvent.key
+     * @param {boolean} interactive 事件目标是否卡片内交互控件
+     * @returns {{action: string, preventDefault: boolean, stopPropagation: boolean}}
+     */
+    function treeKeyIntent(key, interactive) {
+      if (interactive === true) {
+        if (key === 'Escape' || key === 'ArrowLeft') {
+          return { action: 'focus-card', preventDefault: true, stopPropagation: true }
+        }
+        return { action: 'native', preventDefault: false, stopPropagation: false }
+      }
+      if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
+        return { action: 'select', preventDefault: true, stopPropagation: false }
+      }
+      if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'Home' || key === 'End'
+        || key === 'ArrowLeft' || key === 'ArrowRight') {
+        return { action: 'navigate', preventDefault: true, stopPropagation: false }
+      }
+      if (key === 'F10' || key === 'ContextMenu' || key === 'm' || key === 'M') {
+        return { action: 'menu', preventDefault: false, stopPropagation: false }
+      }
+      return { action: 'none', preventDefault: false, stopPropagation: false }
+    }
+
+    /**
+     * 右键菜单（role=menu）内 ↑↓/Home/End 的下一个菜单项下标（纯函数，首尾循环）。
+     *
+     * @param {number} currentIndex 当前焦点项下标（-1 = 还没在菜单项上）
+     * @param {string} key KeyboardEvent.key
+     * @param {number} length 菜单项数量
+     * @returns {number} 下一个下标（-1 = 不处理）
+     */
+    function nextMenuIndex(currentIndex, key, length) {
+      if (!Number.isInteger(length) || length <= 0) return -1
+      if (key === 'Home') return 0
+      if (key === 'End') return length - 1
+      const valid = Number.isInteger(currentIndex) && currentIndex >= 0 && currentIndex < length
+      if (key === 'ArrowDown') return valid ? (currentIndex + 1) % length : 0
+      if (key === 'ArrowUp') return valid ? (currentIndex - 1 + length) % length : length - 1
+      return valid ? currentIndex : -1
+    }
+
+    /**
+     * 重渲染（zoom tier 切换 / locale refresh / setData）后的焦点恢复计划。
+     *
+     * 节点还在可视树里 → 恢复原节点/原控件（卡片 / `act:*` / `collapse`）；
+     * 节点被折叠或删除 → 回退到可视树第一个节点（保证方向键/Tab 仍有落点）。
+     *
+     * @param {{nodeId?: string, control?: string}|null} snapshot 重渲染前捕获的焦点快照
+     * @param {readonly string[]} visibleIds 重渲染后的可视树 id 顺序
+     * @returns {{nodeId: string, control: string, fallback: boolean}|null}
+     */
+    function focusRestorePlan(snapshot, visibleIds) {
+      const ids = Array.isArray(visibleIds) ? visibleIds : []
+      if (snapshot === null || snapshot === undefined || typeof snapshot !== 'object') return null
+      if (typeof snapshot.nodeId !== 'string' || snapshot.nodeId === '') return null
+      if (ids.includes(snapshot.nodeId)) {
+        return {
+          nodeId: snapshot.nodeId,
+          control: typeof snapshot.control === 'string' && snapshot.control !== '' ? snapshot.control : 'node',
+          fallback: false,
+        }
+      }
+      if (ids.length === 0) return null
+      return { nodeId: ids[0], control: 'node', fallback: true }
+    }
+
 
     // ───────────────────────── 面板状态机（内联 `src/shared/panel-state.js`）─────────────────────────
     // client 运行在浏览器模块加载器里，拿不到仓库相对 import，所以这份 reducer 是内联副本；
@@ -1573,7 +1726,7 @@ window.__ModuleLoader__.load({
         style: { display: 'flex', flexDirection: 'column', gap: 8 },
         'data-orch-approval': 'placeholder',
       },
-      h('div', { className: 'orch-note' }, '统一审批点（计划 / 门禁 / 影响审批）。P1 只读占位，P2 接 ', h('code', null, 'sys:plan-approval'), '。'),
+      h('div', { className: 'orch-note', 'data-orch-approval-note': 'true' }, t('detail.approvalNote')),
       h('button', {
         type: 'button',
         className: 'orch-approve',
@@ -1980,6 +2133,8 @@ svg{display:block;flex:none}
 .node .num{font-size:10px;color:var(--text-3);font-variant-numeric:tabular-nums}
 .node .actions{display:none;gap:3px;margin-left:auto;flex:none}
 .node:hover .actions,.node.sel .actions{display:flex}
+/* Task 7 修复轮：键盘焦点在卡片/卡片动作上时同样展示动作行（Tab 进入对话/详情可见）。 */
+.node:focus .actions,.node:focus-within .actions{display:flex}
 .act{font-size:10.5px;padding:2px 8px;border-radius:5px;color:var(--text-2);display:flex;align-items:center;gap:4px;white-space:nowrap}
 .act svg{width:11px;height:11px}
 .act:hover{background:var(--accent-soft);color:var(--accent)}
@@ -2202,30 +2357,31 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
   <div class="menu" id="ctxMenu" role="menu" style="display:none"></div>
   <div class="shortcuts" id="shortcuts" role="dialog" aria-modal="true">
     <div class="sc-card">
-      <h4>画布快捷键与节点状态</h4>
-      <div class="sc-row"><span>平移画布</span><span><kbd>拖动空白</kbd> / <kbd>滚轮</kbd></span></div>
-      <div class="sc-row"><span>缩放</span><span><kbd>⌘/Ctrl</kbd> + <kbd>滚轮</kbd> / <kbd>+</kbd> <kbd>-</kbd></span></div>
-      <div class="sc-row"><span>适应画面</span><kbd>0</kbd></div>
-      <div class="sc-row"><span>居中选中节点</span><kbd>F</kbd></div>
-      <div class="sc-row"><span>展开 / 折叠</span><kbd>E</kbd></div>
-      <div class="sc-row"><span>搜索</span><kbd>/</kbd></div>
-      <div class="sc-row"><span>打开 / 收起对话面板</span><kbd>O</kbd></div>
-      <div class="sc-row"><span>取消选中 → 收起面板</span><kbd>Esc</kbd></div>
-      <div class="sc-row"><span>关闭覆盖层（回原生会话）</span><span><kbd>Esc</kbd> / 工具栏「返回对话」</span></div>
-      <div class="sc-row"><span>显示本快捷键</span><kbd>?</kbd></div>
-      <div class="sc-row"><span>双击节点</span><span>直接打开对话</span></div>
-      <div class="sc-row"><span>右键节点 / 空白</span><span>上下文菜单</span></div>
-      <div class="sc-row"><span>点击画布空白</span><span>取消选中与关联高亮</span></div>
-      <h4 style="margin:14px 0 2px;font-size:12.5px">节点六态</h4>
+      <h4 data-i18n="shortcuts.title">画布快捷键与节点状态</h4>
+      <div class="sc-row"><span data-i18n="shortcuts.pan">平移画布</span><span><kbd data-i18n="shortcuts.kbd.dragBlank">拖动空白</kbd> / <kbd data-i18n="shortcuts.kbd.wheel">滚轮</kbd></span></div>
+      <div class="sc-row"><span data-i18n="shortcuts.zoom">缩放</span><span><kbd>⌘/Ctrl</kbd> + <kbd data-i18n="shortcuts.kbd.wheel">滚轮</kbd> / <kbd>+</kbd> <kbd>-</kbd></span></div>
+      <div class="sc-row"><span data-i18n="shortcuts.fit">适应画面</span><kbd>0</kbd></div>
+      <div class="sc-row"><span data-i18n="shortcuts.focus">居中选中节点</span><kbd>F</kbd></div>
+      <div class="sc-row"><span data-i18n="shortcuts.expandCollapse">展开 / 折叠</span><kbd>E</kbd></div>
+      <div class="sc-row"><span data-i18n="shortcuts.search">搜索</span><kbd>/</kbd></div>
+      <div class="sc-row"><span data-i18n="shortcuts.panel">打开 / 收起对话面板</span><kbd>O</kbd></div>
+      <div class="sc-row"><span data-i18n="shortcuts.menu">聚焦卡片上打开菜单</span><span><kbd>Shift+F10</kbd> / <kbd>M</kbd></span></div>
+      <div class="sc-row"><span data-i18n="shortcuts.escape">取消选中 → 收起面板</span><kbd>Esc</kbd></div>
+      <div class="sc-row"><span data-i18n="shortcuts.closeOverlay">关闭覆盖层（回原生会话）</span><span><kbd>Esc</kbd> / <span data-i18n="shortcuts.kbd.toolbarExit">工具栏「返回对话」</span></span></div>
+      <div class="sc-row"><span data-i18n="shortcuts.help">显示本快捷键</span><kbd>?</kbd></div>
+      <div class="sc-row"><span data-i18n="shortcuts.dblclick">双击节点</span><span data-i18n="shortcuts.dblclickAction">直接打开对话</span></div>
+      <div class="sc-row"><span data-i18n="shortcuts.contextmenu">右键节点 / 空白</span><span data-i18n="shortcuts.contextmenuAction">上下文菜单</span></div>
+      <div class="sc-row"><span data-i18n="shortcuts.blankClick">点击画布空白</span><span data-i18n="shortcuts.blankClickAction">取消选中与关联高亮</span></div>
+      <h4 style="margin:14px 0 2px;font-size:12.5px" data-i18n="shortcuts.statesTitle">节点六态</h4>
       <div class="states">
-        <div class="state"><div class="demo-card"><span class="t">会员资料接口</span><span class="m">接口 · 运行中</span><span class="d"></span></div><span class="cap">默认</span></div>
-        <div class="state"><div class="demo-card hover"><span class="t">会员资料接口</span><span class="m">接口 · 运行中</span><span class="d"></span><span class="demo-acts">对话 详情</span></div><span class="cap">悬停</span></div>
-        <div class="state"><div class="demo-card active"><span class="t">会员资料接口</span><span class="m">接口 · 运行中</span><span class="d"></span></div><span class="cap">按下</span></div>
-        <div class="state"><div class="demo-card disabled"><span class="t">会员删除接口</span><span class="m">接口 · 禁用</span><span class="d"></span></div><span class="cap">禁用</span></div>
-        <div class="state"><div class="demo-card loading"><span class="t">积分规则接口</span><span class="m">接口 · 加载中</span><span class="d"></span></div><span class="cap">加载</span></div>
-        <div class="state"><div class="demo-card focused"><span class="t">会员资料接口</span><span class="m">接口 · 已聚焦</span><span class="d"></span></div><span class="cap">聚焦</span></div>
+        <div class="state"><div class="demo-card"><span class="t">会员资料接口</span><span class="m">接口 · 运行中</span><span class="d"></span></div><span class="cap" data-i18n="shortcuts.state.default">默认</span></div>
+        <div class="state"><div class="demo-card hover"><span class="t">会员资料接口</span><span class="m">接口 · 运行中</span><span class="d"></span><span class="demo-acts">对话 详情</span></div><span class="cap" data-i18n="shortcuts.state.hover">悬停</span></div>
+        <div class="state"><div class="demo-card active"><span class="t">会员资料接口</span><span class="m">接口 · 运行中</span><span class="d"></span></div><span class="cap" data-i18n="shortcuts.state.active">按下</span></div>
+        <div class="state"><div class="demo-card disabled"><span class="t">会员删除接口</span><span class="m">接口 · 禁用</span><span class="d"></span></div><span class="cap" data-i18n="shortcuts.state.disabled">禁用</span></div>
+        <div class="state"><div class="demo-card loading"><span class="t">积分规则接口</span><span class="m">接口 · 加载中</span><span class="d"></span></div><span class="cap" data-i18n="shortcuts.state.loading">加载</span></div>
+        <div class="state"><div class="demo-card focused"><span class="t">会员资料接口</span><span class="m">接口 · 已聚焦</span><span class="d"></span></div><span class="cap" data-i18n="shortcuts.state.focused">聚焦</span></div>
       </div>
-      <div style="text-align:right;margin-top:12px"><button class="tbtn" id="scClose">知道了</button></div>
+      <div style="text-align:right;margin-top:12px"><button class="tbtn" id="scClose" data-i18n="shortcuts.close">知道了</button></div>
     </div>
   </div>
   <div class="overlay-notice" id="overlayNotice" role="status" aria-live="polite"></div>
@@ -2312,6 +2468,21 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         if (nodesEl !== null) nodesEl.setAttribute('aria-label', translate('ax.tree'))
         if (ctxMenuEl !== null) ctxMenuEl.setAttribute('aria-label', translate('ax.menu'))
         if (shortcutsEl !== null) shortcutsEl.setAttribute('aria-label', translate('ax.shortcuts'))
+        applyShortcutsI18n()
+      }
+
+      /**
+       * `?` 帮助浮层的文案走字典（含 O 行）：原型模板带 `data-i18n` 标记，locale 变化时
+       * `refresh()` 重写 textContent。演示卡的样例标题（「会员资料接口」等）是原型视觉示例，
+       * P1 保持字面值（已知限制）。
+       */
+      function applyShortcutsI18n() {
+        if (shortcutsEl === null) return
+        for (const element of shortcutsEl.querySelectorAll('[data-i18n]')) {
+          const key = element.getAttribute('data-i18n')
+          if (typeof key !== 'string' || key === '') continue
+          element.textContent = translate(key)
+        }
       }
       applyStaticAriaLabels()
 
@@ -2513,11 +2684,19 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         return order.length === 0 ? null : order[0]
       }
 
-      /** 把 roving tabindex 刷到画布卡片上（render/renderSelection 收尾调用）。 */
+      /**
+       * 把 roving tabindex 刷到画布卡片上（render/renderSelection 收尾调用）。
+       * 卡片内的动作按钮/折叠胶囊跟随同一 roving 目标：只有焦点卡片上的控件是 0，
+       * 其余 -1（Tab 只在整棵树/焦点卡片控件之间走，不产生 200 份按钮的 Tab 停点）。
+       */
       function applyRovingTabindex() {
         const target = rovingTargetId()
         for (const element of nodesEl.children) {
-          element.setAttribute('tabindex', element.dataset.id === target ? '0' : '-1')
+          const isTarget = element.dataset.id === target
+          element.setAttribute('tabindex', isTarget ? '0' : '-1')
+          for (const control of element.querySelectorAll('.actions button, [data-collapse]')) {
+            control.setAttribute('tabindex', isTarget ? '0' : '-1')
+          }
         }
       }
 
@@ -2554,6 +2733,44 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         const node = byId[id]
         if (node === undefined) return
         announce(translate('ax.selected', { title: node.title, status: statusLabel(node) }))
+      }
+
+      /**
+       * 事件路径上离目标最近的「卡片内交互控件」（按钮/输入/可编辑/data-act/data-collapse）。
+       * 命中时卡片 keydown 必须让位给原生控件（Task 7 修复轮：Enter/Space 激活按钮）。
+       */
+      function interactiveKeyOrigin(event) {
+        const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+        for (const entry of path) {
+          if (!(entry instanceof Element)) continue
+          if (entry === nodesEl) break
+          const info = {
+            tagName: entry.tagName,
+            contentEditable: entry.isContentEditable === true,
+            hasAct: typeof entry.hasAttribute === 'function' && entry.hasAttribute('data-act'),
+            hasCollapse: typeof entry.hasAttribute === 'function' && entry.hasAttribute('data-collapse'),
+          }
+          if (isInteractiveKeyTarget(info)) return entry
+        }
+        return null
+      }
+
+      /** Shift+F10 / 右键菜单键 / M（无修饰）在焦点卡片上打开节点菜单。 */
+      function isMenuShortcut(event) {
+        if (event.key === 'ContextMenu') return true
+        if (event.key === 'F10' && event.shiftKey === true) return true
+        return (event.key === 'm' || event.key === 'M')
+          && event.metaKey !== true && event.ctrlKey !== true
+          && event.altKey !== true && event.shiftKey !== true
+      }
+
+      /** 在焦点卡片位置打开右键菜单（键盘路径；菜单 role=menu，焦点进第一项）。 */
+      function openCardMenu(id) {
+        const element = nodeElement(id)
+        if (element === null) return false
+        const rect = element.getBoundingClientRect()
+        openMenu(rect.left + 10, rect.top + Math.min(Math.max(rect.height - 6, 10), 52), nodeMenu(id))
+        return true
       }
 
 
@@ -2668,10 +2885,13 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           : ''
         // 原型 disabled/loading 两个演示态的 class / data-* / 动作行映射（与 shared 同款纯函数）。
         const presentation = canvasCardPresentation(node)
+        // Task 7 修复轮：选中/焦点卡片的动作按钮进 Tab 顺序（其余卡片 -1），
+        // 键盘用户 Tab 可从卡片进入「对话/详情」，Esc/← 回卡片（onNodesKeyDown 只处理卡片本身）。
+        const isRoving = node.id === rovingTargetId()
         const actions = presentation.showActions
           ? `<div class="actions">
-        <button class="act" data-act="chat" data-action="chat" data-id="${escapeCanvasHtml(node.id)}" tabindex="-1">${iconHtml('file')}对话</button>
-        <button class="act" data-act="detail" data-action="detail" data-id="${escapeCanvasHtml(node.id)}" tabindex="-1">${iconHtml('eye')}详情</button>
+        <button class="act" data-act="chat" data-action="chat" data-id="${escapeCanvasHtml(node.id)}" tabindex="${isRoving ? '0' : '-1'}">${iconHtml('file')}对话</button>
+        <button class="act" data-act="detail" data-action="detail" data-id="${escapeCanvasHtml(node.id)}" tabindex="${isRoving ? '0' : '-1'}">${iconHtml('eye')}详情</button>
       </div>`
           : ''
         const title = escapeCanvasHtml(node.title)
@@ -2691,7 +2911,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           : ` aria-expanded="${aria['aria-expanded'] ? 'true' : 'false'}"`
         const siblings = node.parent === null || node.parent === undefined ? roots : childrenOf(node.parent)
         const posinset = Math.max(1, siblings.findIndex(entry => entry.id === node.id) + 1)
-        const tabindex = node.id === rovingTargetId() ? '0' : '-1'
+        const tabindex = isRoving ? '0' : '-1'
         const ariaLabel = escapeCanvasHtml(nodeAriaLabel(node, edges))
         const relText = escapeCanvasHtml(nodeRelText(node, edges))
         const collapsedNow = collapsed.has(node.id)
@@ -2719,12 +2939,73 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
     <div class="foot"><div class="badges">${badgesHTML(node)}</div>${actions}</div>
     <span class="rel-text">${relText}</span>
     </div>
-    ${container ? `<button class="collapse" data-collapse="${escapeCanvasHtml(node.id)}" tabindex="-1" aria-expanded="${collapsedNow ? 'false' : 'true'}" aria-label="${escapeCanvasHtml(collapseLabel)}" title="${escapeCanvasHtml(collapseTitle)}">${collapsedNow ? '+' + String(countDesc(node.id)) : '−'}</button>` : ''}
+    ${container ? `<button class="collapse" data-collapse="${escapeCanvasHtml(node.id)}" tabindex="${isRoving ? '0' : '-1'}" aria-expanded="${collapsedNow ? 'false' : 'true'}" aria-label="${escapeCanvasHtml(collapseLabel)}" title="${escapeCanvasHtml(collapseTitle)}">${collapsedNow ? '+' + String(countDesc(node.id)) : '−'}</button>` : ''}
   </div>`
       }
 
       // ── 渲染（原型 render：布局 → 卡片 → 参考线 → 边 → 选中 → 小地图 → 过滤 → 量高）──
+      /**
+       * 重渲染前的画布焦点快照：卡片本身（`node`）、动作按钮（`act:chat|detail`）或
+       * 折叠胶囊（`collapse`）。焦点不在画布内（面板输入框/菜单等）→ null。
+       */
+      function captureCanvasFocus() {
+        const active = root.activeElement
+        if (active === null || !(active instanceof Element)) return null
+        const node = active.closest('.node')
+        if (node === null) return null
+        const nodeId = node.dataset.id
+        if (typeof nodeId !== 'string' || nodeId === '') return null
+        if (typeof active.hasAttribute === 'function' && active.hasAttribute('data-act')) {
+          const act = typeof active.dataset === 'object' ? active.dataset.act : undefined
+          return { nodeId, control: typeof act === 'string' && act !== '' ? `act:${act}` : 'node' }
+        }
+        if (typeof active.hasAttribute === 'function' && active.hasAttribute('data-collapse')) {
+          return { nodeId, control: 'collapse' }
+        }
+        return { nodeId, control: 'node' }
+      }
+
+      /**
+       * 重渲染后恢复焦点（zoom tier 切换 / locale refresh / setData 都会重建卡片 DOM）：
+       * 节点还在 → 原卡片/原控件；节点被折叠或删除 → 可视树首个节点（`focusRestorePlan`）。
+       */
+      function restoreCanvasFocus(snapshot) {
+        const plan = focusRestorePlan(snapshot, visibleOrder())
+        if (plan === null) return
+        rovingId = plan.nodeId
+        applyRovingTabindex()
+        if (plan.fallback === true || plan.control === 'node') {
+          focusNodeById(plan.nodeId)
+          return
+        }
+        const node = nodeElement(plan.nodeId)
+        if (node === null) {
+          focusNodeById(plan.nodeId)
+          return
+        }
+        let target = null
+        if (plan.control === 'collapse') target = node.querySelector('[data-collapse]')
+        else if (plan.control.startsWith('act:')) target = node.querySelector(`[data-act="${plan.control.slice(4)}"]`)
+        if (target === null || typeof target.focus !== 'function') {
+          focusNodeById(plan.nodeId)
+          return
+        }
+        try {
+          target.focus({ preventScroll: true })
+        } catch {
+          try { target.focus() } catch { focusNodeById(plan.nodeId) }
+        }
+      }
+
+      /** 对外 `render()`：捕获→重建→恢复焦点（内部递归收敛走 `renderOnce`，避免重复捕获）。 */
       function render() {
+        if (destroyed) return
+        const focusSnapshot = captureCanvasFocus()
+        renderOnce()
+        restoreCanvasFocus(focusSnapshot)
+      }
+
+      function renderOnce() {
         if (destroyed) return
         renderPass = renderPass === undefined ? 1 : renderPass
         computeLayout()
@@ -2810,7 +3091,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         nodesEl.classList.remove('measuring')
         if (grew && renderPass < 4) {
           renderPass += 1
-          render()
+          renderOnce()
           return
         }
         renderPass = 1
@@ -3146,15 +3427,26 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       }
 
       // ── 选中 / 对话 / 详情（桥接给父层；不在 shadow 里维护面板）──
-      function select(id, tab) {
+      /**
+       * 选中节点。
+       *
+       * @param {string} id 节点 id
+       * @param {'chat'|'detail'} [tab] 面板目标 tab
+       * @param {{focus?: boolean}} [options] `focus:false` = 只改选中/roving，不抢焦点
+       *   （spec §11.16 `select(id, tab, opts)` 的焦点语义；面板内跳转/自动化用）
+       * @returns {{ok: boolean, nodeId?: string, code?: string}}
+       */
+      function select(id, tab, options) {
         if (id === null || id === undefined || byId[id] === undefined) return { ok: false, code: 'not-found' }
+        const focus = !(options !== null && options !== undefined
+          && typeof options === 'object' && options.focus === false)
         const changed = selected !== id
         selected = id
         // Task 7：roving tabindex 目标跟随选中；renderSelection 会把它刷成唯一 tabindex=0。
         rovingId = id
         renderSelection()
         const element = nodeElement(id)
-        if (element !== null) {
+        if (focus && element !== null) {
           try {
             element.focus({ preventScroll: true })
           } catch {
@@ -3297,6 +3589,35 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         const firstItem = ctxMenuEl.querySelector('button[role="menuitem"]')
         if (firstItem !== null) {
           try { firstItem.focus() } catch { /* 忽略焦点异常 */ }
+        }
+      }
+
+      /**
+       * 右键菜单键盘（Task 7 修复轮）：↑↓/Home/End 在菜单项间移动（首尾循环），
+       * Enter/Space 走按钮原生 click（点击委托触发对应动作），Esc 关闭并把焦点还给打开前的卡片。
+       */
+      const onMenuKeyDown = (event) => {
+        if (ctxMenuEl === null || ctxMenuEl.style.display === 'none') return
+        if (event.isComposing === true) return
+        const items = [...ctxMenuEl.querySelectorAll('button[role="menuitem"]')]
+        if (items.length === 0) return
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          hideMenu()
+          return
+        }
+        if (event.key === 'Tab') {
+          hideMenu()
+          return
+        }
+        const current = items.indexOf(root.activeElement)
+        const next = nextMenuIndex(current, event.key, items.length)
+        if (next === -1) return
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+          event.preventDefault()
+          event.stopPropagation()
+          items[next].focus()
         }
       }
 
@@ -3520,6 +3841,13 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
        *   Enter/Space 选中节点（打开面板由选中驱动）。Tab 只进出整棵树（每节点内部控件
        *   tabindex=-1，靠方向键/鼠标操作）。
        */
+      /**
+       * 树内键盘（spec §11.17 / 计划 Task 7，含修复轮）：
+       *   - 卡片本身：Enter/Space 选中；ArrowDown/Up/Home/End 按可视树移动；Left/Right 折叠/父·子；
+       *     Shift+F10 / 菜单键 / M 打开卡片菜单（菜单↑↓移动、Enter 触发、Esc 关闭回卡片）；
+       *   - 卡片内交互控件（动作按钮/折叠胶囊/输入框）：Enter/Space 等**交还原生**，不 preventDefault；
+       *     只有 Esc/← 回卡片（`treeKeyIntent` 统一裁决，交互控件未被抢事件）。
+       */
       const onNodesKeyDown = (event) => {
         if (event.isComposing === true) return
         const element = event.target.closest('.node')
@@ -3527,20 +3855,35 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         const id = element.dataset.id
         const node = byId[id]
         if (node === undefined) return
-        const container = isContainer(node)
-        if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+        const origin = interactiveKeyOrigin(event)
+        const intent = treeKeyIntent(event.key, origin !== null)
+        if (intent.preventDefault) event.preventDefault()
+        if (intent.stopPropagation) event.stopPropagation()
+        if (intent.action === 'native') return
+        if (intent.action === 'focus-card') {
+          focusNodeById(id)
+          return
+        }
+        if (intent.action === 'none') return
+        if (intent.action === 'menu') {
+          if (!isMenuShortcut(event)) return
           event.preventDefault()
+          event.stopPropagation()
+          openCardMenu(id)
+          return
+        }
+        if (intent.action === 'select') {
           select(id)
           return
         }
+        // navigate
+        const container = isContainer(node)
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
-          event.preventDefault()
           const next = nextFocusId(id, event.key, visibleOrder())
           if (next !== undefined) focusNodeById(next)
           return
         }
         if (event.key === 'ArrowLeft') {
-          event.preventDefault()
           if (container && !collapsed.has(id)) {
             toggleCollapse(id)
           } else if (node.parent !== null && node.parent !== undefined) {
@@ -3549,7 +3892,6 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           return
         }
         if (event.key === 'ArrowRight') {
-          event.preventDefault()
           if (container && collapsed.has(id)) {
             toggleCollapse(id)
           } else if (container) {
@@ -3764,6 +4106,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       window.addEventListener('blur', onWindowPointerUp)
       root.addEventListener('click', onRootClick)
       root.addEventListener('keydown', onRootKeyDown)
+      if (ctxMenuEl !== null) ctxMenuEl.addEventListener('keydown', onMenuKeyDown)
       if (searchEl !== null) {
         searchEl.addEventListener('input', onSearchInput)
         searchEl.addEventListener('keydown', onSearchKeyDown)
@@ -3859,6 +4202,46 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         return { counted: cards.length, zoom: view.k, cards, bounds }
       }
 
+      /**
+       * 树快照（DX `getNodes()`）：适配节点的稳定字段浅拷贝，不含会话 id。
+       */
+      function getNodesSnapshot() {
+        return nodes.map(node => ({
+          id: node.id,
+          parent: node.parent,
+          kind: node.kind,
+          title: node.title,
+          status: node.status,
+          statusText: node.statusText,
+          exec: node.exec,
+          level: node.level,
+          system: node.system === true,
+          collapsed: collapsed.has(node.id) || node.collapsed === true,
+          deps: Array.isArray(node.deps) ? [...node.deps] : [],
+          badges: Array.isArray(node.badges) ? [...node.badges] : [],
+        }))
+      }
+
+      /**
+       * 单节点三轴快照（DX `getNodeState(id)`）：state/selected/rel 读当前 DOM（与视觉同源），
+       * 再补层级/折叠/是否有子节点；未知 id → null。
+       */
+      function getNodeStateSnapshot(id) {
+        if (typeof id !== 'string' || id === '') return null
+        const node = byId[id]
+        if (node === undefined) return null
+        const element = nodeElement(id)
+        return {
+          id,
+          state: element === null ? null : element.getAttribute('data-state'),
+          selected: element !== null && element.getAttribute('data-selected') === 'true',
+          rel: element === null ? null : element.getAttribute('data-rel'),
+          level: Number.isFinite(node.level) ? node.level : null,
+          collapsed: collapsed.has(id) || node.collapsed === true,
+          hasChildren: isContainer(node),
+        }
+      }
+
       function getPerfSnapshot() {
         const cards = [...nodesEl.children].map((element) => {
           const attrs = {}
@@ -3905,6 +4288,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         window.removeEventListener('resize', renderMinimapView)
         root.removeEventListener('click', onRootClick)
         root.removeEventListener('keydown', onRootKeyDown)
+        if (ctxMenuEl !== null) ctxMenuEl.removeEventListener('keydown', onMenuKeyDown)
         if (noticeTimer !== null) clearTimeout(noticeTimer)
         noticeTimer = null
         if (searchEl !== null) {
@@ -3940,6 +4324,10 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         getFocusId: () => rovingId,
         /** 卡片几何（`window.orchestratorUI.measure()` 的数据源）。 */
         getCardGeometry,
+        /** 树快照（`window.orchestratorUI.getNodes()` 的数据源）。 */
+        getNodes: getNodesSnapshot,
+        /** 单节点三轴（`window.orchestratorUI.getNodeState(id)` 的数据源）。 */
+        getNodeState: getNodeStateSnapshot,
         /**
          * locale 变化后重渲染：重写 shadow 内静态 AX 标签（tree/menu/dialog）并重建卡片
          * （节点 aria-label / 折叠按钮文案来自字典）。
@@ -4067,7 +4455,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
      */
     function toggleHostTheme() {
       const next = detectHostTheme() === 'dark' ? 'light' : 'dark'
-      if (themeService !== null && typeof themeService.setTheme === 'function') {
+      if (themeService != null && typeof themeService.setTheme === 'function') {
         try {
           themeService.setTheme(next)
           canvasThemeOverride = null
@@ -4093,7 +4481,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
      */
     function setHostThemeMode(mode) {
       const wanted = mode === 'dark' || mode === 'light' || mode === 'auto' ? mode : 'auto'
-      if (themeService !== null && typeof themeService.setTheme === 'function') {
+      if (themeService != null && typeof themeService.setTheme === 'function') {
         try {
           themeService.setTheme(wanted === 'auto' ? 'system' : wanted)
           canvasThemeOverride = null
@@ -5030,19 +5418,28 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         },
         /**
          * 选中节点；`tab` 为 `'chat'`/`'detail'` 时同时展开面板并切 tab。
+         * 第三参 `options.focus === false` 时不抢焦点（面板内跳转/自动化用），也接受
+         * `select(id, {focus:false})` 的二参写法。
          *
          * @param {string} id 节点 id
-         * @param {'chat'|'detail'} [tab] 目标 tab
-         * @returns {{ok: boolean, nodeId?: string, tab?: string|null, code?: string, message?: string}}
+         * @param {'chat'|'detail'|{focus?: boolean}} [tab] 目标 tab 或选项
+         * @param {{focus?: boolean}} [options] 选项
+         * @returns {{ok: boolean, nodeId?: string, tab?: string|null, focus?: boolean, code?: string, message?: string}}
          */
-        select(id, tab) {
+        select(id, tab, options) {
           if (typeof id !== 'string' || id === '') return { ok: false, code: 'not-found' }
           const fn = sourceOf(sources, 'select')
           if (fn === null) return { ok: false, code: 'unavailable' }
-          const wantedTab = tab === 'chat' || tab === 'detail' ? tab : undefined
+          let wantedTab = tab === 'chat' || tab === 'detail' ? tab : undefined
+          let opts = options !== null && typeof options === 'object' ? options : undefined
+          if (tab !== null && typeof tab === 'object') {
+            wantedTab = undefined
+            opts = tab
+          }
+          const shouldFocus = !(opts !== null && opts !== undefined && opts.focus === false)
           let result
           try {
-            result = fn(id, wantedTab)
+            result = fn(id, wantedTab, { focus: shouldFocus })
           } catch (error) {
             return { ok: false, code: 'error', message: String(error && error.message ? error.message : error) }
           }
@@ -5055,6 +5452,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             ok: true,
             nodeId: typeof result.nodeId === 'string' && result.nodeId !== '' ? result.nodeId : id,
             tab: wantedTab ?? null,
+            focus: shouldFocus,
           }
         },
         /** 清空选中（点画布空白的等价动作）。 */
@@ -5142,8 +5540,11 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         focus() { return runAction(sources, 'focus') },
         initialView() { return runAction(sources, 'initialView') },
       }
+      // spec §11.16 里主题动作叫 setTheme；theme() 是既有名字，保留两个入口指向同一实现。
+      api.setTheme = (mode) => api.theme(mode)
       return api
     }
+
 
     // ───────────────────────── 侧栏面板行图标 ─────────────────────────
 
@@ -5325,7 +5726,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 
         // 宿主 `theme` 服务（原型「主题」按钮走它的唯一写入口 setTheme；不可用时画布兜底并给提示）。
         ctx.inject(['theme'], (scope) => scope.effect(() => {
-          themeService = scope.theme
+          themeService = scope.theme === undefined ? null : scope.theme
           canvasThemeOverride = null
           const dispose = typeof scope.on === 'function' ? scope.on('theme/change', notifyHostTheme) : undefined
           notifyHostTheme()
@@ -5457,12 +5858,12 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           },
           closeOverlay: () => exitToConversation(),
           backToConversation: () => exitToConversation(),
-          select: (nodeId, tab) => {
+          select: (nodeId, tab, options) => {
             const engine = canvasEngine
             if (engine === null || engine === undefined || typeof engine.select !== 'function') {
               return { ok: false, code: 'unavailable' }
             }
-            return engine.select(nodeId, tab)
+            return engine.select(nodeId, tab, options)
           },
           clearSelection: () => {
             const engine = canvasEngine
@@ -5473,6 +5874,26 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             return { ok: true }
           },
           selected: () => panelStore.state.selectedNodeId,
+          nodes: () => {
+            const engine = canvasEngine
+            if (engine === null || engine === undefined || typeof engine.getNodes !== 'function') return []
+            try {
+              return engine.getNodes()
+            } catch (error) {
+              pushDiagError('nodes', error)
+              return []
+            }
+          },
+          nodeState: (id) => {
+            const engine = canvasEngine
+            if (engine === null || engine === undefined || typeof engine.getNodeState !== 'function') return null
+            try {
+              return engine.getNodeState(id)
+            } catch (error) {
+              pushDiagError('node-state', error)
+              return null
+            }
+          },
           view: () => (canvasEngine !== null && canvasEngine !== undefined && typeof canvasEngine.getView === 'function'
             ? canvasEngine.getView()
             : null),

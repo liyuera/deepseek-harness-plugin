@@ -123,19 +123,28 @@ export function createOrchestratorUI(deps) {
     },
     /**
      * 选中节点；`tab` 为 `'chat'`/`'detail'` 时同时展开面板并切 tab。
+     * 第三参 `options.focus === false` 时不抢焦点（面板内跳转/自动化用），也接受
+     * `select(id, {focus:false})` 的二参写法。
      *
      * @param {string} id 节点 id
-     * @param {'chat'|'detail'} [tab] 目标 tab
-     * @returns {{ok: boolean, nodeId?: string, tab?: string|null, code?: string, message?: string}}
+     * @param {'chat'|'detail'|{focus?: boolean}} [tab] 目标 tab 或选项
+     * @param {{focus?: boolean}} [options] 选项
+     * @returns {{ok: boolean, nodeId?: string, tab?: string|null, focus?: boolean, code?: string, message?: string}}
      */
-    select(id, tab) {
+    select(id, tab, options) {
       if (typeof id !== 'string' || id === '') return { ok: false, code: 'not-found' }
       const fn = sourceOf(sources, 'select')
       if (fn === null) return { ok: false, code: 'unavailable' }
-      const wantedTab = tab === 'chat' || tab === 'detail' ? tab : undefined
+      let wantedTab = tab === 'chat' || tab === 'detail' ? tab : undefined
+      let opts = options !== null && typeof options === 'object' ? options : undefined
+      if (tab !== null && typeof tab === 'object') {
+        wantedTab = undefined
+        opts = tab
+      }
+      const shouldFocus = !(opts !== null && opts !== undefined && opts.focus === false)
       let result
       try {
-        result = fn(id, wantedTab)
+        result = fn(id, wantedTab, { focus: shouldFocus })
       } catch (error) {
         return { ok: false, code: 'error', message: String(error && error.message ? error.message : error) }
       }
@@ -148,6 +157,7 @@ export function createOrchestratorUI(deps) {
         ok: true,
         nodeId: typeof result.nodeId === 'string' && result.nodeId !== '' ? result.nodeId : id,
         tab: wantedTab ?? null,
+        focus: shouldFocus,
       }
     },
     /** 清空选中（点画布空白的等价动作）。 */
@@ -235,5 +245,7 @@ export function createOrchestratorUI(deps) {
     focus() { return runAction(sources, 'focus') },
     initialView() { return runAction(sources, 'initialView') },
   }
+  // spec §11.16 里主题动作叫 setTheme；theme() 是既有名字，保留两个入口指向同一实现。
+  api.setTheme = (mode) => api.theme(mode)
   return api
 }

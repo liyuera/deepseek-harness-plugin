@@ -16,7 +16,15 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
-import { nextFocusId, ariaForNode, annotationFor } from '../src/shared/ax.js'
+import {
+  nextFocusId,
+  ariaForNode,
+  annotationFor,
+  isInteractiveKeyTarget,
+  treeKeyIntent,
+  nextMenuIndex,
+  focusRestorePlan,
+} from '../src/shared/ax.js'
 import {
   buildDetailModel,
   dependencyEdgesOf,
@@ -237,8 +245,12 @@ test('i18n：zh/en 字典 key 集完全一致，详情/AX 必需 key 都有', ()
     'detail.intent', 'detail.acceptance', 'detail.scope', 'detail.dependencies',
     'detail.upstream', 'detail.downstream', 'detail.session', 'detail.sessionPinned',
     'detail.attempts', 'detail.attemptsEmpty', 'detail.evidence', 'detail.approval',
-    'detail.approvePlan',
+    'detail.approvePlan', 'detail.approvalNote',
     'panel.tab.chat', 'panel.tab.detail', 'panel.region', 'panel.noSelectionTitle',
+    'shortcuts.title', 'shortcuts.panel', 'shortcuts.escape', 'shortcuts.closeOverlay',
+    'shortcuts.help', 'shortcuts.menu', 'shortcuts.close', 'shortcuts.statesTitle',
+    'shortcuts.state.default', 'shortcuts.state.hover', 'shortcuts.state.active',
+    'shortcuts.state.disabled', 'shortcuts.state.loading', 'shortcuts.state.focused',
   ]) {
     assert.equal(typeof ORCH_DICT_ZH[key], 'string', `zh 字典缺少 ${key}`)
     assert.equal(typeof ORCH_DICT_EN[key], 'string', `en 字典缺少 ${key}`)
@@ -283,8 +295,9 @@ test('DX API 形状：version 0.4.0 + 计划要求的成员齐全', () => {
   assert.equal(ui.version, ORCHESTRATOR_UI_VERSION)
   assert.equal(ui.version, '0.4.0')
   for (const method of [
-    'openPanel', 'backToConversation', 'getSurface', 'select', 'state', 'getPanel', 'theme', 'measure',
-    'minimizePanel', 'closeOverlay', 'clearSelection', 'getSelected', 'getView', 'getNodes', 'fit', 'focus',
+    'openPanel', 'backToConversation', 'getSurface', 'select', 'state', 'getPanel', 'theme', 'setTheme',
+    'measure', 'minimizePanel', 'closeOverlay', 'clearSelection', 'getSelected', 'getView', 'getNodes',
+    'getNodeState', 'fit', 'focus',
   ]) {
     assert.equal(typeof ui[method], 'function', `DX API 缺少 ${method}()`)
   }
@@ -295,14 +308,23 @@ test('DX API 形状：version 0.4.0 + 计划要求的成员齐全', () => {
   assert.deepEqual(ui.backToConversation(), { ok: false, code: 'unavailable' })
 })
 
-test('DX API select：未知 id / 缺引擎返回 {ok:false}，成功带 tab', () => {
+test('DX API select：未知 id / 缺引擎返回 {ok:false}，成功带 tab；focus:false 不抢焦点', () => {
+  const calls = []
   const ui = createOrchestratorUI({
-    select: (id, tab) => (id === 'n1' ? { ok: true, nodeId: id, tab } : { ok: false, code: 'not-found' }),
+    select: (id, tab, options) => {
+      calls.push({ id, tab, options })
+      return id === 'n1' ? { ok: true, nodeId: id, tab } : { ok: false, code: 'not-found' }
+    },
   })
   assert.deepEqual(ui.select(''), { ok: false, code: 'not-found' })
   assert.deepEqual(ui.select('nope'), { ok: false, code: 'not-found' })
-  assert.deepEqual(ui.select('n1', 'detail'), { ok: true, nodeId: 'n1', tab: 'detail' })
-  assert.deepEqual(ui.select('n1', 'bogus'), { ok: true, nodeId: 'n1', tab: null })
+  assert.deepEqual(ui.select('n1', 'detail'), { ok: true, nodeId: 'n1', tab: 'detail', focus: true })
+  assert.deepEqual(ui.select('n1', 'bogus'), { ok: true, nodeId: 'n1', tab: null, focus: true })
+  // 三参 options 与二参 `{focus:false}` 两种写法都要透传 focus:false。
+  assert.deepEqual(ui.select('n1', 'detail', { focus: false }), { ok: true, nodeId: 'n1', tab: 'detail', focus: false })
+  assert.deepEqual(ui.select('n1', { focus: false }), { ok: true, nodeId: 'n1', tab: null, focus: false })
+  assert.equal(calls[calls.length - 1].options.focus, false)
+  assert.equal(calls[calls.length - 2].options.focus, false)
   assert.deepEqual(createOrchestratorUI().select('n1'), { ok: false, code: 'unavailable' })
 })
 
@@ -356,7 +378,10 @@ test('DX API measure/theme：卡片几何 x/y/w/h/counted + 主题三态校验',
 // ───────────────────────── 5. shared ↔ client 内联副本防漂移 ─────────────────────────
 
 const INLINE_COPIES = [
-  ['ax', ['nextFocusId', 'ariaForNode', 'annotationFor']],
+  ['ax', [
+    'nextFocusId', 'ariaForNode', 'annotationFor',
+    'isInteractiveKeyTarget', 'treeKeyIntent', 'nextMenuIndex', 'focusRestorePlan',
+  ]],
   ['detail', ['sessionIdPrefixOf', 'dependencyEdgesOf', 'buildDetailModel']],
   ['dx', ['createOrchestratorUI']],
 ]
@@ -390,7 +415,7 @@ test('画布树语义：role=tree/treeitem、aria-level/expanded/selected、rovi
     'tabindex="${tabindex}"',
     'class="rel-text"',
     'aria-expanded="${collapsedNow',
-    'tabindex="-1"',
+    'tabindex="${isRoving ? \'0\' : \'-1\'}"',
   ]) {
     assert.ok(CLIENT_TEXT.includes(snippet), `nodeHTML 缺少 AX 片段：${snippet}`)
   }
@@ -660,4 +685,177 @@ test('画布引擎：measure 卡几何 + locale 切换 refresh + 静态 AX 标�
   assert.ok(CLIENT_TEXT.includes("translate('ax.tree')"), '树 aria-label 未走字典')
   assert.ok(CLIENT_TEXT.includes("translate('ax.collapse'"), '折叠 aria-label 未走字典')
   assert.ok(CLIENT_TEXT.includes('engineRef.current.refresh()'), '语言切换未 refresh 画布')
+})
+
+// ───────────────────────── 8. 修复轮：卡片动作键盘可达 / 菜单键盘 / roving 恢复 ─────────────────────────
+
+test('键盘可达：卡片内按钮/输入框为交互目标，Enter/Space 交还原生（不被 select 抢）', () => {
+  // 交互目标判定（composedPath 上最近的元素信息）。
+  for (const info of [
+    { tagName: 'BUTTON' },
+    { tagName: 'button', hasAct: true },
+    { tagName: 'INPUT' },
+    { tagName: 'TEXTAREA' },
+    { tagName: 'SELECT' },
+    { tagName: 'DIV', contentEditable: true },
+    { tagName: 'DIV', hasAct: true },
+    { tagName: 'SPAN', hasCollapse: true },
+  ]) {
+    assert.equal(isInteractiveKeyTarget(info), true, `应判定为交互目标：${JSON.stringify(info)}`)
+  }
+  for (const info of [null, {}, { tagName: 'DIV' }, { tagName: 'SPAN' }, { tagName: 'BUTTON', hasAct: false }]) {
+    if (info !== null && info.tagName === 'BUTTON') continue
+    assert.equal(isInteractiveKeyTarget(info), false, `不应判定为交互目标：${JSON.stringify(info)}`)
+  }
+  // 交互控件上 Enter/Space：native（不 preventDefault → 原生按钮激活）。
+  assert.deepEqual(treeKeyIntent('Enter', true), { action: 'native', preventDefault: false, stopPropagation: false })
+  assert.deepEqual(treeKeyIntent(' ', true), { action: 'native', preventDefault: false, stopPropagation: false })
+  assert.deepEqual(treeKeyIntent('ArrowDown', true), { action: 'native', preventDefault: false, stopPropagation: false })
+  // 卡片上 Enter/Space：select（preventDefault，避免滚动/触发默认行为）。
+  assert.deepEqual(treeKeyIntent('Enter', false), { action: 'select', preventDefault: true, stopPropagation: false })
+  assert.deepEqual(treeKeyIntent(' ', false), { action: 'select', preventDefault: true, stopPropagation: false })
+  // 卡片 keydown 必须走同一个裁决，且 native 分支在 preventDefault 之前返回。
+  const keydown = CLIENT_TEXT.slice(CLIENT_TEXT.indexOf('const onNodesKeyDown ='), CLIENT_TEXT.indexOf('const onNodesDblClick ='))
+  assert.ok(keydown.includes('const origin = interactiveKeyOrigin(event)'), '未识别卡片内交互目标')
+  assert.ok(keydown.includes('treeKeyIntent(event.key, origin !== null)'), '未用 treeKeyIntent 裁决')
+  assert.ok(keydown.includes('if (intent.action === \'native\') return'), '交互控件上的按键没有交还原生')
+  assert.ok(keydown.includes('if (intent.preventDefault) event.preventDefault()'), 'preventDefault 应由裁决统一执行')
+  // composedPath 识别按钮/输入框/data-act/data-collapse。
+  assert.ok(CLIENT_TEXT.includes('event.composedPath()'), '交互目标识别应走 composedPath（shadow 事件重定向）')
+  assert.ok(CLIENT_TEXT.includes('isInteractiveKeyTarget(info)'), '未使用纯函数判定交互目标')
+})
+
+test('键盘可达：Esc/← 从动作按钮回卡片；卡片动作/折叠按钮跟随 roving tabindex', () => {
+  assert.deepEqual(treeKeyIntent('Escape', true), { action: 'focus-card', preventDefault: true, stopPropagation: true })
+  assert.deepEqual(treeKeyIntent('ArrowLeft', true), { action: 'focus-card', preventDefault: true, stopPropagation: true })
+  assert.deepEqual(treeKeyIntent('Escape', false), { action: 'none', preventDefault: false, stopPropagation: false })
+  const keydown = CLIENT_TEXT.slice(CLIENT_TEXT.indexOf('const onNodesKeyDown ='), CLIENT_TEXT.indexOf('const onNodesDblClick ='))
+  assert.ok(keydown.includes("if (intent.action === 'focus-card')"), 'Esc/← 未回卡片')
+  assert.ok(keydown.includes('focusNodeById(id)'), 'Esc/← 未把焦点还给卡片')
+  // 卡片动作按钮/折叠胶囊的 tabindex 跟随 roving（只有焦点卡片是 0）。
+  assert.ok(CLIENT_TEXT.includes("tabindex=\"${isRoving ? '0' : '-1'}\""), '动作按钮 tabindex 未跟随 roving')
+  assert.ok(CLIENT_TEXT.includes('function applyRovingTabindex()'), '缺少 roving 刷新')
+  assert.ok(CLIENT_TEXT.includes("element.querySelectorAll('.actions button, [data-collapse]')"), 'applyRovingTabindex 未覆盖卡片内控件')
+  // 焦点卡片展示动作行（Tab 进入后按钮可见）。
+  assert.ok(CLIENT_TEXT.includes('.node:focus .actions,.node:focus-within .actions{display:flex}'), '焦点卡片未展示动作行')
+})
+
+test('键盘菜单：Shift+F10 / 右键菜单键 / M 打开 #ctxMenu，↑↓/Home/End 移动、Enter 原生触发、Esc 回卡片', () => {
+  // 菜单项导航纯函数（首尾循环 / 无当前项时落首/末）。
+  assert.equal(nextMenuIndex(-1, 'ArrowDown', 5), 0)
+  assert.equal(nextMenuIndex(-1, 'ArrowUp', 5), 4)
+  assert.equal(nextMenuIndex(4, 'ArrowDown', 5), 0)
+  assert.equal(nextMenuIndex(0, 'ArrowUp', 5), 4)
+  assert.equal(nextMenuIndex(2, 'Home', 5), 0)
+  assert.equal(nextMenuIndex(2, 'End', 5), 4)
+  assert.equal(nextMenuIndex(2, 'ArrowDown', 0), -1)
+  assert.equal(nextMenuIndex(-1, 'Escape', 5), -1)
+  // 卡片上 F10/M/ContextMenu 的意图 = menu；交互控件上不抢。
+  assert.equal(treeKeyIntent('F10', false).action, 'menu')
+  assert.equal(treeKeyIntent('ContextMenu', false).action, 'menu')
+  assert.equal(treeKeyIntent('m', false).action, 'menu')
+  assert.equal(treeKeyIntent('M', false).action, 'menu')
+  assert.equal(treeKeyIntent('m', true).action, 'native')
+  // 客户端接线：Shift+F10 判定、开菜单保焦点、菜单键盘、Esc 关闭还焦点。
+  assert.ok(CLIENT_TEXT.includes("event.key === 'F10' && event.shiftKey === true"), '缺少 Shift+F10')
+  assert.ok(CLIENT_TEXT.includes('isMenuShortcut(event)'), '缺少菜单快捷键判定')
+  assert.ok(CLIENT_TEXT.includes('openCardMenu(id)'), '缺少卡片菜单打开入口')
+  assert.ok(CLIENT_TEXT.includes('function openCardMenu(id)'), '缺少 openCardMenu 实现')
+  assert.ok(CLIENT_TEXT.includes('ctxMenuEl.addEventListener(\'keydown\', onMenuKeyDown)'), '菜单未挂键盘监听')
+  assert.ok(CLIENT_TEXT.includes('nextMenuIndex(current, event.key, items.length)'), '菜单未用 ↑↓ 导航')
+  assert.ok(CLIENT_TEXT.includes('ctxMenuEl.querySelectorAll(\'button[role="menuitem"]\')'), '菜单项须 role=menuitem')
+  assert.ok(CLIENT_TEXT.includes('items[next].focus()'), '菜单↑↓未移动焦点')
+  // Esc：关闭菜单并还焦点（hideMenu 里 focus 回 menuReturnFocus）。
+  const menuKeydown = CLIENT_TEXT.slice(CLIENT_TEXT.indexOf('const onMenuKeyDown ='), CLIENT_TEXT.indexOf('function nodeMenu('))
+  assert.ok(menuKeydown.includes("event.key === 'Escape'"), '菜单 Esc 未处理')
+  assert.ok(menuKeydown.includes('hideMenu()'), '菜单 Esc 未关闭')
+  assert.ok(CLIENT_TEXT.includes('returnTo.focus()'), '菜单关闭未还焦点到卡片')
+})
+
+test('roving 焦点跨 zoom tier / locale refresh / setData 重渲染保持', () => {
+  // 恢复计划：节点还在 → 原卡片/原控件；节点折叠/删除 → 可视树首个（fallback）。
+  assert.deepEqual(focusRestorePlan({ nodeId: 'a', control: 'node' }, ['p', 'a', 'b']), {
+    nodeId: 'a', control: 'node', fallback: false,
+  })
+  assert.deepEqual(focusRestorePlan({ nodeId: 'a', control: 'act:chat' }, ['a']), {
+    nodeId: 'a', control: 'act:chat', fallback: false,
+  })
+  assert.deepEqual(focusRestorePlan({ nodeId: 'a', control: 'collapse' }, ['a']), {
+    nodeId: 'a', control: 'collapse', fallback: false,
+  })
+  assert.deepEqual(focusRestorePlan({ nodeId: 'gone', control: 'node' }, ['p', 'b']), {
+    nodeId: 'p', control: 'node', fallback: true,
+  })
+  assert.equal(focusRestorePlan({ nodeId: 'gone' }, []), null, '空树没有可恢复落点')
+  assert.equal(focusRestorePlan(null, ['a']), null)
+  assert.equal(focusRestorePlan({ nodeId: '' }, ['a']), null)
+  // 引擎接线：render 包装捕获→重建→恢复，内部递归走 renderOnce（避免重复捕获/丢失）。
+  assert.ok(CLIENT_TEXT.includes('function captureCanvasFocus()'), '缺少重渲染前焦点捕获')
+  assert.ok(CLIENT_TEXT.includes('function restoreCanvasFocus(snapshot)'), '缺少重渲染后焦点恢复')
+  assert.ok(CLIENT_TEXT.includes('focusRestorePlan(snapshot, visibleOrder())'), '恢复未用共享计划函数')
+  assert.ok(CLIENT_TEXT.includes('function renderOnce()'), '缺少 renderOnce 内层渲染')
+  const renderWrapper = CLIENT_TEXT.slice(CLIENT_TEXT.indexOf('function render() {'), CLIENT_TEXT.indexOf('function renderOnce() {'))
+  assert.ok(renderWrapper.includes('captureCanvasFocus()'), 'render 包装未捕获焦点')
+  assert.ok(renderWrapper.includes('renderOnce()'), 'render 包装未调用内层渲染')
+  assert.ok(renderWrapper.includes('restoreCanvasFocus(focusSnapshot)'), 'render 包装未恢复焦点')
+  // zoom tier 切换 / locale refresh / setData 都经过 render 包装。
+  assert.ok(CLIENT_TEXT.includes("world.dataset.zoomTier !== tier"), '缺少 zoom tier 切换')
+  assert.ok(CLIENT_TEXT.includes("world.dataset.zoomTier = tier"), '缺少 zoom tier 写入')
+  const applyView = CLIENT_TEXT.slice(CLIENT_TEXT.indexOf('function applyView()'), CLIENT_TEXT.indexOf('function treeBounds()'))
+  assert.ok(applyView.includes('render()'), 'tier 切换未走 render 包装')
+  assert.ok(CLIENT_TEXT.includes('refresh() {'), '缺少 locale refresh 入口')
+  const refresh = CLIENT_TEXT.slice(CLIENT_TEXT.indexOf('refresh() {'), CLIENT_TEXT.indexOf('showShortcuts,'))
+  assert.ok(refresh.includes('render()'), 'locale refresh 未走 render 包装')
+  const setData = CLIENT_TEXT.slice(CLIENT_TEXT.indexOf('function setData(next)'), CLIENT_TEXT.indexOf('function setSelected('))
+  assert.ok(setData.includes('render()'), 'setData 未走 render 包装')
+  assert.ok(CLIENT_TEXT.includes('getFocusId: () => rovingId'), 'getFocusId 未保留')
+})
+
+test('DX 修复：getNodes/getNodeState 透传真实数据，setTheme 是 theme 别名', () => {
+  const nodes = [{ id: 'n1', title: '登录接口' }, { id: 'n2', title: '登录页面' }]
+  const ui = createOrchestratorUI({
+    nodes: () => nodes,
+    nodeState: (id) => (id === 'n1' ? { id, state: 'focused', selected: true, rel: 'self' } : null),
+    theme: (mode) => ({ ok: true, source: 'host', theme: mode }),
+  })
+  assert.deepEqual(ui.getNodes(), nodes)
+  assert.deepEqual(ui.getNodeState('n1'), { id: 'n1', state: 'focused', selected: true, rel: 'self' })
+  assert.equal(ui.getNodeState('missing'), null)
+  assert.equal(createOrchestratorUI().getNodeState('n1'), null)
+  // setTheme 与 theme 同一实现（返回形状一致）。
+  assert.deepEqual(ui.setTheme('dark'), ui.theme('dark'))
+  assert.deepEqual(createOrchestratorUI().setTheme('dark'), { ok: false, code: 'unavailable' })
+  // client 引擎真正提供数据源（getNodes/getNodeState 快照函数）。
+  assert.ok(CLIENT_TEXT.includes('function getNodesSnapshot()'), '引擎缺少 getNodes 快照')
+  assert.ok(CLIENT_TEXT.includes('function getNodeStateSnapshot(id)'), '引擎缺少 getNodeState 快照')
+  assert.ok(CLIENT_TEXT.includes('getNodes: getNodesSnapshot'), '引擎 API 未暴露 getNodes')
+  assert.ok(CLIENT_TEXT.includes('getNodeState: getNodeStateSnapshot'), '引擎 API 未暴露 getNodeState')
+  assert.ok(CLIENT_TEXT.includes('nodes: () => {'), 'DX 未接线 getNodes')
+  assert.ok(CLIENT_TEXT.includes('nodeState: (id) => {'), 'DX 未接线 getNodeState')
+  assert.ok(CLIENT_TEXT.includes('return engine.select(nodeId, tab, options)'), 'DX select 未透传 focus 选项')
+})
+
+test('i18n 修复：审批占位整句与 ? 帮助浮层（含 O 行）走字典', () => {
+  assert.ok(CLIENT_TEXT.includes("t('detail.approvalNote')"), '审批占位整句未走 t()')
+  assert.ok(CLIENT_TEXT.includes("'data-orch-approval-note': 'true'"), '审批占位整句缺少稳定标记')
+  assert.ok(CLIENT_TEXT.includes('data-i18n="shortcuts.title"'), '帮助浮层标题未走字典')
+  assert.ok(CLIENT_TEXT.includes('data-i18n="shortcuts.panel"'), '帮助浮层 O 行未走字典')
+  assert.ok(CLIENT_TEXT.includes('data-i18n="shortcuts.close"'), '「知道了」未走字典')
+  assert.ok(CLIENT_TEXT.includes('data-i18n="shortcuts.state.default"'), '六态演示 caption 未走字典')
+  assert.ok(CLIENT_TEXT.includes('function applyShortcutsI18n()'), '缺少帮助浮层 i18n 应用器')
+  assert.ok(CLIENT_TEXT.includes("shortcutsEl.querySelectorAll('[data-i18n]')"), '帮助浮层未按标记应用翻译')
+  assert.ok(CLIENT_TEXT.includes('applyShortcutsI18n()'), '静态标签刷新未带上帮助浮层')
+})
+
+test('stub smoke：DX getNodes/getNodeState 在无画布时稳定空形状，setTheme 别名存在', () => {
+  const { window } = loadClientStub()
+  const ui = window.orchestratorUI
+  const plain = value => JSON.parse(JSON.stringify(value))
+  assert.deepEqual(plain(ui.getNodes()), [], '未挂载画布时 getNodes() 为空数组')
+  assert.equal(ui.getNodeState('missing'), null, '未挂载画布时 getNodeState() 为 null')
+  assert.equal(typeof ui.setTheme, 'function', 'DX 缺少 setTheme 别名')
+  const themed = plain(ui.setTheme('dark'))
+  assert.equal(themed.ok, true, '主题服务缺席时 setTheme 退化成只切画布（同步返回）')
+  assert.equal(themed.source, 'canvas')
+  assert.equal(themed.theme, 'dark')
 })

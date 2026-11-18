@@ -91,3 +91,95 @@ export function annotationFor(node, edges, translate) {
   if (depends.some(edge => edge.to === source.id)) return t('ax.annot.upstream')
   return t('ax.annot.none')
 }
+
+/**
+ * 键盘事件命中「交互控件」的判定（Task 7 修复轮）。
+ *
+ * 卡片 `.node`（treeitem）内部有「对话/详情」按钮与折叠胶囊：它们的 Enter/Space 必须走
+ * 原生按钮激活，不能被卡片 keydown 抢成 select。判定只看事件路径上离目标最近的元素信息
+ * （由引擎从 `event.composedPath()` 取出，纯函数便于测试）。
+ *
+ * @param {{tagName?: string, contentEditable?: boolean, hasAct?: boolean, hasCollapse?: boolean}} info
+ * @returns {boolean} true = 交给原生控件处理（Esc/← 除外，见 `treeKeyIntent`）
+ */
+export function isInteractiveKeyTarget(info) {
+  const source = info === null || typeof info !== 'object' ? {} : info
+  const tag = typeof source.tagName === 'string' ? source.tagName.toUpperCase() : ''
+  if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+  if (source.contentEditable === true) return true
+  return source.hasAct === true || source.hasCollapse === true
+}
+
+/**
+ * 树内 keydown 的语义裁决（纯函数）：卡片本身 vs 卡片内按钮/输入框。
+ *
+ * - 交互控件：Enter/Space/方向键都是原生行为（`native`），只有 Esc/← 回卡片（`focus-card`）；
+ * - 卡片：Enter/Space 选中（`select`）、方向键导航（`navigate`）、F10/M 开菜单（`menu`）。
+ * 返回的 preventDefault/stopPropagation 让调用方直接照做，避免两边各写一份条件。
+ *
+ * @param {string} key KeyboardEvent.key
+ * @param {boolean} interactive 事件目标是否卡片内交互控件
+ * @returns {{action: string, preventDefault: boolean, stopPropagation: boolean}}
+ */
+export function treeKeyIntent(key, interactive) {
+  if (interactive === true) {
+    if (key === 'Escape' || key === 'ArrowLeft') {
+      return { action: 'focus-card', preventDefault: true, stopPropagation: true }
+    }
+    return { action: 'native', preventDefault: false, stopPropagation: false }
+  }
+  if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
+    return { action: 'select', preventDefault: true, stopPropagation: false }
+  }
+  if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'Home' || key === 'End'
+    || key === 'ArrowLeft' || key === 'ArrowRight') {
+    return { action: 'navigate', preventDefault: true, stopPropagation: false }
+  }
+  if (key === 'F10' || key === 'ContextMenu' || key === 'm' || key === 'M') {
+    return { action: 'menu', preventDefault: false, stopPropagation: false }
+  }
+  return { action: 'none', preventDefault: false, stopPropagation: false }
+}
+
+/**
+ * 右键菜单（role=menu）内 ↑↓/Home/End 的下一个菜单项下标（纯函数，首尾循环）。
+ *
+ * @param {number} currentIndex 当前焦点项下标（-1 = 还没在菜单项上）
+ * @param {string} key KeyboardEvent.key
+ * @param {number} length 菜单项数量
+ * @returns {number} 下一个下标（-1 = 不处理）
+ */
+export function nextMenuIndex(currentIndex, key, length) {
+  if (!Number.isInteger(length) || length <= 0) return -1
+  if (key === 'Home') return 0
+  if (key === 'End') return length - 1
+  const valid = Number.isInteger(currentIndex) && currentIndex >= 0 && currentIndex < length
+  if (key === 'ArrowDown') return valid ? (currentIndex + 1) % length : 0
+  if (key === 'ArrowUp') return valid ? (currentIndex - 1 + length) % length : length - 1
+  return valid ? currentIndex : -1
+}
+
+/**
+ * 重渲染（zoom tier 切换 / locale refresh / setData）后的焦点恢复计划。
+ *
+ * 节点还在可视树里 → 恢复原节点/原控件（卡片 / `act:*` / `collapse`）；
+ * 节点被折叠或删除 → 回退到可视树第一个节点（保证方向键/Tab 仍有落点）。
+ *
+ * @param {{nodeId?: string, control?: string}|null} snapshot 重渲染前捕获的焦点快照
+ * @param {readonly string[]} visibleIds 重渲染后的可视树 id 顺序
+ * @returns {{nodeId: string, control: string, fallback: boolean}|null}
+ */
+export function focusRestorePlan(snapshot, visibleIds) {
+  const ids = Array.isArray(visibleIds) ? visibleIds : []
+  if (snapshot === null || snapshot === undefined || typeof snapshot !== 'object') return null
+  if (typeof snapshot.nodeId !== 'string' || snapshot.nodeId === '') return null
+  if (ids.includes(snapshot.nodeId)) {
+    return {
+      nodeId: snapshot.nodeId,
+      control: typeof snapshot.control === 'string' && snapshot.control !== '' ? snapshot.control : 'node',
+      fallback: false,
+    }
+  }
+  if (ids.length === 0) return null
+  return { nodeId: ids[0], control: 'node', fallback: true }
+}

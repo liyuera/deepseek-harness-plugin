@@ -95,12 +95,21 @@ test('topbar：原型 5 个工具按钮顺序一致，只追加 P1「刷新」',
 })
 
 test('快捷键浮层与右键菜单标记来自原型（行文案 / 六态演示 / 菜单项）', () => {
-  const protoShortcutRows = [...PROTOTYPE_TEXT.matchAll(/<div class="sc-row">([\s\S]*?)<\/div>/g)].map((match) => norm(match[1]))
-  const stageShortcutRows = [...STAGE.matchAll(/<div class="sc-row">([\s\S]*?)<\/div>/g)].map((match) => norm(match[1]))
+  // Task 7 修复轮：帮助浮层文案改走 i18n（`data-i18n` 标记），按可见文本与原型逐行一致；
+  // 允许新增行（如「聚焦卡片上打开菜单」），原型行必须按序全部保留。
+  const rowText = (html) => norm(html.replace(/<[^>]+>/g, ' '))
+  const protoShortcutRows = [...PROTOTYPE_TEXT.matchAll(/<div class="sc-row">([\s\S]*?)<\/div>/g)].map((match) => rowText(match[1]))
+  const stageShortcutRows = [...STAGE.matchAll(/<div class="sc-row">([\s\S]*?)<\/div>/g)].map((match) => rowText(match[1]))
   assert.ok(protoShortcutRows.length >= 10, '原型快捷键行解析失败')
-  assert.deepEqual(stageShortcutRows, protoShortcutRows, '快捷键浮层每一行必须与原型一致')
+  let cursor = 0
+  for (const row of protoShortcutRows) {
+    const index = stageShortcutRows.indexOf(row, cursor)
+    assert.notEqual(index, -1, `快捷键浮层缺少原型行（或顺序变化/文案漂移）：${row}`)
+    cursor = index + 1
+  }
   const protoCaps = [...PROTOTYPE_TEXT.matchAll(/<span class="cap">([^<]+)<\/span>/g)].map((match) => match[1])
-  assert.deepEqual([...STAGE.matchAll(/<span class="cap">([^<]+)<\/span>/g)].map((match) => match[1]), protoCaps)
+  const stageCaps = [...STAGE.matchAll(/<span class="cap"[^>]*>([^<]+)<\/span>/g)].map((match) => match[1])
+  assert.deepEqual(stageCaps, protoCaps)
   assert.deepEqual(protoCaps, ['默认', '悬停', '按下', '禁用', '加载', '聚焦'], '原型六态演示必须是 6 张卡')
 
   assert.ok(STAGE.includes('id="ctxMenu"') && STAGE.includes('class="menu"'), '缺少原型右键菜单容器')
