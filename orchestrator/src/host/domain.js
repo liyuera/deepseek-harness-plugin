@@ -56,6 +56,8 @@ export const NODE_SCHEMA = {
         order: Number.isFinite(value.order) ? value.order : 0,
         chatSessionId: nonEmpty(value.chatSessionId) ? value.chatSessionId : null,
         chatParentSessionId: nonEmpty(value.chatParentSessionId) ? value.chatParentSessionId : null,
+        // 节点会话的 sandbox 降权是否已写入：true/false 是实测结论，null = 未知（旧记录）。
+        chatSandboxPinned: value.chatSandboxPinned === true ? true : value.chatSandboxPinned === false ? false : null,
         createdAt: Number.isFinite(value.createdAt) ? value.createdAt : Date.now(),
         updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : Date.now(),
       },

@@ -11,15 +11,23 @@
  *        `provider`/`label`/`delivery`/`signal`/`prompt`/`parent`），返回值里
  *        子会话 id 字段是 **`activation.childId`**（没有 `childSessionId`）；
  *      - signal 必须**永不过期**：发布后再 abort 会取消子会话剩余轮次；
- *   4. **拿到 activation 后立即、在 `await activation.result` 之前**对 live child
- *      调 `session.append('sandbox/mode', {mode})`。P0-4：desktop profile 默认把
- *      子会话钉成 `danger-full-access`，必须在第一轮 confined call 之前降权；首轮
- *      prompt 只要求回 `READY`，pin 落在首轮结算前即可生效，并且随持久化日志在
- *      冷恢复时重放。child 此刻不可得（竞态窗口）就如实回报 `sandboxPinned:false`，
- *      不静默、也不失败；
+ *   4. **拿到 activation 后立即（不等 `activation.result`）**用有限轮询
+ *      （默认 20×250ms ≈ 5s，P0-4 实测的 live 窗口）等 `agents.get(childId)` 可用，
+ *      再 `session.append('sandbox/mode', {mode})`。P0-4：desktop profile 默认把
+ *      子会话钉成 `danger-full-access`，必须在第一轮 confined call 之前降权；结果
+ *      以 `chatSandboxPinned` forever 落库（`true/false`，旧记录是 `null`）。
+ *      child 轮询 5s 仍不可得 → `sandboxPinned:false` + 落库 `false`，**不阻断**
+ *      建会话（否则会泄漏一个已创建的持久会话）；
  *   5. `await activation.result`（首轮 READY 结束；caller delivery 的子会话随后被
  *      自然结算释放，后续 followup 走 `subagents.sendMessage` 冷恢复）；
- *   6. `store.setNodeChat(...)` 落库两个 id（async store，失败传播 code）。
+ *   6. `store.setNodeChat(...)` 落库两个 id + pin 状态（async store，失败传播 code）。
+ *
+ * 复用分支**绝不硬编码 `sandboxPinned:true`**：只有节点记录里 `chatSandboxPinned`
+ * 为 `true` 才直接返回；`false`/`null` 先对现有 child 做短轮询补 pin，成功则回写
+ * `true`，仍失败则回 `false`（记录为 `false`）或 `null`（记录为未知）。
+ *
+ * 同一 `projectId/nodeId` 的并发 open 由 in-flight promise map 串行化：第二个调用
+ * await 第一个的结果，保证一次 open 最多建一个子会话（无论成败都会清理 map）。
  *
  * 本模块不 import 宿主包：`store`/`subagents`/`agents` 全部注入，plain Node 可测。
  */
@@ -38,7 +46,13 @@ const SUBAGENT_PROVIDER = 'spawn'
 /** 持久化会话目录里显示的短标签（P0 用的是 orch-p0-node）。 */
 const SUBAGENT_LABEL = 'orch-node'
 
+/** 创建时等 child 进 live registry：P0-4 实测 ≤5s（20 × 250ms）。 */
+const DEFAULT_AGENT_WAIT = Object.freeze({ attempts: 20, intervalMs: 250 })
+/** 复用补 pin 的短轮询（会话通常已释放，1s 内拿不到就不再阻塞请求）。 */
+const DEFAULT_REUSE_AGENT_WAIT = Object.freeze({ attempts: 4, intervalMs: 250 })
+
 const fail = (code, message) => ({ ok: false, code, message })
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 
 function codeOf(error) {
   return typeof error?.code === 'string' && error.code !== '' ? error.code : 'unknown'
@@ -68,15 +82,32 @@ async function disposeQuietly(activation) {
   }
 }
 
+function normalizeWait(wait, fallback) {
+  const attempts = Number.isSafeInteger(wait?.attempts) && wait.attempts > 0 ? wait.attempts : fallback.attempts
+  const intervalMs = Number.isFinite(wait?.intervalMs) && wait.intervalMs >= 0 ? wait.intervalMs : fallback.intervalMs
+  return { attempts, intervalMs }
+}
+
 /**
  * @param {object} deps
  * @param {object} deps.store 打开的 orchestrator store（`getNode`/`setNodeChat`）
  * @param {{startActivation: Function}} deps.subagents 宿主 subagents 服务
  * @param {{get: (sessionId: string) => (object|undefined)}} deps.agents 宿主 agents 服务
  * @param {string} [deps.sandboxMode] 要 pin 的沙箱模式（P1 固定 workspace-write）
+ * @param {{attempts?: number, intervalMs?: number}} [deps.agentWait] 创建时等 live child
+ * @param {{attempts?: number, intervalMs?: number}} [deps.reuseAgentWait] 复用时补 pin 轮询
+ * @param {(ms: number) => Promise<void>} [deps.delay] 测试 seam（默认 setTimeout）
  * @returns {{openForNode: (input: {driverSessionId: string, projectId: string, nodeId: string}) => Promise<object>}}
  */
-export function createNodeSessionService({ store, subagents, agents, sandboxMode = DEFAULT_SANDBOX_MODE } = {}) {
+export function createNodeSessionService({
+  store,
+  subagents,
+  agents,
+  sandboxMode = DEFAULT_SANDBOX_MODE,
+  agentWait,
+  reuseAgentWait,
+  delay = sleep,
+} = {}) {
   if (store === null || store === undefined || typeof store.getNode !== 'function' || typeof store.setNodeChat !== 'function') {
     throw new TypeError('createNodeSessionService({ store }) requires the opened project store')
   }
@@ -89,22 +120,42 @@ export function createNodeSessionService({ store, subagents, agents, sandboxMode
   if (typeof sandboxMode !== 'string' || sandboxMode === '') {
     throw new TypeError('createNodeSessionService({ sandboxMode }) must be a non-empty string')
   }
+  if (typeof delay !== 'function') {
+    throw new TypeError('createNodeSessionService({ delay }) must be a function')
+  }
+
+  const createWait = normalizeWait(agentWait, DEFAULT_AGENT_WAIT)
+  const reuseWait = normalizeWait(reuseAgentWait, DEFAULT_REUSE_AGENT_WAIT)
+
+  /** 同一节点的 in-flight open：并发调用只建一个 child，第二个 await 第一个结果。 */
+  const inflight = new Map()
 
   /**
-   * 在 `await activation.result` 之前 pin sandbox（P0-4 两段式的第一段）。
-   * 返回是否真的 append 成功；child 暂时不可得或 append 抛错都如实返回 false。
+   * 有限轮询等 child 进入 live registry 且 session 可用（P0-4 的 5s 窗口）。
+   * 立刻检查一次，之后每 `intervalMs` 检查一次，最多 `attempts` 次。
    */
-  const pinSandbox = (childId) => {
-    let childAgent
-    try {
-      childAgent = agents.get(childId)
-    } catch {
-      return false
+  const waitForLiveAgent = async (childId, wait) => {
+    for (let attempt = 0; attempt < wait.attempts; attempt += 1) {
+      let agent
+      try {
+        agent = agents.get(childId)
+      } catch {
+        agent = undefined
+      }
+      if (agent !== null && agent !== undefined && agent.session !== null && agent.session !== undefined) {
+        return agent
+      }
+      if (attempt < wait.attempts - 1) await delay(wait.intervalMs)
     }
-    const append = childAgent?.session?.append
+    return undefined
+  }
+
+  /** 对 live child append `sandbox/mode`；返回是否真的写入。 */
+  const pinSandbox = (agent) => {
+    const append = agent?.session?.append
     if (typeof append !== 'function') return false
     try {
-      append.call(childAgent.session, 'sandbox/mode', { mode: sandboxMode })
+      append.call(agent.session, 'sandbox/mode', { mode: sandboxMode })
       return true
     } catch {
       return false
@@ -112,7 +163,8 @@ export function createNodeSessionService({ store, subagents, agents, sandboxMode
   }
 
   /**
-   * 新会话创建：startActivation → sandbox pin（不等 result）→ 等首轮 → 落库。
+   * 新会话创建：startActivation → 有限轮询 child → pin sandbox（不等 result）
+   * → 等首轮 → 落库 id + pin 状态。
    *
    * @param {object} driver live driver agent（`agents.get` 的同一个对象）
    * @param {string} projectId
@@ -135,13 +187,15 @@ export function createNodeSessionService({ store, subagents, agents, sandboxMode
 
     const childId = activation?.childId
     if (typeof childId !== 'string' || childId === '') {
+      // 没有会话身份就没有可落库的对象：释放 activation 并如实失败。
       await disposeQuietly(activation)
       return fail('activation-failed', '创建节点会话失败（startActivation 未返回 childId）')
     }
 
     // 关键顺序：pin 在 await result 之前。首轮只回 READY，所以这条事件先于任何
     // 受沙箱约束的执行落地；它也会随持久化日志在冷恢复时重放。
-    const sandboxPinned = pinSandbox(childId)
+    const childAgent = await waitForLiveAgent(childId, createWait)
+    const sandboxPinned = childAgent === undefined ? false : pinSandbox(childAgent)
 
     try {
       await activation.result
@@ -154,6 +208,8 @@ export function createNodeSessionService({ store, subagents, agents, sandboxMode
     const written = await store.setNodeChat(projectId, nodeId, {
       chatSessionId: childId,
       chatParentSessionId: driver.id,
+      // pin 失败也必须落库（false），这样复用分支能重试补 pin；不阻断建会话。
+      chatSandboxPinned: sandboxPinned,
     })
     if (written?.ok !== true) {
       // storage 失败传播 code，不伪装成成功（node 未绑定，下次 open 会重试创建）。
@@ -175,51 +231,102 @@ export function createNodeSessionService({ store, subagents, agents, sandboxMode
     }
   }
 
+  /**
+   * 复用已有 child。记录里 `chatSandboxPinned === true` 才直接返回 true；
+   * `false`/`null` 先短轮询现有 child 补 pin，成功则回写 true。
+   * 补 pin 失败：原记录 false → 回 false；原记录 null → 回 null（未知）。
+   */
+  async function reuseForNode(projectId, node) {
+    const durable = node.chatSandboxPinned
+    if (durable === true) {
+      return {
+        ok: true,
+        data: {
+          parentSessionId: node.chatParentSessionId,
+          childSessionId: node.chatSessionId,
+          mode: 'continuable',
+          created: false,
+          sandboxPinned: true,
+        },
+      }
+    }
+
+    const childAgent = await waitForLiveAgent(node.chatSessionId, reuseWait)
+    const pinned = childAgent === undefined ? false : pinSandbox(childAgent)
+    if (pinned) {
+      // 回写失败不改变本次事实：pin 已生效，下次复用会重试回写。
+      await store.setNodeChat(projectId, node.id, { chatSandboxPinned: true })
+    }
+
+    return {
+      ok: true,
+      data: {
+        parentSessionId: node.chatParentSessionId,
+        childSessionId: node.chatSessionId,
+        mode: 'continuable',
+        created: false,
+        // 补 pin 失败且历史记录本来就是未知 → 保持 null；明确 false 则回 false。
+        sandboxPinned: pinned ? true : (durable === false ? false : null),
+      },
+    }
+  }
+
+  /**
+   * 无并发保护的核心实现（校验 → 复用 / 创建）。
+   */
+  async function openForNodeUnlocked({ driverSessionId, projectId, nodeId } = {}) {
+    if (typeof driverSessionId !== 'string' || driverSessionId === '') {
+      return fail('not-authorized', '驱动会话未认证')
+    }
+    let driver
+    try {
+      driver = agents.get(driverSessionId)
+    } catch {
+      driver = undefined
+    }
+    if (driver === null || driver === undefined) {
+      return fail('not-authorized', '驱动会话未授权')
+    }
+    if (typeof projectId !== 'string' || projectId === '' || typeof nodeId !== 'string' || nodeId === '') {
+      return fail('invalid-arguments', 'projectId 和 nodeId 必填')
+    }
+    const node = store.getNode(projectId, nodeId)
+    if (node === null || node === undefined) {
+      return fail('unknown-node', '节点不存在')
+    }
+
+    // 复用判据照 spec：同一 driver 创建的会话才能复用；换了 driver 就新建，
+    // 避免把另一个驱动会话的子会话交给当前调用方。
+    if (typeof node.chatSessionId === 'string' && node.chatSessionId !== '' && node.chatParentSessionId === driverSessionId) {
+      return reuseForNode(projectId, node)
+    }
+
+    return createForNode(driver, projectId, nodeId)
+  }
+
   return {
     /**
      * 打开（必要时创建）一个节点的 continuable 会话。
+     * 同一 projectId/nodeId 的并发调用共享一个 in-flight promise。
      *
      * @param {{driverSessionId?: string, projectId?: string, nodeId?: string}} input
      */
-    async openForNode({ driverSessionId, projectId, nodeId } = {}) {
-      if (typeof driverSessionId !== 'string' || driverSessionId === '') {
-        return fail('not-authorized', '驱动会话未认证')
-      }
-      let driver
-      try {
-        driver = agents.get(driverSessionId)
-      } catch {
-        driver = undefined
-      }
-      if (driver === null || driver === undefined) {
-        return fail('not-authorized', '驱动会话未授权')
-      }
+    async openForNode(input = {}) {
+      const { projectId, nodeId } = input
+      // 参数不完整时不进入互斥 map（交给核心实现返回 invalid-arguments）。
       if (typeof projectId !== 'string' || projectId === '' || typeof nodeId !== 'string' || nodeId === '') {
-        return fail('invalid-arguments', 'projectId 和 nodeId 必填')
+        return openForNodeUnlocked(input)
       }
-      const node = store.getNode(projectId, nodeId)
-      if (node === null || node === undefined) {
-        return fail('unknown-node', '节点不存在')
-      }
+      const key = `${projectId}/${nodeId}`
+      const running = inflight.get(key)
+      if (running !== undefined) return running
 
-      // 复用判据照 spec：同一 driver 创建的会话才能复用；换了 driver 就新建，
-      // 避免把另一个驱动会话的子会话交给当前调用方。
-      if (typeof node.chatSessionId === 'string' && node.chatSessionId !== '' && node.chatParentSessionId === driverSessionId) {
-        return {
-          ok: true,
-          data: {
-            parentSessionId: driverSessionId,
-            childSessionId: node.chatSessionId,
-            mode: 'continuable',
-            created: false,
-            // 不重复 append：创建路径已把 `sandbox/mode` 写进该会话的持久化日志，
-            // 冷恢复会重放；这里只是如实转述创建路径的契约（并非重新验证）。
-            sandboxPinned: true,
-          },
-        }
-      }
-
-      return createForNode(driver, projectId, nodeId)
+      const run = openForNodeUnlocked(input).finally(() => {
+        // 无论成败都清理；只清自己（理论上 key 只会指向 run）。
+        if (inflight.get(key) === run) inflight.delete(key)
+      })
+      inflight.set(key, run)
+      return run
     },
   }
 }

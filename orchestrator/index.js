@@ -112,14 +112,15 @@ export function apply(ctx) {
   //
   // 与 P0 spike 并存但互不依赖：storageDomain 不可用时 P0 工具照旧可用，P1 面
   // 只记一条 warn（不影响 apply）。打开 domain → createStore → 注册
-  // orch_project/orch_node/orch_status 工具 → 注册 connection.fetch 三条 exact
-  // 路由（GET state / POST project / POST node）；卸载时先摘路由、再关 domain。
+  // orch_project/orch_node/orch_status 工具 → 注册 connection.fetch 四条 exact
+  // 路由（GET state / POST project / POST node / POST session/open）；卸载时先摘
+  // 路由、再关 domain。
   // domain 的 `already-open` 重试在 domain-open.js（10×100ms），覆盖 reload 时
   // 旧 fiber 尚未关闭的窗口。
   let disposed = false
   ctx.effect(() => () => { disposed = true }, 'orchestrator: p1 disposed flag')
 
-  ctx.inject(['storageDomain', 'agents', 'subagents'], (storageCtx) => {
+  ctx.inject(['storageDomain', 'agents'], (storageCtx) => {
     const openPending = (async () => {
       const handle = await openDomain(storageCtx)
       try {
@@ -155,9 +156,10 @@ export function apply(ctx) {
         }
 
         // Task 4：节点会话服务需要 agents（driver/child 身份）+ subagents
-        // （startActivation）。两者都是宿主注入服务；构造器在缺依赖时抛
-        // TypeError，所以先按服务可用性决定是否装配，缺失只降级 session/open。
-        const subagents = readService(storageCtx, 'subagents')
+        // （startActivation）。`subagents` 由插件级 `export const inject` 保证，
+        // 这里从外层 ctx 读取（不加入子 inject，避免它缺失时把 storageDomain/
+        // agents 整组拖挂）；拿不到时只降级 session/open，P1 其余面照常装配。
+        const subagents = readService(ctx, 'subagents')
         let openSession
         if (agents !== undefined && subagents !== undefined && typeof subagents.startActivation === 'function') {
           try {

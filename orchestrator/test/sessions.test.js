@@ -2,38 +2,57 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createNodeSessionService } from '../src/host/sessions.js'
 
-// 异步 store 契约（Task 2）：getNode 同步、setNodeChat 返回 Promise。
+const NODE = {
+  id: 'node1',
+  projectId: 'p1',
+  kind: 'feature',
+  name: 'x',
+  chatSessionId: null,
+  chatParentSessionId: null,
+  chatSandboxPinned: null,
+}
+
+/** 异步 store 契约（Task 2）：getNode 同步、setNodeChat 返回 Promise；未传字段保留旧值。 */
 function fakeStore(seed = []) {
   const nodes = new Map(seed.map((node) => [`${node.projectId}/${node.id}`, { ...node }]))
   return {
     nodes,
     getNode(projectId, nodeId) { return nodes.get(`${projectId}/${nodeId}`) },
     async setNodeChat(projectId, nodeId, chat) {
-      const node = nodes.get(`${projectId}/${nodeId}`)
+      const key = `${projectId}/${nodeId}`
+      const node = nodes.get(key)
       if (node === undefined) return { ok: false, code: 'unknown-node', message: '节点不存在' }
-      nodes.set(`${projectId}/${nodeId}`, { ...node, ...chat })
-      return { ok: true, node: nodes.get(`${projectId}/${nodeId}`) }
+      const next = { ...node }
+      if (chat.chatSessionId !== undefined) next.chatSessionId = chat.chatSessionId ?? null
+      if (chat.chatParentSessionId !== undefined) next.chatParentSessionId = chat.chatParentSessionId ?? null
+      if (chat.chatSandboxPinned !== undefined) next.chatSandboxPinned = chat.chatSandboxPinned
+      nodes.set(key, next)
+      return { ok: true, node: next }
     },
   }
 }
 
-const NODE = { id: 'node1', projectId: 'p1', kind: 'feature', name: 'x', chatSessionId: null, chatParentSessionId: null }
-
 /**
  * fake subagents：`startActivation` 同步返回 activation（真实实现也是 await 一个
- * 已 publish 的 child），`result` 由测试控制何时 settle——这是断言「pin 在 await
- * result 之前」的关键。
+ * 已 publish 的 child），`result` 由测试控制何时 settle / reject——这是断言
+ * 「pin 在 await result 之前」与「result 拒绝 → dispose」的关键。
  */
-function fakeSubagents({ reject = false, code } = {}) {
+function fakeSubagents({ reject = false, code, omitChildId = false } = {}) {
   const created = []
+  const disposed = []
   let settleResult
-  const result = new Promise((resolve) => { settleResult = resolve })
-  const settle = (value = { settled: true, stopReason: 'completed', output: 'READY' }) => {
-    settleResult(value)
-  }
+  let rejectResultFn
+  const result = new Promise((resolve, reject) => {
+    settleResult = resolve
+    rejectResultFn = reject
+  })
+  // 测试若从不 settle，不让 Node 报 unhandled rejection（服务端仍能 await 到拒绝）。
+  result.catch(() => {})
   return {
     created,
-    settle,
+    disposed,
+    settle(value = { settled: true, stopReason: 'completed', output: 'READY' }) { settleResult(value) },
+    failResult(error = Object.assign(new Error('first turn failed'), { code: 'PROVIDER_ERROR' })) { rejectResultFn(error) },
     startActivation(spec) {
       if (reject) {
         const error = new Error(`activation failed: ${String(code)}`)
@@ -41,12 +60,13 @@ function fakeSubagents({ reject = false, code } = {}) {
         return Promise.reject(error)
       }
       created.push(spec)
-      return Promise.resolve({
-        childId: `child-${created.length}`,
+      const activation = {
         result,
-        dispose: async () => {},
+        dispose: async () => { disposed.push('dispose') },
         messageId: 'm1',
-      })
+      }
+      if (!omitChildId) activation.childId = `child-${created.length}`
+      return Promise.resolve(activation)
     },
   }
 }
@@ -69,22 +89,37 @@ function fakeChild(id, events) {
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+/** 测试里把轮询延迟压到 0：不真等。 */
+const fastDelay = async () => {}
+const fastWait = { attempts: 3, intervalMs: 0 }
 
-test('creates a continuable child, pins sandbox before awaiting result, persists chat ids', async () => {
+/** 默认服务：driver live，child 一查即得（不触发任何轮询等待）。 */
+function makeService({ store, subagents, agents, ...rest }) {
+  return createNodeSessionService({
+    store,
+    subagents,
+    agents,
+    delay: fastDelay,
+    agentWait: fastWait,
+    reuseAgentWait: fastWait,
+    ...rest,
+  })
+}
+
+test('creates a continuable child, pins sandbox before awaiting result, persists chat ids and pin state', async () => {
   const events = []
   const subagents = fakeSubagents()
   const child = fakeChild('child-1', events)
-  const agents = {
-    get: (id) => (id === 'driver-1' ? driver : id === 'child-1' ? child : undefined),
-  }
+  const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-1' ? child : undefined) }
   const store = fakeStore([NODE])
-  const service = createNodeSessionService({ store, subagents, agents })
+  const service = makeService({ store, subagents, agents })
 
   const pending = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
-  // 让 startActivation 的微任务先跑完：pin 必须已经发生，而 result 尚未 settle。
+  // 让 startActivation / pin 的微任务先跑完：pin 必须已经发生，而 result 尚未 settle。
   await tick()
   assert.deepEqual(events, [{ at: 'append', type: 'sandbox/mode', value: { mode: 'workspace-write' } }])
   assert.equal(store.getNode('p1', 'node1').chatSessionId, null, 'result 未 settle 前不得落库')
+  assert.equal(store.getNode('p1', 'node1').chatSandboxPinned, null)
 
   subagents.settle()
   const result = await pending
@@ -111,14 +146,15 @@ test('creates a continuable child, pins sandbox before awaiting result, persists
   const node = store.getNode('p1', 'node1')
   assert.equal(node.chatSessionId, 'child-1')
   assert.equal(node.chatParentSessionId, 'driver-1')
+  assert.equal(node.chatSandboxPinned, true)
 })
 
-test('reuses the existing child session for the same driver without starting a new activation', async () => {
+test('reuses a pinned session without any activation or extra polling', async () => {
   const events = []
   const subagents = fakeSubagents()
   const agents = { get: (id) => (id === 'driver-1' ? driver : undefined) }
-  const store = fakeStore([{ ...NODE, chatSessionId: 'child-9', chatParentSessionId: 'driver-1' }])
-  const service = createNodeSessionService({ store, subagents, agents })
+  const store = fakeStore([{ ...NODE, chatSessionId: 'child-9', chatParentSessionId: 'driver-1', chatSandboxPinned: true }])
+  const service = makeService({ store, subagents, agents })
 
   const result = await service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
   assert.equal(result.ok, true)
@@ -133,6 +169,40 @@ test('reuses the existing child session for the same driver without starting a n
   assert.deepEqual(events, [])
 })
 
+test('reuse recovers an unpinned session: live child gets pinned again and the node is updated', async () => {
+  const events = []
+  const subagents = fakeSubagents()
+  const child = fakeChild('child-9', events)
+  const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-9' ? child : undefined) }
+  const store = fakeStore([{ ...NODE, chatSessionId: 'child-9', chatParentSessionId: 'driver-1', chatSandboxPinned: false }])
+  const service = makeService({ store, subagents, agents })
+
+  const result = await service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  assert.equal(result.ok, true)
+  assert.equal(result.data.created, false)
+  assert.equal(result.data.sandboxPinned, true)
+  assert.equal(subagents.created.length, 0)
+  assert.deepEqual(events, [{ at: 'append', type: 'sandbox/mode', value: { mode: 'workspace-write' } }])
+  assert.equal(store.getNode('p1', 'node1').chatSandboxPinned, true)
+})
+
+test('reuse failure is honest: false stays false, unknown stays null, no hardcoded true', async () => {
+  const subagents = fakeSubagents()
+  // child 已释放（正常状态：caller delivery 首轮结束后 live agent 被回收）。
+  const agents = { get: (id) => (id === 'driver-1' ? driver : undefined) }
+
+  for (const [durable, expected] of [[false, false], [null, null]]) {
+    const store = fakeStore([{ ...NODE, chatSessionId: 'child-9', chatParentSessionId: 'driver-1', chatSandboxPinned: durable }])
+    const service = makeService({ store, subagents, agents })
+    const result = await service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+    assert.equal(result.ok, true)
+    assert.equal(result.data.created, false)
+    assert.equal(result.data.sandboxPinned, expected, `durable=${String(durable)}`)
+    assert.equal(store.getNode('p1', 'node1').chatSandboxPinned, durable, '失败不得谎报/覆盖记录')
+    assert.equal(subagents.created.length, 0)
+  }
+})
+
 test('maps activation failures: capacity -> retry-later, closing/draining/persistence -> fatal, else activation-failed', async () => {
   const store = fakeStore([NODE])
   const agents = { get: (id) => (id === 'driver-1' ? driver : undefined) }
@@ -145,32 +215,103 @@ test('maps activation failures: capacity -> retry-later, closing/draining/persis
     ['PROVIDER_ERROR', 'activation-failed'],
     [undefined, 'activation-failed'],
   ]
-  for (const [failCode, expected] of cases) {
-    const subagents = fakeSubagents({ reject: true, code: failCode })
-    const service = createNodeSessionService({ store, subagents, agents })
+  for (const [code, expected] of cases) {
+    const subagents = fakeSubagents({ reject: true, code })
+    const service = makeService({ store, subagents, agents })
     const result = await service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
-    assert.equal(result.ok, false, `${String(failCode)} 应失败`)
-    assert.equal(result.code, expected, `${String(failCode)} 应映射为 ${expected}`)
+    assert.equal(result.ok, false, `${String(code)} 应失败`)
+    assert.equal(result.code, expected, `${String(code)} 应映射为 ${expected}`)
     assert.equal(store.getNode('p1', 'node1').chatSessionId, null, '失败不得落库')
   }
 })
 
-test('reports sandboxPinned:false when the child is not obtainable yet, without failing the open', async () => {
+test('first-turn result rejection disposes the activation and persists nothing', async () => {
   const subagents = fakeSubagents()
-  // 驱动会话 live，但子会话此刻在 registry 里还不可得（竞态窗口）。
-  const agents = { get: (id) => (id === 'driver-1' ? driver : undefined) }
+  const child = fakeChild('child-1', [])
+  const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-1' ? child : undefined) }
   const store = fakeStore([NODE])
-  const service = createNodeSessionService({ store, subagents, agents })
+  const service = makeService({ store, subagents, agents })
 
   const pending = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
   await tick()
+  subagents.failResult()
+  const result = await pending
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'activation-failed')
+  assert.deepEqual(subagents.disposed, ['dispose'])
+  const node = store.getNode('p1', 'node1')
+  assert.equal(node.chatSessionId, null)
+  assert.equal(node.chatSandboxPinned, null)
+})
+
+test('a missing childId fails loudly instead of persisting a phantom session', async () => {
+  const subagents = fakeSubagents({ omitChildId: true })
+  const agents = { get: (id) => (id === 'driver-1' ? driver : undefined) }
+  const store = fakeStore([NODE])
+  const service = makeService({ store, subagents, agents })
+
+  const result = await service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'activation-failed')
+  assert.deepEqual(subagents.disposed, ['dispose'])
+  assert.equal(store.getNode('p1', 'node1').chatSessionId, null)
+  assert.equal(store.getNode('p1', 'node1').chatSandboxPinned, null)
+})
+
+test('reports sandboxPinned:false and persists false when the child never enters the live registry', async () => {
+  const subagents = fakeSubagents()
+  const agents = { get: (id) => (id === 'driver-1' ? driver : undefined) }
+  const store = fakeStore([NODE])
+  let polls = 0
+  const countingAgents = { get: (id) => { if (id !== 'driver-1') polls += 1; return agents.get(id) } }
+  const service = makeService({ store, subagents, agents: countingAgents })
+
+  const pending = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
   subagents.settle()
   const result = await pending
   assert.equal(result.ok, true)
   assert.equal(result.data.created, true)
   assert.equal(result.data.sandboxPinned, false)
-  // 失败也要落库：否则下一次 open 会再建一个子会话，泄漏持久会话。
-  assert.equal(store.getNode('p1', 'node1').chatSessionId, 'child-1')
+  // 有限轮询：恰好 agentWait.attempts 次（本例 3），不是无限等。
+  assert.equal(polls, fastWait.attempts)
+  const node = store.getNode('p1', 'node1')
+  assert.equal(node.chatSessionId, 'child-1')
+  assert.equal(node.chatParentSessionId, 'driver-1')
+  assert.equal(node.chatSandboxPinned, false, 'pin 失败必须 durable 记录，便于下次复用补救')
+})
+
+test('serializes concurrent opens of the same node: one activation, one shared result', async () => {
+  const events = []
+  const subagents = fakeSubagents()
+  const child = fakeChild('child-1', events)
+  const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-1' ? child : undefined) }
+  const store = fakeStore([NODE])
+  const service = makeService({ store, subagents, agents })
+
+  const first = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  const second = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  await tick()
+  assert.equal(subagents.created.length, 1, '并发 open 只能建一个 child')
+  subagents.settle()
+  const [a, b] = await Promise.all([first, second])
+  assert.equal(a.ok, true)
+  assert.equal(b.ok, true)
+  assert.equal(a.data.childSessionId, 'child-1')
+  assert.equal(b.data.childSessionId, 'child-1')
+  assert.equal(subagents.created.length, 1)
+  assert.deepEqual(events, [{ at: 'append', type: 'sandbox/mode', value: { mode: 'workspace-write' } }])
+
+  // in-flight map 已清理：另一个节点可以继续正常创建。
+  store.nodes.set('p1/node2', { ...NODE, id: 'node2' })
+  const otherChild = fakeChild('child-2', [])
+  agents.get = (id) => (id === 'driver-1' ? driver : id === 'child-1' ? child : id === 'child-2' ? otherChild : undefined)
+  const third = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node2' })
+  await tick()
+  subagents.settle()
+  const c = await third
+  assert.equal(c.ok, true)
+  assert.equal(c.data.childSessionId, 'child-2')
+  assert.equal(subagents.created.length, 2)
 })
 
 test('propagates store failure codes and does not report success', async () => {
@@ -178,7 +319,7 @@ test('propagates store failure codes and does not report success', async () => {
   const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-1' ? fakeChild('child-1', []) : undefined) }
   const store = fakeStore([NODE])
   store.setNodeChat = async () => ({ ok: false, code: 'storage-failed', message: '存储写入失败' })
-  const service = createNodeSessionService({ store, subagents, agents })
+  const service = makeService({ store, subagents, agents })
 
   const pending = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
   await tick()

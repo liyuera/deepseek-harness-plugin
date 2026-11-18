@@ -176,14 +176,20 @@ export function createStore(domain) {
     })
   }
 
+  /**
+   * 更新节点会话绑定。三个 chat 字段彼此独立：未传的字段保留旧值（复用分支只补写
+   * `chatSandboxPinned`），显式传 null 才清空。
+   */
   async function setNodeChat(projectId, nodeId, chat) {
     return withWrite(async () => {
       const node = getNode(projectId, nodeId)
       if (node === undefined) return fail('unknown-node', `节点不存在：${nodeId}`)
+      const pinned = chat.chatSandboxPinned
       const parsed = NODE_SCHEMA.parse({
         ...node,
-        chatSessionId: chat.chatSessionId ?? null,
-        chatParentSessionId: chat.chatParentSessionId ?? null,
+        chatSessionId: chat.chatSessionId === undefined ? (node.chatSessionId ?? null) : (chat.chatSessionId ?? null),
+        chatParentSessionId: chat.chatParentSessionId === undefined ? (node.chatParentSessionId ?? null) : (chat.chatParentSessionId ?? null),
+        chatSandboxPinned: pinned === undefined ? (node.chatSandboxPinned ?? null) : pinned,
       })
       if (!parsed.ok) return parsed
       return writeNode(parsed.value)

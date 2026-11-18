@@ -10,7 +10,7 @@
  *     text never reaches a browser. Tests call them directly.
  *
  *   registerChannelRoutes(connection, handlers)
- *     registers the three exact routes on the official `/api` channel and owns
+ *     registers the four exact routes on the official `/api` channel and owns
  *     the request-level body contract: JSON object only, <= 64 KiB, static
  *     `invalid-body` / `body-too-large` / `internal-error` responses. The host
  *     carrier has already applied its Host/Origin/cookie/peer-admission fence
@@ -24,6 +24,7 @@
  *   POST /api/orchestrator/node                   body { sessionId, action, projectId, node?, nodeId?, cascade? }
  *   POST /api/orchestrator/session/open           body { sessionId, projectId, nodeId }
  *                                                 -> { ok, data:{parentSessionId,childSessionId,mode,created,sandboxPinned} }
+ *                                                    `sandboxPinned` 是 boolean，或 null（历史记录未知且本次补 pin 失败）
  *
  * `session/open` delegates creation to the injected `openSession` (Task 4
  * `createNodeSessionService(...).openForNode`); this module only owns payload

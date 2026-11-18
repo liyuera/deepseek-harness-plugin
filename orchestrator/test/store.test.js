@@ -96,6 +96,26 @@ test('edges must not dangle and setNodeChat persists session ids', async () => {
   assert.equal(store.getNode('p1', 'a').chatSessionId, 's1')
 })
 
+test('setNodeChat keeps unspecified fields and persists chatSandboxPinned', async () => {
+  const store = createStore(fakeDomain())
+  await store.openProject(project)
+  await store.putNode(root)
+  await store.putNode({ ...phase, id: 'a', kind: 'feature', parentId: 'root' })
+  // 修复轮之前的记录没有该字段：写入路径归一化为 null（未知）。
+  assert.equal(store.getNode('p1', 'a').chatSandboxPinned, null)
+  await store.setNodeChat('p1', 'a', { chatSessionId: 's1', chatParentSessionId: 'd1', chatSandboxPinned: false })
+  assert.equal(store.getNode('p1', 'a').chatSandboxPinned, false)
+  // 只补写 pin 时不得把 chat ids 清空（复用分支的补 pin 路径）。
+  assert.equal((await store.setNodeChat('p1', 'a', { chatSandboxPinned: true })).ok, true)
+  assert.equal(store.getNode('p1', 'a').chatSessionId, 's1')
+  assert.equal(store.getNode('p1', 'a').chatParentSessionId, 'd1')
+  assert.equal(store.getNode('p1', 'a').chatSandboxPinned, true)
+  // 显式 null 才清空为未知。
+  await store.setNodeChat('p1', 'a', { chatSandboxPinned: null })
+  assert.equal(store.getNode('p1', 'a').chatSandboxPinned, null)
+  assert.equal(store.getNode('p1', 'a').chatSessionId, 's1')
+})
+
 test('async domain: awaited writes are immediately readable for the next graph check', async () => {
   const store = createStore(fakeDomain())
   await store.openProject(project)

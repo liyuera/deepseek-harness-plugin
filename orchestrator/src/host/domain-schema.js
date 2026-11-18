@@ -85,6 +85,8 @@ export function buildValueSchemas({ z } = {}) {
       order: z.number(),
       chatSessionId: z.string().min(1).nullable(),
       chatParentSessionId: z.string().min(1).nullable(),
+      // Task 4 修复轮：可选以兼容修复前落库的节点记录（缺失 = null/未知）。
+      chatSandboxPinned: z.boolean().nullable().optional(),
       createdAt: z.number(),
       updatedAt: z.number(),
     }),

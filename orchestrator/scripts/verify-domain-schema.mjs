@@ -104,6 +104,7 @@ const rootRecord = {
   order: 0,
   chatSessionId: null,
   chatParentSessionId: null,
+  chatSandboxPinned: null,
   createdAt: 1793994000000,
   updatedAt: 1793994000000,
 }
@@ -174,6 +175,18 @@ check('node record parses to the plain record (nullable chat ids)', () => {
   const phase = spec.tables.nodes.valueSchema.parse(phaseRecord)
   assert.deepEqual(phase, phaseRecord)
   assert.equal(Object.hasOwn(parsed, 'ok'), false)
+})
+
+check('node schema accepts chatSandboxPinned states and legacy records without it', () => {
+  const node = spec.tables.nodes.valueSchema
+  for (const value of [true, false, null]) {
+    assert.equal(node.parse({ ...rootRecord, chatSandboxPinned: value }).chatSandboxPinned, value)
+  }
+  // 修复轮之前落库的节点没有该字段：必须保持可选，否则 domain 打开即 invalid-record。
+  const { chatSandboxPinned, ...legacy } = rootRecord
+  void chatSandboxPinned
+  const parsed = node.parse(legacy)
+  assert.equal(Object.hasOwn(parsed, 'chatSandboxPinned'), false)
 })
 
 check('node schema rejects unknown kind / missing projectId / envelope', () => {

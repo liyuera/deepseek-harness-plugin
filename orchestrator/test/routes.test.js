@@ -290,6 +290,19 @@ test('session open maps unknown node and service failures to static errors', asy
   assert.equal(JSON.stringify(await bodyOf(response)).includes('secret'), false)
 })
 
+test('session open returns a static 500 when the session service is not wired', async () => {
+  const { handlers } = await sessionFixture(undefined)
+  const response = await sessionCall(handlers, {
+    sessionId: 'driver-1',
+    body: { projectId: 'proj-s', nodeId: 'n1' },
+  })
+  assert.equal(response.status, 500)
+  const body = await bodyOf(response)
+  assert.equal(body.ok, false)
+  assert.equal(body.code, 'session-service-unavailable')
+  assert.equal(body.message, '节点会话服务不可用')
+})
+
 test('session open returns the child id and persists it through the real service', async () => {
   const { store, handlers } = await sessionFixture(undefined)
   await store.putNode({ id: 'node-s', projectId: 'proj-s', kind: 'project', name: '节点' })
