@@ -22,9 +22,12 @@
  *   GET  /api/orchestrator/state?projectId=<id>   -> { ok, data:{project,nodes,edges} }
  *   POST /api/orchestrator/project                body { sessionId, action, name?, projectId?, cwd? }
  *   POST /api/orchestrator/node                   body { sessionId, action, projectId, node?, nodeId?, cascade? }
+ *   POST /api/orchestrator/session/open           body { sessionId, projectId, nodeId }
+ *                                                 -> { ok, data:{parentSessionId,childSessionId,mode,created,sandboxPinned} }
  *
- * The future `POST /api/orchestrator/session/open` belongs to Task 4 and is not
- * registered here.
+ * `session/open` delegates creation to the injected `openSession` (Task 4
+ * `createNodeSessionService(...).openForNode`); this module only owns payload
+ * authentication, project ownership, and static error rendering.
  */
 
 const JSON_HEADERS = Object.freeze({
@@ -58,6 +61,22 @@ const STORE_MESSAGES = Object.freeze({
   'storage-failed': '存储写入失败',
 })
 
+/**
+ * Service error code -> [status, static message]. Exception text from the
+ * session/agent/storage layers never reaches the browser.
+ */
+const SESSION_ERRORS = Object.freeze({
+  'not-authorized': [403, '调用方会话未授权'],
+  'invalid-arguments': [400, '无效的会话打开参数'],
+  'unknown-node': [404, '节点不存在'],
+  'invalid-node': [400, '节点数据不合法'],
+  // 容量类是可重试的「当前状态冲突」；P1 用 409 让客户端区分 retry-later 与 fatal。
+  'retry-later': [409, '编排台容量不足，请稍后重试'],
+  fatal: [500, '节点会话不可用'],
+  'activation-failed': [500, '节点会话创建失败'],
+  'storage-failed': [500, '存储写入失败'],
+})
+
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: JSON_HEADERS })
 const ok = (data) => json(200, { ok: true, data })
 const staticError = (status, code, message) => json(status, { ok: false, code, message })
@@ -69,17 +88,26 @@ const storeError = (status, result) => staticError(status, result.code, STORE_ME
 /**
  * Build the payload handlers.
  *
- * @param {{store: object, lookupWorkspace: (sessionId: string) => ({cwd: string}|undefined)}} deps
- *   `lookupWorkspace` resolves a LIVE session id to its workspace; `index.js`
- *   backs it with `agents.get(sessionId)` and the session header cwd.
- * @returns {{state: Function, project: Function, node: Function}}
+ * @param {object} deps
+ * @param {object} deps.store the opened project store (`getNode`/`setNodeChat` …)
+ * @param {(sessionId: string) => ({cwd: string}|undefined)} deps.lookupWorkspace
+ *   resolves a LIVE session id to its workspace; `index.js` backs it with
+ *   `agents.get(sessionId)` and the session header cwd.
+ * @param {(input: {driverSessionId: string, projectId: string, nodeId: string}) => Promise<object>} [deps.openSession]
+ *   Task 4 `createNodeSessionService(...).openForNode`. Optional so read/write
+ *   routes keep working (and stay testable) without session support; the route
+ *   then answers a static 500.
+ * @returns {{state: Function, project: Function, node: Function, sessionOpen: Function}}
  */
-export function makeRouteHandlers({ store, lookupWorkspace } = {}) {
+export function makeRouteHandlers({ store, lookupWorkspace, openSession } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeRouteHandlers({ store }) requires the opened project store')
   }
   if (typeof lookupWorkspace !== 'function') {
     throw new TypeError('makeRouteHandlers({ lookupWorkspace }) requires a live-session workspace resolver')
+  }
+  if (openSession !== undefined && typeof openSession !== 'function') {
+    throw new TypeError('makeRouteHandlers({ openSession }) must be a function when provided')
   }
 
   /**
@@ -203,6 +231,46 @@ export function makeRouteHandlers({ store, lookupWorkspace } = {}) {
       const result = await store.putNode(input)
       return result.ok ? ok({ node: result.node }) : storeError(400, result)
     },
+
+    /**
+     * Open (creating when needed) the continuable node session.
+     *
+     * `sessionId` in the body is the authenticated driver; the project must be
+     * owned by that live session's workspace. The service is the only creator:
+     * this handler maps its error codes to static HTTP responses.
+     *
+     * @param {{sessionId?: string, body?: object}} input
+     */
+    async sessionOpen({ sessionId, body } = {}) {
+      const auth = authorize(sessionId)
+      if (auth.error !== undefined) return auth.error
+      const payload = isPlainObject(body) ? body : {}
+      const owned = ownedProject(payload.projectId, auth.workspace)
+      if (owned.error !== undefined) return owned.error
+      if (!nonEmptyString(payload.nodeId)) {
+        return staticError(400, 'invalid-arguments', 'nodeId 必填')
+      }
+      if (typeof openSession !== 'function') {
+        return staticError(500, 'session-service-unavailable', '节点会话服务不可用')
+      }
+
+      let result
+      try {
+        result = await openSession({
+          driverSessionId: sessionId,
+          projectId: owned.project.id,
+          nodeId: payload.nodeId,
+        })
+      } catch {
+        return staticError(500, 'internal-error', '编排台服务内部错误')
+      }
+      if (result === null || result === undefined || result.ok !== true) {
+        const code = typeof result?.code === 'string' && result.code !== '' ? result.code : 'activation-failed'
+        const mapped = SESSION_ERRORS[code] ?? [500, '节点会话创建失败']
+        return staticError(mapped[0], code, mapped[1])
+      }
+      return ok(result.data)
+    },
   }
 }
 
@@ -279,11 +347,15 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
     }
   }
 
-  const registered = [
-    registerRoute('/api/orchestrator/state', ['GET'], 'state'),
-    registerRoute('/api/orchestrator/project', ['POST'], 'project'),
-    registerRoute('/api/orchestrator/node', ['POST'], 'node'),
-  ].filter(Boolean).length
+  const routeSpecs = [
+    ['/api/orchestrator/state', ['GET'], 'state'],
+    ['/api/orchestrator/project', ['POST'], 'project'],
+    ['/api/orchestrator/node', ['POST'], 'node'],
+    ['/api/orchestrator/session/open', ['POST'], 'sessionOpen'],
+  ]
+  const registered = routeSpecs
+    .filter(([path, methods, handlerName]) => registerRoute(path, methods, handlerName))
+    .length
 
   let disposed = false
   const dispose = () => {
@@ -298,6 +370,8 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
       }
     }
   }
-  if (registered !== 3) options.log?.(`[orchestrator] connection.fetch 只注册成功 ${registered}/3 条路由`)
+  if (registered !== routeSpecs.length) {
+    options.log?.(`[orchestrator] connection.fetch 只注册成功 ${registered}/${routeSpecs.length} 条路由`)
+  }
   return dispose
 }

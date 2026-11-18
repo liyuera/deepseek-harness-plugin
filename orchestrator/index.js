@@ -16,12 +16,17 @@
  * P0-5 在 `spike/probes.js` 增加 `probe:'capacity'`：并发建 count 个子会话测
  * `maxActiveSubagents`，读 `tokenMeter.measure`（字段/样例，不含会话 id），并观测
  * code-review 是否会自动审查节点会话（P1 删除）。
+ *
+ * P1 Task 4：装配 `src/host/sessions.js`（`startActivation` + sandbox pin +
+ * `chatSessionId` 落库），并把它作为 `openSession` 交给路由层注册
+ * `POST /api/orchestrator/session/open`。
  */
 import { createProbes } from './spike/probes.js'
 import { registerDevRoutes } from './spike/routes.js'
 import { probeConnectionDispatch, registerChannelProbe } from './spike/channel.js'
 import { closeDomain, openDomain } from './src/host/domain-open.js'
 import { makeRouteHandlers, registerChannelRoutes } from './src/host/routes.js'
+import { createNodeSessionService } from './src/host/sessions.js'
 import { createStore } from './src/host/store.js'
 import { makeToolDefinitions } from './src/host/tools.js'
 
@@ -114,7 +119,7 @@ export function apply(ctx) {
   let disposed = false
   ctx.effect(() => () => { disposed = true }, 'orchestrator: p1 disposed flag')
 
-  ctx.inject(['storageDomain', 'agents'], (storageCtx) => {
+  ctx.inject(['storageDomain', 'agents', 'subagents'], (storageCtx) => {
     const openPending = (async () => {
       const handle = await openDomain(storageCtx)
       try {
@@ -149,6 +154,22 @@ export function apply(ctx) {
           return typeof cwd === 'string' && cwd !== '' ? { cwd } : undefined
         }
 
+        // Task 4：节点会话服务需要 agents（driver/child 身份）+ subagents
+        // （startActivation）。两者都是宿主注入服务；构造器在缺依赖时抛
+        // TypeError，所以先按服务可用性决定是否装配，缺失只降级 session/open。
+        const subagents = readService(storageCtx, 'subagents')
+        let openSession
+        if (agents !== undefined && subagents !== undefined && typeof subagents.startActivation === 'function') {
+          try {
+            openSession = createNodeSessionService({ store, subagents, agents }).openForNode
+          } catch (error) {
+            warn(ctx, 'P1 节点会话服务装配失败', error)
+          }
+        }
+        if (openSession === undefined) {
+          ctx.logger?.warn?.('[orchestrator] P1 session/open 未装配：agents/subagents 服务不可用')
+        }
+
         const definitions = makeToolDefinitions({ store, workspaceOf })
         for (const definition of definitions) {
           try {
@@ -159,7 +180,7 @@ export function apply(ctx) {
           }
         }
 
-        const handlers = makeRouteHandlers({ store, lookupWorkspace })
+        const handlers = makeRouteHandlers({ store, lookupWorkspace, openSession })
         const connection = readService(storageCtx, 'connection')
         let disposeRoutes
         if (connection !== undefined && connection !== null && typeof connection.fetch?.register === 'function') {

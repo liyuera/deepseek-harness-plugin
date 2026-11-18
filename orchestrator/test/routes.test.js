@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { MAX_BODY_BYTES, makeRouteHandlers, registerChannelRoutes } from '../src/host/routes.js'
+import { createNodeSessionService } from '../src/host/sessions.js'
 import { createStore } from '../src/host/store.js'
 
 // 与 brief 相同的 FakeDomain：entries() 可展开成数组，put/delete 返回 Promise。
@@ -131,19 +132,22 @@ function fakeConnection() {
   }
 }
 
-test('channel registers three exact routes and enforces the JSON body contract', async () => {
+test('channel registers four exact routes and enforces the JSON body contract', async () => {
   const connection = fakeConnection()
   const warnings = []
   const dispose = registerChannelRoutes(connection, routes, { log: (message) => warnings.push(message) })
-  assert.equal(connection.registered.size, 3)
+  assert.equal(connection.registered.size, 4)
   assert.deepEqual([...connection.registered.keys()].sort(), [
     '/api/orchestrator/node',
     '/api/orchestrator/project',
+    '/api/orchestrator/session/open',
     '/api/orchestrator/state',
   ])
   assert.deepEqual(connection.registered.get('/api/orchestrator/state').methods, ['GET'])
   assert.deepEqual(connection.registered.get('/api/orchestrator/project').methods, ['POST'])
   assert.equal(connection.registered.get('/api/orchestrator/project').requestBody, 'buffered')
+  assert.deepEqual(connection.registered.get('/api/orchestrator/session/open').methods, ['POST'])
+  assert.equal(connection.registered.get('/api/orchestrator/session/open').requestBody, 'buffered')
   assert.deepEqual(warnings, [])
 
   const state = connection.registered.get('/api/orchestrator/state')
@@ -211,4 +215,133 @@ test('channel registers three exact routes and enforces the JSON body contract',
   dispose()
   assert.equal(connection.registered.size, 0)
   dispose() // 幂等
+})
+
+
+// ── Task 4: POST /api/orchestrator/session/open ──────────────────────────────
+
+/** 独立的 store/routes 实例：session 用例不污染上面的共享 store。 */
+async function sessionFixture(openSession) {
+  const store = createStore(fakeDomain())
+  await store.openProject({ id: 'proj-s', name: '演示', cwd: '/tmp/demo' })
+  const handlers = makeRouteHandlers({ store, lookupWorkspace: (sessionId) => live.get(sessionId), openSession })
+  return { store, handlers }
+}
+
+const sessionCall = (handlers, { sessionId, body }) => handlers.sessionOpen({
+  sessionId,
+  body,
+  url: new URL('http://local/api/orchestrator/session/open'),
+})
+
+test('session open requires an authorized live workspace session and valid body', async () => {
+  const calls = []
+  const { handlers } = await sessionFixture(async (input) => {
+    calls.push(input)
+    return { ok: true, data: { parentSessionId: input.driverSessionId, childSessionId: 'child-x', mode: 'continuable', created: true, sandboxPinned: true } }
+  })
+
+  // sessionId 缺失 → 401；live 但不可解析 workspace / 非 live → 403。
+  const anonymous = await sessionCall(handlers, { body: { projectId: 'proj-s', nodeId: 'n1' } })
+  assert.equal(anonymous.status, 401)
+  const ghost = await sessionCall(handlers, { sessionId: 'ghost', body: { projectId: 'proj-s', nodeId: 'n1' } })
+  assert.equal(ghost.status, 403)
+  const ghostBody = await bodyOf(ghost)
+  assert.equal(ghostBody.code, 'not-authorized')
+  assert.equal(ghostBody.message, '调用方会话未授权')
+  assert.deepEqual(calls, [], '未授权时不得调用会话服务')
+
+  // 缺 projectId / nodeId → 400 静态错误。
+  const noProject = await sessionCall(handlers, { sessionId: 'driver-1', body: { nodeId: 'n1' } })
+  assert.equal(noProject.status, 400)
+  assert.equal((await bodyOf(noProject)).code, 'invalid-project-id')
+  const noNode = await sessionCall(handlers, { sessionId: 'driver-1', body: { projectId: 'proj-s' } })
+  assert.equal(noNode.status, 400)
+  assert.equal((await bodyOf(noNode)).code, 'invalid-arguments')
+
+  // 跨 workspace 的项目与不存在不可区分 → 404。
+  const crossWorkspace = await sessionCall(handlers, { sessionId: 'driver-2', body: { projectId: 'proj-s', nodeId: 'n1' } })
+  assert.equal(crossWorkspace.status, 404)
+  assert.equal((await bodyOf(crossWorkspace)).code, 'unknown-project')
+  assert.deepEqual(calls, [])
+})
+
+test('session open maps unknown node and service failures to static errors', async () => {
+  const cases = [
+    ['unknown-node', 404, '节点不存在'],
+    ['retry-later', 409, '编排台容量不足，请稍后重试'],
+    ['fatal', 500, '节点会话不可用'],
+    ['activation-failed', 500, '节点会话创建失败'],
+  ]
+  for (const [code, status, message] of cases) {
+    const { handlers } = await sessionFixture(async () => ({ ok: false, code, message: '异常内部文本不得透传' }))
+    const response = await sessionCall(handlers, { sessionId: 'driver-1', body: { projectId: 'proj-s', nodeId: 'n1' } })
+    assert.equal(response.status, status, code)
+    const body = await bodyOf(response)
+    assert.equal(body.ok, false)
+    assert.equal(body.code, code)
+    assert.equal(body.message, message, `${code} 只能回静态文案`)
+  }
+
+  // 服务抛异常 → 500 静态错误，异常文本不外泄。
+  const { handlers } = await sessionFixture(async () => { throw new Error('secret /tmp/path') })
+  const response = await sessionCall(handlers, { sessionId: 'driver-1', body: { projectId: 'proj-s', nodeId: 'n1' } })
+  assert.equal(response.status, 500)
+  assert.equal(JSON.stringify(await bodyOf(response)).includes('secret'), false)
+})
+
+test('session open returns the child id and persists it through the real service', async () => {
+  const { store, handlers } = await sessionFixture(undefined)
+  await store.putNode({ id: 'node-s', projectId: 'proj-s', kind: 'project', name: '节点' })
+
+  const driver = { id: 'driver-1', session: { header: { cwd: '/tmp/demo' }, append() {} } }
+  const appended = []
+  const child = { id: 'child-route-1', session: { append: (type, value) => appended.push({ type, value }) } }
+  const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-route-1' ? child : undefined) }
+  const created = []
+  const subagents = {
+    async startActivation(spec) {
+      created.push(spec)
+      return { childId: 'child-route-1', result: Promise.resolve({ settled: true, stopReason: 'completed' }), dispose: async () => {} }
+    },
+  }
+  const service = createNodeSessionService({ store, subagents, agents })
+  const sessionHandlers = makeRouteHandlers({
+    store,
+    lookupWorkspace: (sessionId) => live.get(sessionId),
+    openSession: service.openForNode,
+  })
+
+  const response = await sessionCall(sessionHandlers, {
+    sessionId: 'driver-1',
+    body: { projectId: 'proj-s', nodeId: 'node-s' },
+  })
+  assert.equal(response.status, 200)
+  const body = await bodyOf(response)
+  assert.equal(body.ok, true)
+  assert.deepEqual(body.data, {
+    parentSessionId: 'driver-1',
+    childSessionId: 'child-route-1',
+    mode: 'continuable',
+    created: true,
+    sandboxPinned: true,
+  })
+  assert.equal(created.length, 1)
+  assert.equal(created[0].parent, driver)
+  assert.deepEqual(appended, [{ type: 'sandbox/mode', value: { mode: 'workspace-write' } }])
+
+  const node = store.getNode('proj-s', 'node-s')
+  assert.equal(node.chatSessionId, 'child-route-1')
+  assert.equal(node.chatParentSessionId, 'driver-1')
+
+  // 二次 open 复用同一 child，不再 startActivation。
+  const reused = await sessionCall(sessionHandlers, {
+    sessionId: 'driver-1',
+    body: { projectId: 'proj-s', nodeId: 'node-s' },
+  })
+  assert.equal(reused.status, 200)
+  const reusedBody = await bodyOf(reused)
+  assert.equal(reusedBody.data.created, false)
+  assert.equal(reusedBody.data.childSessionId, 'child-route-1')
+  assert.equal(created.length, 1)
 })
