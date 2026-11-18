@@ -2,19 +2,20 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 把 P0 spike 升级为 P1 可交付的编排台：领域/存储、项目与节点写入口（官方通道）、画布主视图（与冻结原型逐像素一致）、右栏多开节点对话（宿主 Chat）、画布内浮动详情层、DX/AX 钩子。
+**Goal:** 把 P0/U5 spike 升级为 P1 可交付的编排台：领域/存储、项目与节点写入口（官方通道）、`shell.overlay` 画布（与冻结原型 v0.4 逐像素一致）、悬浮面板内的 **100% 原生 DSH Chat**、面板「详情」tab（审批占位）、DX/AX 钩子。
 
-**Architecture:** host 半边拆成 `src/host/{domain,store,tools,routes,sessions}.js`，纯逻辑可 Node 测试；client 半边仍是单文件 `client.js`（DSH client loader 无打包步骤），分为 graph/layout/canvas/chat/detail/locale 六段。`conversation.view` 只承载画布；节点对话走右栏资源型 tab（每个节点一个 tab），`conversation.content` 只在右栏 tab 内调用。所有写面走 `connection.fetch`（`/api` 前缀）+ payload 级 session 归属校验。
+**Architecture:** host 半边拆成 `src/host/{domain,store,tools,routes,sessions}.js`，纯逻辑可 Node 测试；client 半边仍是单文件 `client.js`（DSH client loader 无打包步骤），分为 graph/layout/overlay/panel/detail/locale 六段。画布注册在 `shell.overlay`（root list slot，由左栏底部「编排台」按钮打开），节点对话是同一 overlay 里的 404 悬浮面板，面板体用 `sessions.retain` + `SessionProvider` + `renderFactorySlot('conversation.content')` 渲染原生 Chat（U5 已验证，factory 树外）。所有写面走 `connection.fetch`（`/api` 前缀）+ payload 级 session 归属校验。
 
 **Tech Stack:** Node 22（`node --test`）、Cordis 插件（host `index.js` + client `client.js`）、DSH 0.2.2-rc.2 client slots/services（`sessions`/`sidebarRight`/`sidebarRightTabs`/`resources`/`slots`/`locale`）、storageDomain（JSON 后端）、原生 DOM/CSS（无 React 组件库）。
 
 ## Global Constraints
 
 - 运行时：DSH **0.2.2-rc.2**；插件目录 `orchestrator/`，包名 `@liyuera/dsh-orchestrator`。
-- **D2/E（P0 已证伪原方案）**：`conversation.view` 内**绝不**调用 `renderFactorySlot('conversation.content')`（渲染器 factory 递归会整屏报错）；节点对话只在右栏 `sidebar.right.pane.tab` 内嵌宿主 Chat。
-- 每个节点会话一个右栏 tab（多开，`sidebarRightTabs` + `resources` 资源地址 `dsh-resource://orchchat/session/<childId>?parent=<parentId>&mode=continuable`）；不实现浮动 404 面板/FAB/自绘 composer。
-- 选中节点只在内存；**不持久化选中**（用户决定）。刷新后用户重新选节点继续聊；右栏 tab 由宿主 layout 自行恢复，tab 内容从资源地址解析，不依赖选中。
-- 详情与审批：**画布内浮动层**（`data-orch-layer="detail"`），不是右栏 tab；P1 只做详情只读 + 审批占位，审批内容在 P2 接 `sys:plan-approval-v*`。
+- **U5（P0 之后的新架构，已真机验证）**：画布注册 `shell.overlay`（root list slot，`AppFrame` 的 overlay 层），由 `sidebar.footer.action`「编排台」按钮打开、关闭回原生会话；**不再注册 `conversation.view` 画布**，也不使用右栏 host-chat tab（E 退役）。
+- **节点对话面板**：完全按原型 v0.4 的 `.chatpanel`/`.chatfab` 形态（right16/top70/bottom16/404px、圆角 14、tabs 对话/详情、收起→FAB、`O` 切换、`Esc` 取消选中→收起）；面板体「对话」tab = `sessions.retain(SubagentAddress)` + `SessionProvider` + `renderFactorySlot('conversation.content',{variant:'embedded'})` 的**原生 DSH Chat**，**不写任何自绘聊天 UI**。
+- 详情与审批：面板「详情」tab（`data-orch-tab="detail"`），P1 只读详情 + `data-approval="placeholder"`，P2 接 `sys:plan-approval-v*`。
+- 选中节点只在内存，**不持久化选中**（用户决定）；刷新/关闭覆盖层后重新选节点继续聊。收起面板保持 mounted 只隐藏，关闭面板才释放 retain。
+- **U5 多实例能力已证**（overlay 内可同时跑 3 份原生 Chat），但 v1 产品形态是**单悬浮面板**（跟随选中节点），不做多面板 UI。
 - 节点会话创建：`subagents.startActivation` → `activation.childId`；创建后**显式 pin** `session.append('sandbox/mode',{mode:'workspace-write'})`（首轮 READY 前后两段式，与 profile `defaultPreset` 对齐，不硬编码）；投递/唤醒一律 `subagents.sendMessage`；确需裸 resume 用 `resumeSessionId`，subagent-owned session 不要裸 resume。
 - 写面：`ctx.connection.fetch.register`（path 以 `/api` 开头、`requestBody:'buffered'`、返回 WHATWG `Response`）；**删除** `/orchestrator-p0/*` webServer 路由与 `orch_p0_probe` 探针（P1 收尾 Task 8）。
 - 颜色只用 `--dsw-alias-*` 真 token（P0-7 已给亮暗实值）；节点 268px、叶子最小高 136、容器最小高 124、水平间距 84、垂直间距 26；不固定高（自适应测量）。
@@ -30,9 +31,13 @@
 ```
 orchestrator/
   index.js                      # host 入口：inject → 装配 domain/store/tools/routes/sessions
-  client.js                     # 单文件 client bundle：graph/layout/canvas/chat/detail/locale 六段
+  client.js                     # 单文件 client bundle：graph/layout/overlay/panel/detail/locale 六段
   cordis.patch.yml              # 不变
   package.json                  # 加 test/baseline scripts（P0 已有）
+  src/shared/
+    layout.js                   # 画布纯布局（Node 可测）
+    ax.js                       # AX 纯函数（roving focus/aria/边替代文本）
+    panel-state.js              # 悬浮面板纯状态机（open/collapsed/selected/tab）
   src/host/
     domain.js                   # 类型 + 图校验 + 记录 schema（parse）
     store.js                    # storageDomain 适配 + 写队列 + CRUD（唯一 writer）
@@ -45,7 +50,9 @@ orchestrator/
     tools.test.js
     routes.test.js
     sessions.test.js
-    client-contract.test.js     # 画布 DOM/layout 纯函数（Node 侧，无 DOM）
+    client-contract.test.js     # 面板状态机/地址纯函数
+    layout.test.js
+    ax-contract.test.js
   docs（仓库级）:
     docs/superpowers/spikes/2026-11-17-orchestrator-p0-findings.md  # P1 输入清单来源
 ```
@@ -555,6 +562,7 @@ git commit -m "feat(orchestrator): add project store with serialized writes"
     - `GET /api/orchestrator/state?projectId=<id>` → `{ok,data:{project,nodes,edges}}`
     - `POST /api/orchestrator/project` body `{sessionId, action, ...}`
     - `POST /api/orchestrator/node` body `{sessionId, action, projectId, node?}`
+    - `POST /api/orchestrator/session/open` body `{sessionId, projectId, nodeId}` → `{parentSessionId,childSessionId,mode:'continuable',created}`（Task 4 实现）
   - `parseGraph`：`nodes/edges` 按 parentId 组装 children（client 用；host `state` 路由直接返回扁平数组）。
 - 归属校验：body `sessionId` 必须能在 `agents.get(sessionId)` 取到 live agent（`agents` 由 `sessions` 注入或 `ctx.get('agents')`）；否则 `403 not-authorized`；project 的 `cwd` 必须等于该 session 的 cwd（`session.header.cwd`）或为 workspace 子目录（P1 先要求相等，写死在 `assertWorkspace`）。
 - 所有 handler 用 `staticError(code, status)` 返回 JSON `Response`，不透传异常文本。
@@ -832,11 +840,11 @@ git commit -m "feat(orchestrator): add host tools and authenticated channel"
 **Files:**
 - Create: `orchestrator/src/host/sessions.js`
 - Create: `orchestrator/test/sessions.test.js`
-- Modify: `orchestrator/src/host/routes.js`（加 `POST /api/orchestrator/session/open`）
+- Modify: `orchestrator/src/host/routes.js`（加 `POST /api/orchestrator/session/open`，调用 Task 4 service）
 
 **Interfaces:**
 - Consumes：Task 2 `store`；rc.2 `subagents.startActivation`、`agents.get`。**`startActivation` 的 options 形状照 `orchestrator/spike/probes.js` 的 `sessionCreate`（P0 实测：`parent`/`prompt`/`delivery:'caller'`/`signal`），不要照 spec 旧文。**
-- Produces：`createNodeSessionService({store, subagents, agents, tokenMeter})` → `openForNode({driverSessionId, projectId, nodeId}) → {ok:true, data:{parentSessionId,childSessionId,mode:'continuable',created:boolean}} | {ok:false,code,message}`。
+- Produces：`createNodeSessionService({store, subagents, agents})` → `openForNode({driverSessionId, projectId, nodeId}) → {ok:true, data:{parentSessionId,childSessionId,mode:'continuable',created:boolean}} | {ok:false,code,message}`；`routes.sessionOpen({sessionId,body})` 包装它并返回静态错误。
   - 已有 `chatSessionId` 且 `chatParentSessionId === driverSessionId` → 直接返回 `created:false`；
   - 否则 `startActivation`（`signal` 永久、`delivery:'caller'`、`parent: agents.get(driverSessionId)`）→ 等首轮 READY → `session.append('sandbox/mode',{mode:'workspace-write'})` → `store.setNodeChat(...)` → 返回。
   - 沙箱 mode 取 `profile defaultPreset` 映射（P1 写死 `workspace-write`，并在 findings 注明）。
@@ -989,97 +997,147 @@ git commit -m "feat(orchestrator): create node sessions with sandbox pin"
 
 ---
 
-### Task 5: 右栏多开节点对话（宿主 Chat，资源型 tab）
+### Task 5: 覆盖层画布入口 + 悬浮面板原生 Chat（U5）
 
 **Files:**
-- Modify: `orchestrator/client.js`（替换 P0 spike 的 E 实现，改多开资源）
-- Modify: `orchestrator/index.js`（注册 `POST /api/orchestrator/session/open`）
-- Create: `orchestrator/test/client-chat-contract.test.js`（纯函数：地址/标签解析）
+- Modify: `orchestrator/client.js`
+- Create: `orchestrator/src/shared/panel-state.js`
+- Create: `orchestrator/test/panel-state.test.js`
 
 **Interfaces:**
-- 地址：`orchChatAddress({parentSessionId,childSessionId}) = 'dsh-resource://orchchat/session/<childId>?parent=<parentId>&mode=continuable'`；`parseOrchChatAddress(value) → {parentSessionId,childSessionId,mode}|undefined`。
-- 注册：`ctx.resources.register(provider)`（protocol `'orchchat'`，`open()` 内 `sessions.retain(address,{source:'orchestratorChat',signal})`）；`ctx.sidebarRightTabs.register({id:'@liyuera/dsh-orchestrator', kind:'orchchat', patterns:['dsh-resource://orchchat/session/**'], priority:'builtin', canOpen: v => parseOrchChatAddress(v)!==undefined, title: address => 节点名})`；`ctx.slots.inject('sidebar.right.pane.tab', … key=id, children:{'orchestrator.chat.conversation':{kind:'single',scope:'session'}})`；conversation slot 注册后照 `ConversationSlotPanel` 调 `renderFactorySlot('conversation.content', {variant:'embedded'}, {slots:{views:FixedChatView}})`。
-- tab 体：`useTabInfo()` → `tab.contentId` → `useResource('orchchat')` → `SessionProvider` → `renderSlot('orchestrator.chat.conversation')`。
-- 打开：画布「对话」动作/双击 → 调 host `/api/orchestrator/session/open` → 得 `{parentSessionId,childSessionId}` → `ctx.sidebarRight.openResource(address,{kind:'orchchat'})`；每个节点一个 tab（多开），不依赖选中持久化。
-- 不持久化选中；刷新后 tab 由宿主 layout 恢复、内容从地址解析。
+- `createPanelState() → {get(), set(patch), subscribe(listener)}`，状态 `{overlayOpen:boolean, selectedNodeId:string|null, open:boolean, collapsed:boolean, tab:'chat'|'detail'}`。
+- `reducePanel(state, action) → state`，action：`{type:'toggle-overlay'}|{type:'open-overlay'}|{type:'close-overlay'}|{type:'select',nodeId}|{type:'open-panel'}|{type:'close-panel'}|{type:'collapse'}|{type:'expand'}|{type:'set-tab',tab}`。规则（照原型）：
+  - 无选中节点时 `open` 永远 false；
+  - `collapse` 只在 panel open 时有效，置 `collapsed:true`（panel 保持 mounted，用隐藏 class）；
+  - `expand` 置 `collapsed:false` 且 `open:true`；
+  - `select` 切换节点时重置 `collapsed:false`、`tab:'chat'`（选中即开面板）；
+  - `close-overlay` 同时 `open:false/collapsed:false`（overlay 关闭时面板一起收，但 selected 保留，重开覆盖层可恢复面板？按原型：关闭覆盖层后面板不显示，重开默认显示上次节点面板——`open` 置 false 即可，重开时若 selected 存在则 `open:true`）。
+- 注册：
+  - `ctx.slots.register({name:'sidebar.footer.action', id:'@liyuera/dsh-orchestrator.entry'}, EntryButton)`：按钮「编排台」，点击 `toggle-overlay`。
+  - `ctx.slots.register({name:'shell.overlay', id:'@liyuera/dsh-orchestrator.overlay', children:{'orchestrator.anchor':{kind:'single',scope:'session'}}}, OverlayRoot)`：声明 session 子槽只为获得 `SessionProvider` 注入（不渲染该子槽）；`renderFactorySlot` 恒注入。
+- 面板（照原型 `.chatpanel`）：
+  - 容器 `data-orch-panel="chat"`、`data-native-chat="true"`、`role="region"`、`aria-label="节点对话面板"`；样式 right16/top70/bottom16/width404/radius14/border/`--dsw-alias-*` + 原型 fallback；`.hidden` 状态用 `opacity:0;transform:translateY(8px) scale(.98);pointer-events:none`；`no-selection` 时 tabs `opacity:.35;pointer-events:none`。
+  - 头部：kind 图标 + 标题 + 副行（kind/level/executor + 状态 chip）+ 「收起」「关闭」两个 24px 按钮；tabs「对话 / 详情」+ 右侧 hint「原生 DSH 对话 · 本节点」；对话 tab 体 = 原生 Chat；详情 tab 体 = Task 7 的详情内容。
+  - FAB `data-orch-panel="fab"`：right16/bottom70/46×46/radius14/amber 圆点，`aria-controls/aria-expanded`；`collapsed` 时显示，点击 `expand`。
+  - `O` 全局快捷键切换 panel（输入框内不触发）；`Esc` 先 `collapse`（若有选中），再次 `close-overlay`（照原型级联）。
+- 原生 Chat 挂载：面板「对话」tab 内：
+  ```jsx
+  h(SessionProvider, { session: reference },
+    renderFactorySlot('conversation.content',
+      { variant: 'embedded', phase: 'active', hero: false },
+      { slots: { views: FixedChatView } }))
+  ```
+  `FixedChatView = props => props.renderSlot('conversation.session', { view: 'chat' })`；`reference` 来自 `sessions.retain({parentSessionId:driverId, childSessionId, mode:'continuable'}, {source:'orchestratorPanel'})`。
+- 会话获取：画布卡片「对话」动作 → `select` 节点 → 调 `POST /api/orchestrator/session/open`（body `sessionId=driverId, projectId, nodeId`）→ 得 `{parentSessionId, childSessionId}` → retain → 渲染；换节点先 release 旧 reference；关闭面板/退出覆盖层 release。
+- 收起时**不 release**（保持会话与滚动位置）；关闭面板/换节点/退出覆盖层才 release。
+- 诊断：`window.__orchP1 = {state(), panel(){...}, errors:[]}`（P1 保留到 Task 8 再决定去留）。
 
-- [ ] **Step 1: 写失败测试（地址纯函数）**
+- [ ] **Step 1: 写失败测试（面板状态机，纯函数）**
 
 ```js
-// orchestrator/test/client-chat-contract.test.js
+// orchestrator/test/panel-state.test.js
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { orchChatAddress, parseOrchChatAddress } from '../src/shared/chat-address.js'
+import { reducePanel } from '../src/shared/panel-state.js'
 
-test('address round-trips', () => {
-  const address = orchChatAddress({ parentSessionId: 'p1', childSessionId: 'c1' })
-  assert.equal(address, 'dsh-resource://orchchat/session/c1?parent=p1&mode=continuable')
-  assert.deepEqual(parseOrchChatAddress(address), { parentSessionId: 'p1', childSessionId: 'c1', mode: 'continuable' })
+const base = { overlayOpen: true, selectedNodeId: null, open: false, collapsed: false, tab: 'chat' }
+
+test('selecting a node opens the panel on chat tab', () => {
+  const next = reducePanel(base, { type: 'select', nodeId: 'n1' })
+  assert.equal(next.selectedNodeId, 'n1')
+  assert.equal(next.open, true)
+  assert.equal(next.tab, 'chat')
+  assert.equal(next.collapsed, false)
 })
 
-test('rejects foreign or malformed addresses', () => {
-  assert.equal(parseOrchChatAddress('dsh-resource://subagentchat/session/x'), undefined)
-  assert.equal(parseOrchChatAddress('https://evil/orchchat/session/x'), undefined)
-  assert.equal(parseOrchChatAddress('dsh-resource://orchchat/session/x?parent='), undefined)
+test('collapse keeps panel open but hidden; expand restores', () => {
+  let s = reducePanel(base, { type: 'select', nodeId: 'n1' })
+  s = reducePanel(s, { type: 'collapse' })
+  assert.equal(s.open, true)
+  assert.equal(s.collapsed, true)
+  s = reducePanel(s, { type: 'expand' })
+  assert.equal(s.collapsed, false)
+  assert.equal(s.open, true)
+})
+
+test('closing panel without selection is a no-op', () => {
+  const s = reducePanel(base, { type: 'open-panel' })
+  assert.equal(s.open, false)
+})
+
+test('switch node resets tab and collapsed', () => {
+  let s = reducePanel(base, { type: 'select', nodeId: 'n1' })
+  s = reducePanel(s, { type: 'set-tab', tab: 'detail' })
+  s = reducePanel(s, { type: 'collapse' })
+  s = reducePanel(s, { type: 'select', nodeId: 'n2' })
+  assert.equal(s.selectedNodeId, 'n2')
+  assert.equal(s.tab, 'chat')
+  assert.equal(s.collapsed, false)
+})
+
+test('closing overlay keeps selection but hides panel', () => {
+  let s = reducePanel(base, { type: 'select', nodeId: 'n1' })
+  s = reducePanel(s, { type: 'close-overlay' })
+  assert.equal(s.overlayOpen, false)
+  assert.equal(s.open, false)
+  assert.equal(s.selectedNodeId, 'n1')
 })
 ```
 
-> client.js 是浏览器 bundle，不能让 Node 直接 import；把这两个纯函数放在 `orchestrator/src/shared/chat-address.js`（Node 可测），client.js 内联同款实现（注释指明来源）。测试 import 指向 `src/shared/chat-address.js`。
+- [ ] **Step 2: 跑测试确认失败** → `cd orchestrator && node --test test/panel-state.test.js` FAIL（模块不存在）
 
-- [ ] **Step 2: 跑测试确认失败** → FAIL（模块不存在）
-- [ ] **Step 3: 实现 `src/shared/chat-address.js`（client.js 内联同款实现）**
+- [ ] **Step 3: 实现 `src/shared/panel-state.js`（照测试意图的纯 reducer）**
 
 ```js
-// orchestrator/src/shared/chat-address.js
-/** 节点对话右栏资源地址（client.js 内联同一实现；测试跑这份）。 */
-const PREFIX = 'dsh-resource://orchchat/session/'
-const MODES = new Set(['continuable', 'one-shot', 'unknown'])
-
-export function orchChatAddress({ parentSessionId, childSessionId, mode = 'continuable' }) {
-  const query = new URLSearchParams({ parent: parentSessionId, mode })
-  return `${PREFIX}${encodeURIComponent(childSessionId)}?${query}`
-}
-
-export function parseOrchChatAddress(value) {
-  let url
-  try { url = new URL(value) } catch { return undefined }
-  if (url.protocol !== 'dsh-resource:' || url.hostname.toLowerCase() !== 'orchchat') return undefined
-  const parts = url.pathname.split('/').filter(Boolean)
-  if (parts.length !== 2 || parts[0] !== 'session') return undefined
-  const parent = url.searchParams.get('parent')
-  const mode = url.searchParams.get('mode')
-  if (parent === null || parent === '' || !MODES.has(mode)) return undefined
-  try {
-    return { parentSessionId: parent, childSessionId: decodeURIComponent(parts[1]), mode }
-  } catch { return undefined }
+// orchestrator/src/shared/panel-state.js
+/** 悬浮面板纯状态机（client.js 内联同款；测试跑这份）。 */
+export function reducePanel(state, action) {
+  switch (action.type) {
+    case 'toggle-overlay':
+      return { ...state, overlayOpen: !state.overlayOpen, open: !state.overlayOpen && state.selectedNodeId !== null, collapsed: false }
+    case 'open-overlay':
+      return { ...state, overlayOpen: true, open: state.selectedNodeId !== null, collapsed: false }
+    case 'close-overlay':
+      return { ...state, overlayOpen: false, open: false, collapsed: false }
+    case 'select':
+      return { ...state, selectedNodeId: action.nodeId, open: true, collapsed: false, tab: 'chat' }
+    case 'open-panel':
+      return state.selectedNodeId === null ? state : { ...state, open: true, collapsed: false }
+    case 'close-panel':
+      return { ...state, open: false, collapsed: false }
+    case 'collapse':
+      return state.open ? { ...state, collapsed: true } : state
+    case 'expand':
+      return state.selectedNodeId === null ? state : { ...state, open: true, collapsed: false }
+    case 'set-tab':
+      return { ...state, tab: action.tab }
+    default:
+      return state
+  }
 }
 ```
 
-client.js 右栏多开照 `/tmp/dsh-src/@deepseek-ai/dsh-client-ui-subagent/src/client/sidebar-chat/index.tsx` 结构：`resources.register(provider)` → `sidebarRightTabs.register` → `sidebar.right.pane.tab` 注册（key=类型 id，children 声明 session 作用域）→ `orchestrator.chat.conversation` slot 注册 `renderFactorySlot('conversation.content',{variant:'embedded',phase,hero},{slots:{views:FixedChatView}})`；tab 体用 `useTabInfo()` 取 `tab.contentId`、`useResource('orchchat')` 取 `{reference,address}`、`SessionProvider` + `renderSlot`。**
-- [ ] **Step 4: 跑测试确认通过** → `# pass 2`；并 `node --check orchestrator/client.js`
-- [ ] **Step 5: 手动冒烟（需用户配合）**：刷新 → 画布选中节点 → 点对话 → 右栏新 tab「节点名」出现宿主 Chat → 发消息有回复 → 再选另一节点 → 第二个 tab 出现 → 关闭 tab 再打开可恢复。
-- [ ] **Step 6: Commit**
+- [ ] **Step 4: 跑测试确认通过** → `# pass 5`
 
-```bash
-git add orchestrator/client.js orchestrator/src/shared/chat-address.js orchestrator/index.js orchestrator/test/client-chat-contract.test.js
-git commit -m "feat(orchestrator): open node chats as multiple right-sidebar tabs"
-```
+- [ ] **Step 5: 实现 client 覆盖层 + 入口 + 面板 + 原生 Chat**（把 Task 6/7 的画布与详情接入；本步先能打开覆盖层、选中节点、面板出原生 Chat；视觉细节 Task 6/7 补齐）
+- [ ] **Step 6: 手动冒烟（用户）**：刷新 → 左栏「编排台」→ 覆盖层 → 点卡片「对话」→ 右侧 404 面板出现原生 Chat → 收起 → FAB → 展开 → `O`/`Esc` → 关闭覆盖层回原生对话。
+- [ ] **Step 7: Commit** `feat(orchestrator): add overlay canvas entry and floating native chat panel`
 
 ---
 
-### Task 6: 画布骨架（布局/卡片/边/自适应高度/六态）
+### Task 6: 画布骨架（overlay stage：布局/卡片/边/自适应高度/六态）
 
 **Files:**
-- Modify: `orchestrator/client.js`（新增 graph/layout/canvas 段；画布组件替换 P0 占位）
-- Create: `orchestrator/src/shared/layout.js`（纯布局计算，Node 可测）
+- Modify: `orchestrator/client.js`
+- Create: `orchestrator/src/shared/layout.js`（若 Task 5 未建）
 - Create: `orchestrator/test/layout.test.js`
-- Create: `orchestrator/test/client-contract.test.js`（DOM 选择器/属性解析的纯函数部分）
 
 **Interfaces:**
-- `layoutGraph({nodes, edges, cardHeights}) → {positions: Map<id,{x,y,w,h}>, bounds:{w,h}, columns: id[][]}`；列 x = 300/652/1004/1356（= 268 + 84 步长）；父节点垂直居中于子节点区间；同列垂直间距 26。
-- `relationsOf(selectedId, {nodes, edges}) → Map<id,'up'|'down'|'sib'|'dim'>`（上游实线/下游双线/兄弟虚线/其余压暗；只对 `depends` 边；`informs` 归 dim）。
-- `tierForZoom(zoom) → 'large'|'medium'|'small'`（阈值照原型：≥0.75 large、≥0.5 medium、否则 small）。
-- 卡片 DOM 契约：`.node[data-node-id][data-state][data-selected][data-rel][data-kind][data-status]`、`[data-act="chat"|"detail"|"collapse"]`、`.edge[data-child][data-from][data-rel]`；高度自适应：先渲染 `.body` 后测 `scrollHeight`（含动作行 `display:flex` 的测量态），再回写 `cardH`，最多 4 轮。
+- 同 U5 前版布局接口：`layoutGraph({nodes,edges,cardHeights}) → {positions,bounds,columns}`；`relationsOf(selectedId,{nodes,edges})`；`tierForZoom(zoom)`。
+- 画布根在 overlay 内：`data-orch-surface="canvas"`、`#world`（`will-change:transform`）、`#nodes`、`#edges`、工具栏（缩放/适应/折叠全部/展开全部/搜索/返回对话）、小地图、图例、空态。
+- 卡片 DOM 契约：`.node[data-node-id][data-state][data-selected][data-rel][data-kind][data-status]`、`[data-act="chat"|"detail"|"collapse"]`、`.edge[data-child][data-from][data-rel]`；高度自适应测量（同 P0-7：先测 `.body` 的 `scrollHeight`，含动作行，最多 4 轮；叶子最小 136、容器最小 124，不固定高）。
+- 视觉值照原型 v0.4：卡片 268、横向步长 352（268+84）、垂直 gap 26、圆角 12、六态类、关系类（up amber 实线 2px / down accent 3px double / sib violet dashed / dim 压暗）、折叠胶囊 `right:-12px` 且 `overflow:visible`、`.metric.err`、collabel `backdrop-filter`、small tier `padding:9px 11px`、节点 `tabindex`（P0-7 的 4 处偏差必须补齐）。
+- 颜色一律 `--dsw-alias-*` 真 token；原型 CSS 变量仅作 fallback。
 
 - [ ] **Step 1: 写失败测试**
 
@@ -1128,7 +1186,7 @@ test('zoom tiers', () => {
 })
 ```
 
-- [ ] **Step 2: 跑测试确认失败** → FAIL
+- [ ] **Step 2: 跑到失败** → FAIL（`../src/shared/layout.js` 不存在）
 - [ ] **Step 3: 实现 layout.js**
 
 ```js
@@ -1136,18 +1194,6 @@ test('zoom tiers', () => {
 /** 画布纯布局：列=深度，父节点垂直居中于子树；返回绝对坐标。 */
 const X_STEP = 352 // 268 + 84
 const Y_GAP = 26
-
-function depthOf(node, byId) {
-  let depth = 0
-  let current = node
-  while (current.parentId !== null && current.parentId !== undefined) {
-    const parent = byId.get(current.parentId)
-    if (parent === undefined) break
-    current = parent
-    depth += 1
-  }
-  return depth
-}
 
 export function layoutGraph({ nodes, edges, cardHeights }) {
   const byId = new Map(nodes.map(node => [node.id, node]))
@@ -1164,7 +1210,6 @@ export function layoutGraph({ nodes, edges, cardHeights }) {
   const place = (node, depth, top) => {
     const height = heightOf(node)
     const children = childrenOf.get(node.id).filter(child => !node.collapsed)
-    let subtreeHeight = height
     if (children.length === 0) {
       positions.set(node.id, { x: depth * X_STEP, y: top, w: 268, h: height })
       if (!columns.has(depth)) columns.set(depth, [])
@@ -1181,7 +1226,7 @@ export function layoutGraph({ nodes, edges, cardHeights }) {
       cursor += childHeight + Y_GAP
     }
     const span = cursor - Y_GAP - top
-    subtreeHeight = Math.max(height, span)
+    const subtreeHeight = Math.max(height, span)
     const center = (first + last) / 2
     const y = Math.max(top, center - height / 2)
     positions.set(node.id, { x: depth * X_STEP, y, w: 268, h: height })
@@ -1200,7 +1245,7 @@ export function layoutGraph({ nodes, edges, cardHeights }) {
   return { positions, bounds, columns: [...columns.entries()].sort((a, b) => a[0] - b[0]).map(([, ids]) => ids) }
 }
 
-/** 选中节点的关系：直接父级/上游 depends → up；直接子级/下游 depends → down；同父 → sib；其余 dim。 */
+/** 选中节点的关系：直接父级/入边 depends → up；直接子级/出边 depends → down；同父 → sib；其余 dim。 */
 export function relationsOf(selectedId, { nodes, edges }) {
   const byId = new Map(nodes.map(node => [node.id, node]))
   const selected = byId.get(selectedId)
@@ -1227,27 +1272,25 @@ export function tierForZoom(zoom) {
 }
 ```
 
-**
-- [ ] **Step 4: 跑测试确认通过** → `# pass 4`
-- [ ] **Step 5: 实现 client 画布渲染**（卡片/边/六态/胶囊/自适应高度/测量态；CSS 从 `docs/superpowers/mocks/orchestrator-perf.html` 的 `.node/.edge/.dot/.badge/.metrics/.actions` 段复制并按 P0-7「与冻结原型的已知偏差」补齐 4 处；颜色换 `--dsw-alias-*`；性能：`#world{will-change:transform}`。）
-- [ ] **Step 6: 手动比对**（用户）：200 节点 fixture 下首屏、平移、选中关系、折叠胶囊完整可见。
-- [ ] **Step 7: Commit** `feat(orchestrator): render adaptive canvas with six states`
+- [ ] **Step 4: 跑到通过** → `# pass 4`
+- [ ] **Step 5: 手动比对 v0.4 原型**（用户）：200 节点首屏/平移/选中关系/胶囊/动作行不被裁。
+- [ ] **Step 6: Commit** `feat(orchestrator): render prototype canvas inside overlay stage`
 
 ---
 
-### Task 7: 画布交互、详情浮层、DX/AX 与 i18n
+### Task 7: 交互、详情 tab、DX/AX 与 i18n
 
 **Files:**
 - Modify: `orchestrator/client.js`
-- Modify: `orchestrator/test/client-contract.test.js`
-- Create: `orchestrator/test/ax-contract.test.js`（纯函数：keyboard focus 序列/aria 计算）
+- Create: `orchestrator/src/shared/ax.js`
+- Create: `orchestrator/test/ax-contract.test.js`
 
 **Interfaces:**
-- 交互：点击选中/空白取消；双击/动作行「对话」打开右栏 tab；动作行「详情」打开浮层；折叠胶囊切换 `collapsed`（host `POST /api/orchestrator/node`）；缩放/平移（滚轮 + 快捷键 `+ - 0 F`）、`O`/`?`、Enter/Space/Esc（照原型 §11.7）。
-- 详情浮层：`data-orch-layer="detail"`，画布内 absolute 覆盖，含节点名/类型/状态/验收/范围/依赖/动作（对话、收起、关闭）；审批占位 `data-orch-approval="placeholder"`（P2 接 `sys:plan-approval-v*`）。
-- DX：`window.orchestratorUI = {version:'0.3.0', select(id), state(), fixture(n), theme(mode), measure()}`。
-- AX：`#nodes[role="tree"]`，节点 `role="treeitem"` + `aria-level` + `aria-expanded`（容器）+ `aria-selected`；roving tabindex（只有选中/首节点 `tabindex=0`）；边容器 `aria-hidden` + 节点内 `.rel-text` 替代文本；`aria-live="polite"` 的 `#orch-announcer`。
-- i18n：`ctx.locale.register(NS,{zh,en})`；UI 文案走 `t()`。
+- 交互（照原型 §11.7）：点击选中/空白取消；双击/动作行「对话」→ `select` + 面板；「详情」→ 面板切 `detail` tab；胶囊折叠；滚轮缩放（光标锚点）/空格或中键平移/`+ - 0 F`/`O`/`?`/`Esc`；输入框内不触发画布快捷键。
+- 详情 tab：节点名/kind/status/executor/验收/写范围/依赖/最近 attempt 摘要（P1 只读）；`data-approval="placeholder"` 区块（P2 接审批）。
+- DX：`window.orchestratorUI = {version:'0.4.0', openOverlay(), closeOverlay(), getSurface(), select(id), state(), getPanel(), theme(mode), measure()}`；`data-surface="shell.overlay"`。
+- AX：画布 `role="tree"`、节点 `role="treeitem"`、`aria-level`、容器 `aria-expanded`、roving tabindex；边容器 `aria-hidden` + 节点 `.rel-text` 替代文本；`aria-live="polite"` announcer；面板 `role="region"`、tabs `role="tab"`/`aria-selected`、FAB 焦点管理。
+- i18n：`ctx.locale.register(NS,{zh,en})`，所有 UI 文案走 `t()`；`O`/`?` 等帮助文案进字典。
 
 - [ ] **Step 1: 写失败测试**
 
@@ -1261,7 +1304,6 @@ const order = ['p', 'a', 'b', 'a1']
 
 test('roving focus follows tree order and wraps', () => {
   assert.equal(nextFocusId('a', 'ArrowDown', order), 'b')
-  assert.equal(nextFocusId('b', 'ArrowDown', order), 'a1')
   assert.equal(nextFocusId('a1', 'ArrowDown', order), 'p')
   assert.equal(nextFocusId('p', 'ArrowUp', order), 'a1')
   assert.equal(nextFocusId('a', 'Home', order), 'p')
@@ -1285,13 +1327,12 @@ test('annotationFor gives an edge alternative text', () => {
 })
 ```
 
-- [ ] **Step 2: 跑测试确认失败** → FAIL（`../src/shared/ax.js` 不存在）
+- [ ] **Step 2: 跑到失败** → FAIL
 - [ ] **Step 3: 实现 `src/shared/ax.js`**
 
 ```js
 // orchestrator/src/shared/ax.js
 /** 无 DOM 依赖的 AX 纯函数（client.js 内联同款；测试跑这份）。 */
-
 export function nextFocusId(currentId, key, order) {
   if (order.length === 0) return undefined
   if (key === 'Home') return order[0]
@@ -1322,42 +1363,36 @@ export function annotationFor(node, edges) {
 }
 ```
 
-- [ ] **Step 3b: 实现 client 交互/浮层/DX/AX/i18n**（选中/空白取消/双击开对话/详情浮层 `data-orch-layer="detail"`/折叠/缩放平移/快捷键/`window.orchestratorUI`/roving tabindex/`aria-live` announcer/`ctx.locale.register`）
-- [ ] **Step 4: 跑测试确认通过** → `# pass 6`
-- [ ] **Step 5: 手动验收**（用户）：选中/关系/折叠/浮层/键盘/窗口窄宽/暗色主题。
-- [ ] **Step 6: Commit** `feat(orchestrator): add canvas interactions, detail layer and a11y`
+- [ ] **Step 3b: 实现 client 交互/详情 tab/DX/AX/i18n**（选中/空白取消/双击开面板/详情 tab/折叠/缩放平移/`O`/`Esc`/`window.orchestratorUI` 0.4.0/roving tabindex/`aria-live` announcer/`ctx.locale.register`）
+- [ ] **Step 4: 跑到通过** → `# pass 3`
+- [ ] **Step 5: 手动验收（用户）**：选中/关系/折叠/详情 tab/键盘/窄窗/暗色/`O`/`Esc` 级联。
+- [ ] **Step 6: Commit** `feat(orchestrator): add canvas interactions, detail tab and a11y`
 
 ---
 
-### Task 8: 验收、清理 P0 spike、安装与文档
+### Task 8: 验收、清理 P0/U5 spike、安装与文档
 
 **Files:**
-- Delete: `orchestrator/spike/`（probes/routes/channel）、`orchestrator/.tmp` 残留
-- Modify: `orchestrator/index.js`、`orchestrator/client.js`（删除 `__orchP0`/调试块）
-- Modify: `orchestrator/README.md`（若不存在则创建）
-- Create: `orchestrator/DETAIL.md`（安装/使用/已知限制）
-- Create: `docs/superpowers/plans/2026-11-18-orchestrator-p1-acceptance.md`（人工验收清单）
+- Delete: `orchestrator/spike/`、P0 的 `__orchP0/__orchU5` 调试与 `conversation.view` 画布代码（若仍在）
+- Modify: `orchestrator/index.js`、`orchestrator/client.js`
+- Create: `orchestrator/README.md`、`orchestrator/DETAIL.md`
+- Create: `docs/superpowers/plans/2026-11-18-orchestrator-p1-acceptance.md`
 
 **Interfaces:**
-- 产出：可 `dsh plugin --profile desktop add link:<abs>` 安装的 P1 版本；`npm test` 全绿；README/DETAIL 完整。
+- 产出可 `dsh plugin --profile desktop add link:<abs>` 安装的 P1 版本；`npm test` 全绿；README/DETAIL 完整；无 conversation.view/右栏 E/composer chain 残留。
 
-- [ ] **Step 1: 删除 spike 与调试入口，跑全量测试**
-
-```bash
-cd orchestrator && rm -rf spike && npm test
-```
-Expected: 全部 `# fail 0`；`node --check index.js client.js` 通过。
-
-- [ ] **Step 2: 写验收清单**（逐条来自 spec §15.2 P1 验收 + §11 冻结点）：12 项视觉、`data-*` 三轴断言、200 节点、胶囊/动作行不裁、DX/AX、暗色、窄窗。
-- [ ] **Step 3: 安装冒烟**：`dsh plugin --profile desktop add link:/Users/.../orchestrator` → 用户重启/刷新 → 画布可见、选中节点开右栏对话、发消息。
-- [ ] **Step 4: 更新 `~/.dsh` 无关？** 不改用户 profile 其它项；只保留 link 安装（P6 再打包）。
-- [ ] **Step 5: Commit** `feat(orchestrator): ship P1 canvas and right-sidebar node chats`
+- [ ] **Step 1: 清理**：删 `spike/`、删 `orch_p0_probe` 工具与 `/orchestrator-p0/*` dev 路由、删 `__orchP0`/`__orchU5` 调试入口；把创建会话切到正式 `POST /api/orchestrator/session/open`。
+- [ ] **Step 2: 全量测试**：`cd orchestrator && npm test` 全绿；`node --check index.js client.js`。
+- [ ] **Step 3: 写验收清单**（spec §15.2 P1 验收 + §11 v0.4 冻结点）：12 项视觉、`data-*` 三轴、200 节点、胶囊/动作行不裁、原生 Chat 面板/收起/FAB/详情 tab、DX/AX、暗色、窄窗。
+- [ ] **Step 4: 安装冒烟**：`dsh plugin --profile desktop add link:/Users/.../orchestrator` → 用户重启/刷新 → 左栏「编排台」→ 画布 → 选节点 → 面板原生 Chat → 发消息 → 收起/展开。
+- [ ] **Step 5: Commit** `feat(orchestrator): ship P1 overlay canvas and native chat panel`
 
 ---
 
 ## Self-Review（写完后自查）
 
-- **Spec 覆盖**：§15.2 P1 四块（domain/store/graph、画布骨架、右栏 pane、DX/AX/i18n）都有 task；§11 冻结点由 Task 6/7 覆盖；E 方案由 Task 5 覆盖；P0 输入 21 条：sandbox pin→Task 4、capacity 分组→Task 4、token 口径（P3 执行时用，P1 只留接口）、baseline 纯 Node（P3）、通道→Task 3、性能/契约→Task 6、4 处偏差→Task 6、DX/AX→Task 7。
+- **Spec 覆盖（v0.4.0）**：§15.2 P1 四块（domain/store/graph、画布骨架、悬浮面板原生 Chat、DX/AX/i18n）各有 task；§11 v0.4 冻结点由 Task 6/7 覆盖；U5 入口/覆盖层/面板/FAB/详情 tab 由 Task 5/7 覆盖；P0 P1 输入清单：sandbox pin→Task 4、capacity 分组→Task 4、通道→Task 3、性能/契约→Task 6、4 处原型偏差→Task 6、DX/AX→Task 7、原型 v0.4 截图→Task 8 验收。
 - **不在 P1**：`orch_plan`/V1–V21/审批真实内容（P2）、调度器/attempt/证据（P3）、影响传播（P4）、重载恢复/端到端（P5）、P6 打磨。
-- **类型一致性**：`NODE_SCHEMA` 输出字段与 Task 2/3/6 使用一致（`chatSessionId/chatParentSessionId`）；`layoutGraph` 输入 `cardHeights` 由 client 测量后传入；`orchChatAddress` 在 client.js 与 `src/shared/chat-address.js` 同源。
-- **已知边界**：右栏 pane 窄宽/与其它 tab 共存需 Task 5 手动冒烟（P0 E 未验证项 9）；审批浮层内容 P2；code-review 兼容性在 P3 处理。
+- **类型一致性**：`NODE_SCHEMA` 输出字段与 Task 2/3/6 使用一致（`chatSessionId/chatParentSessionId`）；`layoutGraph` 输入 `cardHeights` 由 client 测量后传入；`reducePanel` 状态字段与 client 面板/FAB/详情共用；`ax` 函数与 Task 6 的 DOM 契约一致。
+- **已删除**：conversation.view 画布、`conversation.composer` chain 接管、右栏 `sidebar.right.pane.tab` 节点对话、E 方案；不要在实现中复活。
+- **已知边界**：overlay 与窄窗抽屉/dockkit 浮层的 z-index、多实例内存/焦点（U5 未逐项取证）列入 Task 8 验收观察；P1 单面板，不做多面板。
