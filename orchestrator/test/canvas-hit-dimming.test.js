@@ -19,7 +19,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { PANEL_INITIAL_STATE, reducePanel } from '../src/shared/panel-state.js'
+import { derivePanelVisibility, PANEL_INITIAL_STATE, reducePanel } from '../src/shared/panel-state.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CLIENT_TEXT = readFileSync(join(HERE, '..', 'client.js'), 'utf8')
@@ -113,9 +113,11 @@ test('empty-state panel renders only the close button and closes via emptyHidden
   const beforeMinus = CLIENT_TEXT.slice(Math.max(0, minusIndex - 420), minusIndex)
   assert.ok(beforeMinus.includes('noSelection'), 'collapse 按钮必须只在有选中节点时渲染（noSelection ? null）')
   assert.ok(CLIENT_TEXT.includes("'data-orch-act': 'close'"), '空态必须保留 close 按钮')
-  // panelHidden：无选中时由 emptyHidden 决定（关闭后真的隐藏，下次 select 恢复）。
-  const panelHiddenRule = /const panelHidden = noSelection\s*\n?\s*\? panel\.emptyHidden === true\s*\n?\s*: \(!panel\.open \|\| panel\.collapsed\)/.exec(CLIENT_TEXT)
-  assert.notEqual(panelHiddenRule, null, 'panelHidden 必须由 emptyHidden / open / collapsed 派生')
+  // 可见性统一由 derivePanelVisibilityInlined 派生（无选中看 emptyHidden，有选中看 open/collapsed）。
+  const deriveRule = /function derivePanelVisibilityInlined\(state\) \{[\s\S]{0,400}?panelHidden = noSelection[\s\S]{0,160}?emptyHidden === true[\s\S]{0,160}?: \(!state\.open \|\| state\.collapsed\)/.exec(CLIENT_TEXT)
+  assert.notEqual(deriveRule, null, 'panelHidden 必须由 emptyHidden / open / collapsed 派生')
+  assert.ok(CLIENT_TEXT.includes('const fabVisible = derived.fabVisible'), 'FAB 可见性必须走同一派生规则')
+  assert.ok(SHARED_TEXT.includes('export function derivePanelVisibility('), 'shared 缺少 derivePanelVisibility')
   // 关闭动作统一走 close-panel（reducer 置 emptyHidden:true）。
   assert.ok(/case 'close-panel':[\s\S]{0,220}emptyHidden: true/.test(CLIENT_TEXT), 'inline reducer close-panel 必须置 emptyHidden:true')
   assert.ok(/case 'close-panel':[\s\S]{0,220}emptyHidden: true/.test(SHARED_TEXT), 'shared reducer close-panel 必须置 emptyHidden:true')
@@ -179,5 +181,71 @@ test('inline panel reducer matches shared reducer behavior (Task 6e empty-state 
     const closed = reduce({ ...PANEL_INITIAL_STATE, overlayOpen: true }, { type: 'close-panel' })
     assert.equal(closed.emptyHidden, true, '空态关闭必须置 emptyHidden')
     assert.equal(reduce(closed, { type: 'select', nodeId: 'n1' }).emptyHidden, false, '重新选中节点必须恢复空态面板可见')
+  }
+})
+
+// ── Task 6e 追加：顶栏「返回对话」移到最右 + 暗色 token + 可见性派生防漂移 ──
+
+test('topbar「返回对话」是最后一个控件（在工具组之后）', () => {
+  const stage = templateLiteral('PROTOTYPE_CANVAS_STAGE')
+  const start = stage.indexOf('<div class="float topbar-right">')
+  assert.notEqual(start, -1, '缺少 topbar-right')
+  const end = stage.indexOf('<!-- 左下', start)
+  const topbar = stage.slice(start, end)
+  const toolgroup = topbar.indexOf('<div class="toolgroup">')
+  const exit = topbar.indexOf('<button class="overlay-exit"')
+  assert.notEqual(toolgroup, -1, 'topbar 缺少工具组')
+  assert.notEqual(exit, -1, 'topbar 缺少返回对话按钮')
+  assert.ok(exit > toolgroup, '「返回对话」必须挪到工具组之后（最右）')
+  // 返回对话之后不能还有其他控件，只允许收尾标签/空白。
+  const tail = topbar.slice(exit)
+  assert.ok(/<\/button>\s*<\/div>\s*$/.test(tail), '「返回对话」必须是 topbar-right 的最后一个元素')
+  // 其余控件顺序不变：搜索 → 筛选 → 工具组。
+  assert.ok(topbar.indexOf('<div class="search">') < topbar.indexOf('<div class="filters"'))
+  assert.ok(topbar.indexOf('<div class="filters"') < toolgroup)
+})
+
+test('暗色下返回对话 / FAB 使用主题 token（原型暗色块覆盖，无硬编码浅色）', () => {
+  const canvasCss = templateLiteral('PROTOTYPE_CANVAS_CSS')
+  const overlayCss = templateLiteral('OVERLAY_CSS')
+  const exitRule = /\.overlay-exit\{([^}]*)\}/.exec(canvasCss)
+  assert.notEqual(exitRule, null, '缺少 .overlay-exit 规则')
+  for (const token of ['var(--card)', 'var(--border)', 'var(--text-2)']) {
+    assert.ok(exitRule[1].includes(token), `.overlay-exit 必须用主题 token ${token}`)
+  }
+  assert.equal(/#fff|#ffffff|rgba\(255,\s*255,\s*255/i.test(exitRule[1]), false, '.overlay-exit 不得硬编码浅色')
+  const darkBlock = /:host\(\[data-theme="dark"\]\)\{([\s\S]*?)\n\}/.exec(canvasCss)
+  assert.notEqual(darkBlock, null, '缺少 shadow 暗色色板')
+  for (const token of ['--card:', '--border:', '--text-2:', '--bg-canvas:']) {
+    assert.ok(darkBlock[1].includes(token), `暗色色板缺少 ${token}`)
+  }
+  const fabRule = /\.orch-fab\{([^}]*)\}/.exec(overlayCss)
+  assert.notEqual(fabRule, null, '缺少 .orch-fab 规则')
+  for (const token of ['var(--orch-surface)', 'var(--orch-border)', 'var(--orch-accent)']) {
+    assert.ok(fabRule[1].includes(token), `.orch-fab 必须用主题 token ${token}`)
+  }
+  for (const token of ['--orch-surface:', '--orch-border:', '--orch-accent:']) {
+    assert.ok(overlayCss.includes(token), `OVERLAY_CSS 缺少 ${token} 映射`)
+  }
+  // FAB 位置契约（用户要求 right16/bottom70）。
+  assert.ok(/\.orch-fab\{[^}]*right:16px[^}]*bottom:70px/.test(overlayCss), 'FAB 必须 right:16px / bottom:70px')
+})
+
+test('inline visibility derivation matches shared derivePanelVisibility', () => {
+  const inlineSource = extractFunction(CLIENT_TEXT, 'function derivePanelVisibilityInlined(')
+    .replace('function derivePanelVisibilityInlined(', 'function derivePanelVisibility(')
+  // eslint-disable-next-line no-new-func
+  const inlineDerive = new Function(`${inlineSource}\nreturn derivePanelVisibility`)()
+  const states = [
+    PANEL_INITIAL_STATE,
+    { ...PANEL_INITIAL_STATE, overlayOpen: true },
+    { ...PANEL_INITIAL_STATE, overlayOpen: true, emptyHidden: true },
+    { ...PANEL_INITIAL_STATE, overlayOpen: true, selectedNodeId: 'n1', open: true },
+    { ...PANEL_INITIAL_STATE, overlayOpen: true, selectedNodeId: 'n1', open: true, collapsed: true },
+    { ...PANEL_INITIAL_STATE, overlayOpen: true, selectedNodeId: 'n1', open: false },
+    { ...PANEL_INITIAL_STATE, overlayOpen: false, selectedNodeId: 'n1', open: false },
+  ]
+  for (const state of states) {
+    assert.deepEqual(inlineDerive(state), derivePanelVisibility(state), `内联派生与 shared 漂移：${JSON.stringify(state)}`)
   }
 })

@@ -101,6 +101,34 @@ export function reducePanel(state, action) {
 }
 
 /**
+ * 面板可见性派生（reducer 之外的纯派生；client 内联同款，测试与 `__orchP1` 诊断共用一套规则）：
+ *
+ *   - `panelHidden`：无选中时看 `emptyHidden`（空态「×」真的收起），有选中时看 `open/collapsed`；
+ *   - `panelVisible`：覆盖层打开且面板没有隐藏；
+ *   - `fabVisible`：**只有「有选中节点 + 面板隐藏」**才出现——FAB 的作用是重开节点会话，
+ *     空态关闭（无选中）没有可重开的会话，不得显示 FAB（Task 6e 用户真机反馈）。
+ *
+ * 关闭（×）与收起（−）都让 `fabVisible` 为 true；区别在 ChatPanel 的渲染：收起保持
+ * 对话 tab mounted（不 release），关闭会 unmount 对话体（release），点 FAB 后 `expand`
+ * 重新 mounted（re-retain）。
+ *
+ * @param {object} state 面板状态（形状见文件头）
+ * @returns {{noSelection: boolean, panelHidden: boolean, panelVisible: boolean, fabVisible: boolean}}
+ */
+export function derivePanelVisibility(state) {
+  const noSelection = state.selectedNodeId === null
+  const panelHidden = noSelection
+    ? state.emptyHidden === true
+    : (!state.open || state.collapsed)
+  return {
+    noSelection,
+    panelHidden,
+    panelVisible: state.overlayOpen === true && !panelHidden,
+    fabVisible: state.overlayOpen === true && !noSelection && panelHidden,
+  }
+}
+
+/**
  * 极简可订阅 store（client 里内联同款；这里供测试/其它调用方使用）。
  *
  * @param {object} [initial] 覆盖 `PANEL_INITIAL_STATE` 的初始字段

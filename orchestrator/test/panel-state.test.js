@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { PANEL_INITIAL_STATE, reducePanel } from '../src/shared/panel-state.js'
+import { derivePanelVisibility, PANEL_INITIAL_STATE, reducePanel } from '../src/shared/panel-state.js'
 
 const base = { ...PANEL_INITIAL_STATE, overlayOpen: true }
 
@@ -86,4 +86,47 @@ test('empty close survives a blank-canvas deselect no-op but not an overlay reop
   s = reducePanel(s, { type: 'open-overlay' })
   assert.equal(s.emptyHidden, false)
   assert.equal(s.open, false)
+})
+
+// ── Task 6e 追加：可见性派生（有选中关→FAB 可见；空态关→FAB 不可见） ──
+
+test('derived visibility: closing a selected panel shows the FAB, FAB expand reopens', () => {
+  let s = reducePanel(base, { type: 'select', nodeId: 'n1' })
+  let visibility = derivePanelVisibility(s)
+  assert.deepEqual(visibility, { noSelection: false, panelHidden: false, panelVisible: true, fabVisible: false })
+  s = reducePanel(s, { type: 'close-panel' })
+  assert.equal(s.selectedNodeId, 'n1', '关闭面板不能清掉选中节点（FAB 要用它重开会话）')
+  visibility = derivePanelVisibility(s)
+  assert.equal(visibility.panelHidden, true)
+  assert.equal(visibility.panelVisible, false)
+  assert.equal(visibility.fabVisible, true, '有选中节点关闭后必须显示 FAB')
+  // 点 FAB 走 expand：面板重开、FAB 隐藏。
+  s = reducePanel(s, { type: 'expand' })
+  visibility = derivePanelVisibility(s)
+  assert.equal(visibility.panelVisible, true)
+  assert.equal(visibility.fabVisible, false)
+})
+
+test('derived visibility: collapse keeps FAB visible and panel stays mounted', () => {
+  let s = reducePanel(base, { type: 'select', nodeId: 'n1' })
+  s = reducePanel(s, { type: 'collapse' })
+  assert.equal(s.open, true, '收起不 release（对话体保持 mounted）')
+  assert.equal(derivePanelVisibility(s).fabVisible, true)
+})
+
+test('derived visibility: empty-state close hides the panel without a FAB', () => {
+  let s = reducePanel(base, { type: 'close-panel' })
+  const visibility = derivePanelVisibility(s)
+  assert.equal(visibility.noSelection, true)
+  assert.equal(visibility.panelHidden, true)
+  assert.equal(visibility.panelVisible, false)
+  assert.equal(visibility.fabVisible, false, '空态没有可重开的会话，不得显示 FAB')
+})
+
+test('derived visibility: closed overlay has no visible panel or FAB', () => {
+  let s = reducePanel({ ...PANEL_INITIAL_STATE, overlayOpen: true }, { type: 'select', nodeId: 'n1' })
+  s = reducePanel(s, { type: 'close-overlay' })
+  const visibility = derivePanelVisibility(s)
+  assert.equal(visibility.panelVisible, false)
+  assert.equal(visibility.fabVisible, false)
 })

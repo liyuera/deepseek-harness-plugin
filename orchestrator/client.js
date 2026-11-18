@@ -324,6 +324,24 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * 与 `src/shared/panel-state.js#derivePanelVisibility` 同款（Task 6e）：
+     * 面板隐藏 / 可见 / FAB 可见只由状态派生，不在 React 里散落第二套条件。
+     * FAB 只在「有选中节点 + 面板隐藏」出现（空态关闭没有可重开的会话，不显示 FAB）。
+     */
+    function derivePanelVisibilityInlined(state) {
+      const noSelection = state.selectedNodeId === null
+      const panelHidden = noSelection
+        ? state.emptyHidden === true
+        : (!state.open || state.collapsed)
+      return {
+        noSelection,
+        panelHidden,
+        panelVisible: state.overlayOpen === true && !panelHidden,
+        fabVisible: state.overlayOpen === true && !noSelection && panelHidden,
+      }
+    }
+
     const panelStore = {
       state: PANEL_INITIAL_STATE,
       listeners: new Set(),
@@ -1459,7 +1477,6 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       <button class="fchip" data-f="blocked">异常</button>
       <button class="fchip" data-f="done">完成</button>
     </div>
-    <button class="overlay-exit" data-action="close-overlay" title="关闭覆盖层，回到原生会话（Esc）"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13 8H3M7 4 3 8l4 4"/></svg>返回对话</button>
     <div class="toolgroup">
       <button class="iconbtn on" id="gridBtn" title="网格"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 6h12M2 10h12M6 2v12M10 2v12"/></svg></button>
       <button class="iconbtn on" id="depBtn" title="关联线"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6.5 9.5 9.5 6.5M5 11.5l-1 1a2.4 2.4 0 0 1-3.4-3.4l2.2-2.2A2.4 2.4 0 0 1 6.2 7M11 4.5l1-1a2.4 2.4 0 0 1 3.4 3.4l-2.2 2.2a2.4 2.4 0 0 1-3.4 0"/></svg></button>
@@ -1468,6 +1485,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       <button class="iconbtn" id="themeBtn" title="主题"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13 9.6A5.6 5.6 0 0 1 6.4 3a5.6 5.6 0 1 0 6.6 6.6Z"/></svg></button>
       <button class="iconbtn" id="refreshBtn" title="刷新项目与节点（重新 fit、清选中）"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5V5H11"/></svg></button>
     </div>
+    <button class="overlay-exit" data-action="close-overlay" title="关闭覆盖层，回到原生会话（Esc）"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13 8H3M7 4 3 8l4 4"/></svg>返回对话</button>
   </div>
 
   <!-- 左下：小地图 + 图例 -->
@@ -3317,14 +3335,13 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const renderFactorySlot = slotProps.renderFactorySlot
       const SessionProvider = slotProps.SessionProvider
       const panel = usePanelState()
-      const noSelection = panel.selectedNodeId === null
-      // 无选中：空态面板默认显示（tabs 禁用），但「关闭 ×」可以把空态面板真的收起
-      // （`emptyHidden`），直到重新选中节点或重开覆盖层（Task 6e 用户反馈）。
-      // 有选中：由 open/collapsed 决定隐藏（收起 = FAB）。
-      const panelHidden = noSelection
-        ? panel.emptyHidden === true
-        : (!panel.open || panel.collapsed)
-      const panelVisible = panel.overlayOpen && !panelHidden
+      // Task 6e：面板隐藏 / 可见 / FAB 可见统一由 `derivePanelVisibilityInlined` 派生——
+      // 无选中看空态 `emptyHidden`（空态 × 关闭），有选中看 open/collapsed；
+      // FAB 只在「有选中 + 面板隐藏」出现（空态关闭不出现，没有可重开的会话）。
+      const derived = derivePanelVisibilityInlined(panel)
+      const noSelection = derived.noSelection
+      const panelHidden = derived.panelHidden
+      const panelVisible = derived.panelVisible
 
       const [data, setData] = React.useState({
         phase: 'idle',
@@ -3774,7 +3791,9 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 
       if (!panel.overlayOpen) return null
 
-      const fabVisible = !noSelection && panelHidden
+      // Task 6e：FAB 由同一派生规则给出——有选中节点关闭/收起后出现，点它 `expand` 重开
+      // （关闭路径的对话体已 unmount/release，重开后 PanelChatBody 重新 retain）。
+      const fabVisible = derived.fabVisible
       const nodes = data.nodes
       // 有节点才挂载 shadow 画布；加载中 / 无项目 / 项目无节点显示空态（画布骨架不挂载）。
       // fixture（`__orchP1.perf`）不依赖真实项目数据；有画布数据就挂载。
@@ -4070,6 +4089,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           overlayId: OVERLAY_ID,
           state: () => {
             const state = panelStore.state
+            const visibility = derivePanelVisibilityInlined(state)
             return {
               surface: 'shell.overlay',
               overlayOpen: state.overlayOpen,
@@ -4078,9 +4098,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
               collapsed: state.collapsed,
               emptyHidden: state.emptyHidden,
               tab: state.tab,
-              panelVisible: state.selectedNodeId === null
-                ? state.emptyHidden !== true
-                : (state.open && !state.collapsed),
+              panelVisible: visibility.panelVisible,
+              fabVisible: visibility.fabVisible,
               dataPhase: diag.dataPhase,
               projectName: diag.projectName,
               nodeCount: diag.nodeCount,
@@ -4105,10 +4124,12 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           },
           panel: () => {
             const state = panelStore.state
+            const visibility = derivePanelVisibilityInlined(state)
             return {
               open: state.open,
               collapsed: state.collapsed,
               emptyHidden: state.emptyHidden === true,
+              fabVisible: visibility.fabVisible,
               tab: state.tab,
               node: state.selectedNodeId,
               surface: 'shell.overlay',
