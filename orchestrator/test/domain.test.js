@@ -52,3 +52,39 @@ test('validateGraph rejects cross-project node and dependency cycle', () => {
   assert.equal(validateGraph({ nodes, edges }).code, 'cross-project')
   assert.equal(validateGraph({ nodes: nodes.slice(0, 3), edges }).code, 'dependency-cycle')
 })
+
+test('validateGraph rejects parent cycle', () => {
+  const nodes = [
+    { id: 'p', projectId: 'p1', kind: 'project', name: '项目', parentId: null },
+    { id: 'a', projectId: 'p1', kind: 'phase', name: 'A', parentId: 'ph' },
+    { id: 'ph', projectId: 'p1', kind: 'phase', name: 'PH', parentId: 'a' },
+  ]
+  assert.equal(validateGraph({ nodes, edges: [] }).code, 'parent-cycle')
+  const self = [
+    { id: 'p', projectId: 'p1', kind: 'project', name: '项目', parentId: null },
+    { id: 'a', projectId: 'p1', kind: 'phase', name: 'A', parentId: 'a' },
+  ]
+  assert.equal(validateGraph({ nodes: self, edges: [] }).code, 'parent-cycle')
+})
+
+test('validateGraph rejects non-object node', () => {
+  const base = [
+    { id: 'p', projectId: 'p1', kind: 'project', name: '项目', parentId: null },
+    { id: 'a', projectId: 'p1', kind: 'feature', name: 'A', parentId: 'p' },
+  ]
+  assert.equal(validateGraph({ nodes: [null], edges: [] }).code, 'invalid-graph')
+  assert.equal(validateGraph({ nodes: [...base, null], edges: [] }).code, 'invalid-graph')
+})
+
+test('validateGraph rejects duplicate edge id', () => {
+  const base = [
+    { id: 'p', projectId: 'p1', kind: 'project', name: '项目', parentId: null },
+    { id: 'a', projectId: 'p1', kind: 'feature', name: 'A', parentId: 'p' },
+    { id: 'b', projectId: 'p1', kind: 'feature', name: 'B', parentId: 'p' },
+  ]
+  const edges = [
+    { id: 'e1', projectId: 'p1', from: 'a', to: 'b', type: 'depends' },
+    { id: 'e1', projectId: 'p1', from: 'b', to: 'a', type: 'informs' },
+  ]
+  assert.equal(validateGraph({ nodes: base, edges }).code, 'duplicate-edge-id')
+})

@@ -95,11 +95,25 @@ function hasDependsCycle(edges) {
   return false
 }
 
+function hasParentCycle(nodes, byId) {
+  for (const node of nodes) {
+    const seen = new Set()
+    let current = node
+    while (current !== undefined && current.parentId !== null && current.parentId !== undefined) {
+      if (seen.has(current.id)) return true
+      seen.add(current.id)
+      current = byId.get(current.parentId)
+    }
+  }
+  return false
+}
+
 /** 整批校验一张图；返回第一条错误（P1 只做结构性规则，V1–V21 完整集在 P2）。 */
 export function validateGraph({ nodes, edges }) {
   if (!Array.isArray(nodes) || !Array.isArray(edges)) return fail('invalid-graph', 'nodes/edges 必须是数组')
   const byId = new Map()
   for (const node of nodes) {
+    if (!isObject(node)) return fail('invalid-graph', 'nodes 中必须都是对象')
     if (byId.has(node.id)) return fail('duplicate-id', `重复节点 id：${node.id}`)
     byId.set(node.id, node)
   }
@@ -113,6 +127,12 @@ export function validateGraph({ nodes, edges }) {
     if (parent === undefined) return fail('missing-parent', `父节点不存在：${node.parentId}`)
     if (!CONTAINER_KINDS.has(parent.kind)) return fail('parent-not-container', `父节点不是容器：${parent.id}`)
     if (parent.projectId !== node.projectId) return fail('cross-project', `节点与父节点跨项目：${node.id}`)
+  }
+  if (hasParentCycle(nodes, byId)) return fail('parent-cycle', '父子关系存在环')
+  const edgeIds = new Set()
+  for (const edge of edges) {
+    if (edgeIds.has(edge.id)) return fail('duplicate-edge-id', `重复边 id：${edge.id}`)
+    edgeIds.add(edge.id)
   }
   for (const edge of edges) {
     if (!byId.has(edge.from) || !byId.has(edge.to)) return fail('missing-endpoint', `边端点不存在：${edge.from}→${edge.to}`)
