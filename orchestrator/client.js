@@ -1847,8 +1847,8 @@ window.__ModuleLoader__.load({
         plan,
         project,
         busy: approvalBusy === true,
-        onApprove,
-        onReject,
+        onApprove: onApprovePlan,
+        onReject: onRejectPlan,
       })))
     }
 
