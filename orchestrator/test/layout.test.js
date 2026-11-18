@@ -50,3 +50,20 @@ test('zoom tiers', () => {
   assert.equal(tierForZoom(0.6), 'medium')
   assert.equal(tierForZoom(0.4), 'small')
 })
+
+test('sibling subtrees keep a 26px vertical gap', () => {
+  const { positions } = layoutGraph({ nodes, edges, cardHeights: heights })
+  // a 的子树高 136（叶子 a1），b 从 a.y + 136 + 26 开始。
+  assert.equal(positions.get('b').y, positions.get('a').y + 136 + 26)
+  assert.equal(positions.get('b1').y, positions.get('b').y)
+})
+
+test('collapsed container hides its subtree from the layout', () => {
+  const collapsed = nodes.map(node => (node.id === 'a' ? { ...node, collapsed: true } : node))
+  const { positions } = layoutGraph({ nodes: collapsed, edges, cardHeights: heights })
+  assert.equal(positions.has('a1'), false, '折叠容器的子节点不应参与布局')
+  assert.ok(positions.has('a'), '折叠容器自身仍要渲染')
+  // 兄弟子树不受影响（b 仍从 0 + 136 + 26 开始）。
+  assert.equal(positions.get('b').y, 136 + 26)
+  assert.equal(positions.get('b1').y, positions.get('b').y)
+})

@@ -323,6 +323,8 @@ window.__ModuleLoader__.load({
       permissionTriggersHidden: 0,
       /** 画布静态快照（卡数/依赖边数/tier/测量轮次），只给 `window.__orchP1.canvas()` 调试。 */
       canvas: { nodes: 0, dependsEdges: 0, tier: 'large', cards: 0 },
+      /** 最近一次「实测高收敛」的快照（tier + nodeId→卡片高），只给 `__orchP1.perf` 用。 */
+      measuredCards: null,
     }
 
     /** `window.__orchP1.perf(count)` 的实现（由 OverlayRoot 挂载；Task 8 清理调试入口时删除）。 */
@@ -435,98 +437,109 @@ window.__ModuleLoader__.load({
 
     // ───────────────────────── 画布纯布局（内联 `src/shared/layout.js`）─────────────────────────
     // client 运行在浏览器模块加载器里，拿不到仓库相对 import，所以布局/关系/缩放档位在这里
-    // 有一份内联副本；`orchestrator/test/layout.test.js` 跑 shared 模块。改规则时两处必须同步。
+    // 内联一份实现：**函数体与 `src/shared/layout.js` 逐字一致**（仅函数名加 Inlined 后缀），
+    // `orchestrator/test/client-drift.test.js` 会归一化空白后逐函数比对，防止两份实现漂移。
+    // 改规则时以 shared 为准，同步这里并跑漂移测试 + layout 测试。
+    const X_STEP = 352
+    const Y_GAP = 26
+    const CARD_W = 268
+    const LEAF_MIN_H = 136
+    const CONTAINER_MIN_H = 124
+
     const CANVAS = Object.freeze({
-      cardW: 268,
-      xStep: 352, // 268 + 84
-      yGap: 26,
+      cardW: CARD_W,
+      xStep: X_STEP,
+      yGap: Y_GAP,
       guideOffset: 42, // 列参考线相对列左边缘的偏移（GAPX/2）
-      leafMinH: 136,
-      containerMinH: 124,
+      leafMinH: LEAF_MIN_H,
+      containerMinH: CONTAINER_MIN_H,
       /** world 坐标左边距/上边距：给列标题（collabel）和卡片 outline 留空间。 */
       marginX: 96,
       marginY: 150,
     })
 
-    /** 同 `layoutGraph`：列=深度、父节点垂直居中、折叠容器不参与其子节点布局。 */
-    function layoutGraphInlined({ nodes: graphNodes, cardHeights }) {
-      const childrenOf = new Map(graphNodes.map(node => [node.id, []]))
-      const roots = []
-      for (const node of graphNodes) {
-        if (node.parentId === null || node.parentId === undefined) roots.push(node)
-        else childrenOf.get(node.parentId)?.push(node)
-      }
-      const heightOf = node => cardHeights?.[node.id]
-        ?? (childrenOf.get(node.id).length > 0 ? CANVAS.containerMinH : CANVAS.leafMinH)
-      const positions = new Map()
-      /** depth → 该列节点 id（按出现顺序）。 */
-      const columns = new Map()
-      const place = (node, depth, top) => {
-        const height = heightOf(node)
-        const children = childrenOf.get(node.id).filter(() => node.collapsed !== true)
-        if (children.length === 0) {
-          positions.set(node.id, { x: depth * CANVAS.xStep, y: top, w: CANVAS.cardW, h: height })
-          if (!columns.has(depth)) columns.set(depth, [])
-          columns.get(depth).push(node.id)
-          return height
-        }
-        let cursor = top
-        let first = null
-        let last = null
-        for (const child of children) {
-          const childHeight = place(child, depth + 1, cursor)
-          if (first === null) first = positions.get(child.id).y
-          last = positions.get(child.id).y + heightOf(child)
-          cursor += childHeight + CANVAS.yGap
-        }
-        const subtreeHeight = Math.max(height, cursor - CANVAS.yGap - top)
-        const center = (first + last) / 2
-        const y = Math.max(top, center - height / 2)
-        positions.set(node.id, { x: depth * CANVAS.xStep, y, w: CANVAS.cardW, h: height })
-        if (!columns.has(depth)) columns.set(depth, [])
-        columns.get(depth).push(node.id)
-        return subtreeHeight
-      }
-      let cursor = 0
-      for (const root of roots) cursor += place(root, 0, cursor) + CANVAS.yGap
-      const bounds = { w: 0, h: 0 }
-      for (const position of positions.values()) {
-        bounds.w = Math.max(bounds.w, position.x + position.w)
-        bounds.h = Math.max(bounds.h, position.y + position.h)
-      }
-      return {
-        positions,
-        bounds,
-        columns: [...columns.entries()].sort((a, b) => a[0] - b[0]).map(([, ids]) => ids),
-      }
-    }
+    function layoutGraphInlined({ nodes, edges, cardHeights }) {
+  const childrenOf = new Map(nodes.map(node => [node.id, []]))
+  const roots = []
+  for (const node of nodes) {
+    if (node.parentId === null || node.parentId === undefined) roots.push(node)
+    else childrenOf.get(node.parentId)?.push(node)
+  }
+  const heightOf = node => cardHeights?.[node.id]
+    ?? (childrenOf.get(node.id).length > 0 ? CONTAINER_MIN_H : LEAF_MIN_H)
+  const positions = new Map()
+  /** depth → 该列的节点 id（按出现顺序）。 */
+  const columns = new Map()
 
-    /** 同 `relationsOf`：选中节点自身不在结果里。 */
-    function relationsOfInlined(selectedId, { nodes: graphNodes, edges: graphEdges }) {
-      const byId = new Map(graphNodes.map(node => [node.id, node]))
-      const selected = byId.get(selectedId)
-      const result = new Map()
-      if (selected === undefined) return result
-      const parentId = selected.parentId ?? null
-      const children = new Set(graphNodes.filter(node => node.parentId === selectedId).map(node => node.id))
-      const incoming = new Set(graphEdges.filter(edge => edge.to === selectedId && edge.type === 'depends').map(edge => edge.from))
-      const outgoing = new Set(graphEdges.filter(edge => edge.from === selectedId && edge.type === 'depends').map(edge => edge.to))
-      for (const node of graphNodes) {
-        if (node.id === selectedId) continue
-        if (node.id === parentId || incoming.has(node.id)) { result.set(node.id, 'up'); continue }
-        if (children.has(node.id) || outgoing.has(node.id)) { result.set(node.id, 'down'); continue }
-        if (parentId !== null && node.parentId === parentId) { result.set(node.id, 'sib'); continue }
-        result.set(node.id, 'dim')
-      }
-      return result
+  const place = (node, depth, top) => {
+    const height = heightOf(node)
+    const children = childrenOf.get(node.id).filter(() => node.collapsed !== true)
+    if (children.length === 0) {
+      positions.set(node.id, { x: depth * X_STEP, y: top, w: CARD_W, h: height })
+      if (!columns.has(depth)) columns.set(depth, [])
+      columns.get(depth).push(node.id)
+      return height
     }
+    let cursor = top
+    let first = null
+    let last = null
+    for (const child of children) {
+      const childHeight = place(child, depth + 1, cursor)
+      if (first === null) first = positions.get(child.id).y
+      last = positions.get(child.id).y + heightOf(child)
+      cursor += childHeight + Y_GAP
+    }
+    const span = cursor - Y_GAP - top
+    const subtreeHeight = Math.max(height, span)
+    const center = (first + last) / 2
+    const y = Math.max(top, center - height / 2)
+    positions.set(node.id, { x: depth * X_STEP, y, w: CARD_W, h: height })
+    if (!columns.has(depth)) columns.set(depth, [])
+    columns.get(depth).push(node.id)
+    return subtreeHeight
+  }
 
-    /** 同 `tierForZoom`：< 0.5 为 small tier（隐藏正文/指标/进度，重测高度）。 */
+  let cursor = 0
+  for (const root of roots) cursor += place(root, 0, cursor) + Y_GAP
+
+  const bounds = { w: 0, h: 0 }
+  for (const position of positions.values()) {
+    bounds.w = Math.max(bounds.w, position.x + position.w)
+    bounds.h = Math.max(bounds.h, position.y + position.h)
+  }
+  return {
+    positions,
+    bounds,
+    columns: [...columns.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([, ids]) => ids),
+  }
+}
+
+    function relationsOfInlined(selectedId, { nodes, edges }) {
+  const byId = new Map(nodes.map(node => [node.id, node]))
+  const selected = byId.get(selectedId)
+  const result = new Map()
+  if (selected === undefined) return result
+  const parentId = selected.parentId ?? null
+  const children = new Set(nodes.filter(node => node.parentId === selectedId).map(node => node.id))
+  const incoming = new Set(edges.filter(edge => edge.to === selectedId && edge.type === 'depends').map(edge => edge.from))
+  const outgoing = new Set(edges.filter(edge => edge.from === selectedId && edge.type === 'depends').map(edge => edge.to))
+  for (const node of nodes) {
+    if (node.id === selectedId) continue
+    if (node.id === parentId || incoming.has(node.id)) { result.set(node.id, 'up'); continue }
+    if (children.has(node.id) || outgoing.has(node.id)) { result.set(node.id, 'down'); continue }
+    if (parentId !== null && node.parentId === parentId) { result.set(node.id, 'sib'); continue }
+    result.set(node.id, 'dim')
+  }
+  return result
+}
+
     function tierForZoomInlined(zoom) {
-      if (zoom >= 0.75) return 'large'
-      if (zoom >= 0.5) return 'medium'
-      return 'small'
-    }
+  if (zoom >= 0.75) return 'large'
+  if (zoom >= 0.5) return 'medium'
+  return 'small'
+}
 
     /** 六态视觉映射（`data-state`；冻结原型只有 disabled/loading/default/focused 四态，Task 6 扩到六态）。
      *
@@ -1424,6 +1437,14 @@ window.__ModuleLoader__.load({
           tier: zoomTier,
           cards: layer.children.length,
         }
+        // 记录「内容实测高」快照（通常在首次 fit 前的 large tier）；small tier 内容隐藏后
+        // heights 为空，不覆盖，便于 `__orchP1.perf` 报 P0-7 的卡片实测高口径。
+        // 只记录「正文可见」档位的实测高（large/medium）；small tier 只回落兜底高，
+        // 不覆盖 fit 前的内容高快照。
+        const measuredHeights = { ...heights }
+        if (Object.keys(measuredHeights).length > 0 && zoomTier !== 'small') {
+          diag.measuredCards = { tier: zoomTier, heights: measuredHeights }
+        }
         if (needsInitialFitRef.current) {
           needsInitialFitRef.current = false
           fit()
@@ -2134,51 +2155,124 @@ window.__ModuleLoader__.load({
 
       const expandAll = React.useCallback(() => { setCollapsedIds(new Set()) }, [])
 
-      // `window.__orchP1.perf(count)`：合成 fixture 挂到画布上，量渲染/首绘/卡片实测高；
-      // 传 0 清除 fixture 回到真实数据。只用于人工/自动化性能验收。
+      // `window.__orchP1.perf(count)`：合成 fixture 挂到画布上，等「实测高 + 首次 fit」收敛后
+      // 再采 renderMs / tier / 卡片高；传 0 清除 fixture。只用于人工/自动化性能验收。
+      // 采样口径：startedAt → 首屏 2×rAF → `#nodes` 连续 2 帧签名不变（且不在 measuring）
+      // → 额外 1 帧确认 → 采样；`renderMs` 是「到收敛」的总时长，`firstPaintMs` 是 2×rAF 上界。
       React.useEffect(() => {
         if (typeof window === 'undefined') return undefined
+        const scheduleFrame = (callback) => {
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(callback)
+          else setTimeout(callback, 16)
+        }
+        const nextFrame = () => new Promise((resolve) => {
+          scheduleFrame(() => { resolve() })
+        })
+        const round1 = value => Math.round(value * 10) / 10
+        const now = () => (typeof performance === 'object' ? performance.now() : Date.now())
+        /** `#nodes` 的稳定签名：卡高 + .body.scrollHeight + tier + world transform + measuring。 */
+        const settleSignature = () => {
+          const layer = typeof document === 'undefined' ? null : document.getElementById('nodes')
+          if (layer === null) return null
+          const world = document.getElementById('world')
+          const cards = [...layer.children].map((card) => {
+            const body = card.querySelector('.body')
+            return `${card.style.height}:${body === null ? '' : String(Math.ceil(body.scrollHeight))}`
+          })
+          const tier = world === null ? '' : `${String(world.getAttribute('data-zoom-tier'))}:${String(world.style.transform ?? '')}`
+          return `${cards.join('|')}::${tier}::${layer.classList.contains('measuring') ? 'measuring' : 'idle'}`
+        }
+        /** 等 `#nodes` 连续 2 帧签名不变（且不在 measuring）+ 额外 1 帧确认。 */
+        const waitSettled = async (maxFrames = 180) => {
+          let previous = null
+          let stableFrames = 0
+          for (let frame = 0; frame < maxFrames; frame += 1) {
+            await nextFrame()
+            const signature = settleSignature()
+            if (signature === null) {
+              previous = null
+              stableFrames = 0
+              continue
+            }
+            if (signature === previous) stableFrames += 1
+            else {
+              previous = signature
+              stableFrames = 0
+            }
+            if (stableFrames >= 2 && !signature.endsWith('measuring')) {
+              await nextFrame()
+              return { settled: true, frames: frame + 3 }
+            }
+          }
+          return { settled: false, frames: maxFrames }
+        }
+        const summarize = (list) => (list.length === 0
+          ? { count: 0, min: 0, max: 0 }
+          : { count: list.length, min: Math.round(Math.min(...list)), max: Math.round(Math.max(...list)) })
         const run = async (requested) => {
           const count = Number.isFinite(requested) ? Math.floor(requested) : 200
           if (count <= 0) {
             setFixture(null)
-            return { ok: true, cleared: true }
+            diag.measuredCards = null
+            return { ok: true, cleared: true, settled: true }
           }
           // 调试便利：覆盖层没开时先打开，否则没有 #nodes 可测。
           if (getPanelSnapshot().overlayOpen !== true) dispatchPanel({ type: 'open-overlay' })
           const built = buildPerfFixture(count)
-          const startedAt = typeof performance === 'object' ? performance.now() : Date.now()
+          diag.measuredCards = null
+          const startedAt = now()
           // nonce：重复 perf(count) 也要重挂载画布（重置实测高/视图/折叠）。
           const nonce = `${String(Date.now())}-${String(Math.random()).slice(2, 7)}`
           setFixture({ count: built.nodes.length, nonce, nodes: built.nodes, edges: built.edges, project: built.project })
-          await new Promise((resolve) => {
-            const schedule = typeof requestAnimationFrame === 'function'
-              ? requestAnimationFrame
-              : (callback) => setTimeout(callback, 16)
-            schedule(() => { schedule(resolve) })
-          })
+          // 首屏上界：两帧 = 至少跨过一个渲染帧（与 P0 基准页同口径）。
+          await nextFrame()
+          await nextFrame()
+          const firstPaintMs = now() - startedAt
+          const settle = await waitSettled()
+          const settledAt = now()
           const layer = typeof document === 'undefined' ? null : document.getElementById('nodes')
           const cards = layer === null ? [] : [...layer.querySelectorAll('.node')]
-          const cardHeight = card => card.getBoundingClientRect().height
+          // offsetHeight = 布局高，不受 #world 的 scale 影响（getBoundingClientRect 会被缩放）。
+          const cardHeight = card => card.offsetHeight
           const leafHeights = cards.filter(card => card.querySelector('[data-act="collapse"]') === null).map(cardHeight)
           const containerHeights = cards.filter(card => card.querySelector('[data-act="collapse"]') !== null).map(cardHeight)
-          const summarize = (list) => (list.length === 0
-            ? { count: 0, min: 0, max: 0 }
-            : { count: list.length, min: Math.round(Math.min(...list)), max: Math.round(Math.max(...list)) })
+          const settledHeight = { leaf: summarize(leafHeights), container: summarize(containerHeights) }
+          // P0-7 卡片实测高口径：首次收敛（fit 前，通常 large tier）的内容高；small tier 会
+          // 隐藏正文/指标，收敛后高度回落到 136/124 兜底，因此两组都返回、别混用。
+          let cardHeightMeasured = null
+          let contentTier = null
+          const measured = diag.measuredCards
+          if (measured !== null) {
+            const parentIds = new Set(built.nodes.map(node => node.parentId).filter(id => id !== null && id !== undefined))
+            const contentLeaf = []
+            const contentContainer = []
+            for (const [id, height] of Object.entries(measured.heights)) {
+              if (parentIds.has(id)) contentContainer.push(height)
+              else contentLeaf.push(height)
+            }
+            cardHeightMeasured = { leaf: summarize(contentLeaf), container: summarize(contentContainer) }
+            contentTier = measured.tier
+          }
           const nodeAttrs = ['data-node-id', 'data-kind', 'data-status', 'data-state', 'data-selected', 'data-rel']
           const missing = cards.length === 0 ? nodeAttrs.slice() : nodeAttrs.filter(attr => !cards[0].hasAttribute(attr))
-          const elapsed = (typeof performance === 'object' ? performance.now() : Date.now()) - startedAt
           const world = typeof document === 'undefined' ? null : document.getElementById('world')
           return {
             ok: true,
+            settled: settle.settled,
+            settleFrames: settle.frames,
+            renderMs: round1(settledAt - startedAt),
+            firstPaintMs: round1(firstPaintMs),
             count: cards.length,
             leaves: leafHeights.length,
             containers: containerHeights.length,
             dependsEdges: built.edges.length,
-            renderMs: Math.round(elapsed * 10) / 10,
-            cardHeight: { leaf: summarize(leafHeights), container: summarize(containerHeights) },
-            dataAttrsMissing: missing,
             tier: world === null ? null : world.getAttribute('data-zoom-tier'),
+            /** 卡片内容实测高（首次收敛 / fit 前，P0-7 契约：leaf ≥136、container ≥124）。 */
+            cardHeight: cardHeightMeasured ?? settledHeight,
+            contentTier,
+            /** 收敛后当前 tier 的 DOM 高度（small tier 内容隐藏 → 回落 136/124 兜底，不固定高）。 */
+            cardHeightSettled: settledHeight,
+            dataAttrsMissing: missing,
           }
         }
         perfRunner = run

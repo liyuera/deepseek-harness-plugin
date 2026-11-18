@@ -37,7 +37,7 @@ export { X_STEP, Y_GAP, CARD_W, LEAF_MIN_H, CONTAINER_MIN_H }
  * @param {Record<string, number>} [input.cardHeights] nodeId → 实测卡片高
  * @returns {{positions: Map<string, {x:number,y:number,w:number,h:number}>, bounds: {w:number,h:number}, columns: string[][]}}
  */
-export function layoutGraph({ nodes, edges, cardHeights }) { // eslint-disable-line no-unused-vars
+export function layoutGraph({ nodes, edges, cardHeights }) {
   const childrenOf = new Map(nodes.map(node => [node.id, []]))
   const roots = []
   for (const node of nodes) {
