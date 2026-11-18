@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>编排台 · UI 原型 v4</title>
+<title>编排台 · UI 原型 v5</title>
 <script>try{const q=new URLSearchParams(location.search).get("theme");const sys=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.dataset.theme=(q==="dark"||q==="light")?q:sys;document.documentElement.dataset.themeMode=q?"manual":"auto"}catch(e){}</script>
 <style>
 /* ============================================================
@@ -21,6 +21,14 @@
            / 工具栏「返回对话」退出覆盖层 / 左栏「编排台」入口
            / 详情 tab 补审批面占位（data-approval="placeholder"）
            / 取消「编排台」view tab（画布不再占 conversation.view）
+   - v0.5（节点契约 / 确定性状态机）：
+           / 删除「项目/阶段/泳道/任务」层级刻度：列只是树布局产物，不再有语义
+           / kind 收敛为 project/phase/task/review/gate/human；交付物类别降级为
+             task 的 cat 徽标（接口/页面/组件/迁移/契约/测试/联调…）
+           / 节点卡片补 attempt 序号与最近失败原因；运行中无心跳显示「停滞」
+           / awaiting-human 强提醒：画布顶部 role=alert 横幅 + 面板警示条 +
+             待人工节点红色徽标；折叠子树里的待人工也计入
+           / 详情补「位置（面包屑）/ 能力（capability）」；任务无环境时走申请
    ============================================================ */
 :root{
   --bg:#ffffff; --bg-app:#f6f6f4; --bg-side:#f2f2ef; --bg-canvas:#fafaf8;
@@ -108,9 +116,7 @@ html[data-theme="dark"] #world{background-image:radial-gradient(circle at 1px 1p
 .edge.dim{opacity:.1}
 .edge.echo{display:none;stroke-width:2.2}
 .edge.echo.on{display:block}
-.colguide{position:absolute;width:0;border-left:1px dashed var(--border);pointer-events:none}
-.collabel{position:absolute;font-size:11px;font-weight:600;letter-spacing:.1em;color:var(--text-3);pointer-events:none;
-  text-transform:uppercase;padding:3px 8px;border-radius:6px;background:color-mix(in srgb,var(--bg-canvas) 82%,transparent);backdrop-filter:blur(4px)}
+/* v0.5：删除列刻度（.colguide/.collabel）——树深度只是布局，不是语义 */
 
 /* ---------------- 节点大卡片 ---------------- */
 .node{position:absolute;width:268px;background:var(--card);border:1px solid var(--border);border-radius:12px;
@@ -167,6 +173,11 @@ html[data-theme="dark"] #world{background-image:radial-gradient(circle at 1px 1p
 .node.s-ready .dot{background:transparent;box-shadow:inset 0 0 0 1.5px var(--text-3)}
 .node.s-blocked .dot{background:var(--red)}
 .node.s-stale .dot{background:var(--amber)}
+.node.s-awaiting-human{border-color:color-mix(in srgb,var(--amber-solid) 55%,var(--border))}
+.node.s-awaiting-human .dot{background:var(--red);animation:pulse-red 1.6s infinite}
+.node.is-stalled{border-color:color-mix(in srgb,var(--amber-solid) 48%,var(--border))}
+.node.is-stalled .dot{background:var(--amber);animation:pulse-red 2.2s infinite}
+@keyframes pulse-red{0%{box-shadow:0 0 0 0 rgba(214,69,69,.42)}70%{box-shadow:0 0 0 8px rgba(214,69,69,0)}100%{box-shadow:0 0 0 0 rgba(214,69,69,0)}}
 .node.s-draft{border-style:dashed;background:transparent}
 .node.s-draft .dot{background:transparent;box-shadow:inset 0 0 0 1.5px var(--text-3)}
 /* 选中与关系高亮 */
@@ -188,6 +199,21 @@ html[data-theme="dark"] #world{background-image:radial-gradient(circle at 1px 1p
 .stage::before{top:0;height:108px;background:linear-gradient(var(--bg-canvas),transparent)}
 .stage::after{bottom:0;height:156px;background:linear-gradient(transparent,var(--bg-canvas))}
 .float{position:absolute;z-index:30}
+/* v0.5：待人工强提醒——画布顶栏中央，role=alert，折叠子树也计入 */
+.human-banner{left:50%;top:64px;transform:translateX(-50%);display:flex;align-items:center;gap:8px;
+  padding:7px 12px;border-radius:10px;border:1px solid color-mix(in srgb,var(--red) 52%,var(--border));
+  background:color-mix(in srgb,var(--red-soft) 78%,var(--card));color:var(--text);box-shadow:var(--shadow-float);
+  font-size:11.5px;font-weight:600;z-index:50}
+.human-banner[hidden]{display:none}
+.human-banner .hb-ic{color:var(--red);font-size:13px}
+.human-banner .hb-go{margin-left:2px;font-size:10.5px;font-weight:600;color:var(--red);white-space:nowrap}
+.human-banner:hover{border-color:var(--red);box-shadow:var(--shadow-panel)}
+.capchips{display:flex;flex-wrap:wrap;gap:4px}
+.capchip{font-size:10px;line-height:17px;padding:0 6px;border-radius:5px;background:var(--slate-soft);color:var(--text-2);font-family:var(--mono)}
+.capchip.env{background:var(--accent-soft);color:var(--accent);font-family:var(--font)}
+.capchip.grant{background:var(--violet-soft);color:var(--violet);font-family:var(--font)}
+.nodepath{font-size:10.5px;color:var(--text-3);line-height:1.5;word-break:break-word}
+.nodepath b{color:var(--text-2);font-weight:600}
 .project-card{left:16px;top:14px;display:flex;flex-direction:column;gap:8px;padding:11px 12px;background:var(--card);
   border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-float);min-width:274px}
 .project-card .line1{display:flex;align-items:center;gap:7px}
@@ -266,6 +292,18 @@ html[data-theme="dark"] .iconbtn:hover{background:rgba(255,255,255,.06)}
 .statuschip.done{background:var(--green-soft);color:var(--green)}
 .statuschip.stale{background:var(--amber-soft);color:var(--amber)}
 .statuschip.blocked{background:var(--red-soft);color:var(--red)}
+.statuschip.awaiting{background:var(--red-soft);color:var(--red);font-weight:650}
+.statuschip.stalled{background:var(--amber-soft);color:var(--amber);font-weight:650}
+/* v0.5：面板内待人工/停滞警示条（强提醒，不依赖未读点） */
+.cp-alert{flex:none;display:flex;flex-wrap:wrap;align-items:flex-start;gap:7px;margin:7px 10px 0;padding:7px 9px;border-radius:8px;
+  font-size:11px;line-height:1.5;border:1px solid color-mix(in srgb,var(--red) 42%,var(--border));background:var(--red-soft);color:var(--text)}
+.cp-alert[hidden]{display:none}
+.cp-alert .a-ic{flex:none;color:var(--red);font-weight:700}
+.cp-alert .a-text{flex:1;min-width:0}
+.cp-alert .a-text b{color:var(--red)}
+.cp-alert .a-act{flex:0 0 100%;text-align:right;font-size:10.5px;font-weight:650;color:var(--red);white-space:nowrap}
+.cp-alert.warn{border-color:color-mix(in srgb,var(--amber-solid) 42%,var(--border));background:var(--amber-soft)}
+.cp-alert.warn .a-ic,.cp-alert.warn .a-text b,.cp-alert.warn .a-act{color:var(--amber)}
 /* v0.4：面板「对话」tab 体由宿主原生 Chat 渲染 */
 .cp-badge{flex:none;align-self:flex-start;margin-top:1px;font-size:9.5px;line-height:15px;padding:0 6px;border-radius:5px;
   background:var(--green-soft);color:var(--green);font-weight:650;letter-spacing:.02em}
@@ -387,6 +425,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 #world[data-zoom-tier="small"] .node .dot{width:10px;height:10px;margin-top:3px;border-radius:50%}
 #world[data-zoom-tier="small"] .node.s-blocked .dot{border-radius:2px;transform:rotate(45deg)}
 #world[data-zoom-tier="small"] .node.s-stale .dot{border-radius:0;clip-path:polygon(50% 0,100% 100%,0 100%)}
+#world[data-zoom-tier="small"] .node.s-awaiting-human .dot{border-radius:2px;transform:rotate(45deg);background:var(--red)}
+#world[data-zoom-tier="small"] .node.is-stalled .dot{border-radius:0;clip-path:polygon(50% 0,100% 100%,0 100%);background:var(--amber)}
 #world[data-zoom-tier="small"] .node.s-done .dot{border-radius:50%}
 #world[data-zoom-tier="small"] .node .badge{width:8px;height:8px;min-width:8px;padding:0;border-radius:50%;font-size:0;line-height:0;color:transparent;overflow:hidden}
 #world[data-zoom-tier="small"] .badge.lock{background:var(--violet)}
@@ -427,10 +467,17 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       <div id="viewport">
         <div id="world"><div id="worldInside">
           <svg id="edges"></svg>
-          <div id="guides"></div>
           <div id="nodes"></div>
         </div></div>
       </div>
+
+      <!-- v0.5：待人工强提醒（role=alert；折叠子树也计入） -->
+      <button class="float human-banner" id="humanBanner" role="alert" aria-live="assertive" hidden
+        title="有待人工处理的节点；点击定位到第一个">
+        <span class="hb-ic" aria-hidden="true">⚠</span>
+        <span id="hbText">有节点等待人工处理</span>
+        <span class="hb-go">去处理 →</span>
+      </button>
 
       <!-- 左上：项目 / 运行控制 -->
       <div class="float project-card">
@@ -480,6 +527,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         <span><i style="background:var(--green)"></i>完成</span>
         <span><i style="background:var(--amber)"></i>过期</span>
         <span><i style="background:var(--red)"></i>受阻</span>
+        <span><i style="background:var(--red);box-shadow:0 0 0 2px color-mix(in srgb,var(--red) 22%,transparent)"></i>待人工</span>
+        <span><i style="background:var(--amber)"></i>停滞</span>
         <span style="color:var(--text-3)">|</span>
         <span><i class="ln ln-up"></i>上游</span>
         <span><i class="ln ln-down"></i>下游</span>
@@ -510,6 +559,12 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           <span class="cp-badge" data-native-chat="true" title="面板「对话」tab 由宿主原生 DSH Chat 渲染：消息/输入/流式/工具行全部宿主负责">原生 Chat</span>
           <button class="cp-btn" id="cpMin" title="收起到底部"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3.5 8h9"/></svg></button>
           <button class="cp-btn" id="cpClose" title="关闭"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+        </div>
+        <!-- v0.5：选中节点待人工 / 停滞时的面板强提醒 -->
+        <div class="cp-alert" id="cpAlert" role="alert" hidden>
+          <span class="a-ic" aria-hidden="true">!</span>
+          <span class="a-text" id="cpAlertText"></span>
+          <button class="a-act" id="cpAlertGo" type="button">去处理</button>
         </div>
         <div class="cp-tabs" role="tablist" aria-label="节点面板">
           <button class="cptab on" data-t="chat" role="tab" aria-selected="true">对话</button>
@@ -588,9 +643,13 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 const KIND = {
   project:{label:'项目',icon:'folder',tone:'slate'},
   phase:{label:'阶段',icon:'flag',tone:'slate'},
-  stream:{label:'泳道',icon:'layers',tone:'slate'},
-  module:{label:'模块',icon:'grid',tone:'slate'},
-  feature:{label:'功能',icon:'spark',tone:'slate'},
+  task:{label:'任务',icon:'spark',tone:'blue'},
+  review:{label:'评审',icon:'eye',tone:'green'},
+  gate:{label:'门禁',icon:'shield',tone:'amber'},
+  human:{label:'人工',icon:'user',tone:'amber'}
+};
+/* v0.5：交付物类别不再是 kind，只是 task 的 cat（影响图标/色调/标签） */
+const CAT = {
   spec:{label:'规格',icon:'file',tone:'violet'},
   decision:{label:'决策',icon:'scale',tone:'violet'},
   contract:{label:'契约',icon:'lock',tone:'violet'},
@@ -600,8 +659,7 @@ const KIND = {
   component:{label:'组件',icon:'box',tone:'blue'},
   integration:{label:'联调',icon:'link',tone:'blue'},
   test:{label:'测试',icon:'check',tone:'green'},
-  review:{label:'评审',icon:'eye',tone:'green'},
-  gate:{label:'门禁',icon:'shield',tone:'amber'},
+  doc:{label:'文档',icon:'file',tone:'slate'},
   bugfix:{label:'修复',icon:'bug',tone:'red'}
 };
 const ICONS = {
@@ -621,7 +679,8 @@ const ICONS = {
   check:'<circle cx="8" cy="8" r="5.5"/><path d="M5.6 8.2 7.3 10l3.2-3.6"/>',
   eye:'<path d="M1.8 8S4 4 8 4s6.2 4 6.2 4S12 12 8 12 1.8 8 1.8 8Z"/><circle cx="8" cy="8" r="1.8"/>',
   shield:'<path d="M8 2.2 13 4v4c0 3-2.2 5-5 5.8C5.2 13 3 11 3 8V4Z"/><path d="M6 8l1.4 1.4L10 6.8"/>',
-  bug:'<rect x="4" y="5" width="8" height="8" rx="4"/><path d="M8 5V2.5M3 7.5 1.5 7M13 7.5l1.5-.5M3 11l-1.5.6M13 11l1.5.6"/>'
+  bug:'<rect x="4" y="5" width="8" height="8" rx="4"/><path d="M8 5V2.5M3 7.5 1.5 7M13 7.5l1.5-.5M3 11l-1.5.6M13 11l1.5.6"/>',
+  user:'<circle cx="8" cy="5.5" r="2.5"/><path d="M3.5 13.5c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4"/>'
 };
 function icon(name, cls){return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" class="${cls||''}">${ICONS[name]||ICONS.file}</svg>`}
 const TONE = {
@@ -632,54 +691,57 @@ const TONE = {
   amber:{bg:'var(--amber-soft)',fg:'var(--amber)'},
   red:{bg:'var(--red-soft)',fg:'var(--red)'}
 };
-const STATUS = { done:{label:'完成'}, running:{label:'运行中'}, ready:{label:'就绪'}, blocked:{label:'受阻'}, stale:{label:'过期'}, draft:{label:'草稿'}, loading:{label:'加载中'}, disabled:{label:'禁用'} };
+const STATUS = { done:{label:'完成'}, running:{label:'运行中'}, ready:{label:'就绪'}, blocked:{label:'受阻'}, stale:{label:'过期'}, draft:{label:'草稿'}, loading:{label:'加载中'}, disabled:{label:'禁用'}, 'awaiting-human':{label:'待人工'} };
 
 const NODES = [
   {id:'root',parent:null,kind:'project',title:'会员中心 2.0',status:'running',
    intent:'会员体系二期：登录、资料、积分、管理端与移动端，契约先行'},
   {id:'phase-a',parent:'root',kind:'phase',title:'阶段 1 · 设计与契约',status:'running',
-   intent:'先冻结数据模型与接口契约，前后端并行开发'},
-  {id:'stream-db',parent:'phase-a',kind:'stream',title:'数据库',status:'done',intent:'数据模型与迁移脚本'},
-  {id:'db-contract',parent:'stream-db',kind:'contract',title:'会员数据表结构',status:'done',badges:['frozen'],
+   intent:'先冻结数据模型与接口契约，前后端并行开发；阶段可再套子阶段'},
+  /* v0.5：原「泳道」改为可嵌套的子阶段（phase），不再占固定层级 */
+  {id:'stream-db',parent:'phase-a',kind:'phase',title:'子阶段 · 数据库',status:'done',intent:'数据模型与迁移脚本'},
+  {id:'db-contract',parent:'stream-db',kind:'task',cat:'contract',title:'会员数据表结构',status:'done',badges:['frozen'],
    intent:'会员 / 积分 / 标签三张表 + 索引与约束',acc:4,files:0,attempts:'1/1',exec:'orchestrator'},
-  {id:'db-migrate',parent:'stream-db',kind:'migration',title:'会员表迁移',status:'done',
+  {id:'db-migrate',parent:'stream-db',kind:'task',cat:'migration',title:'会员表迁移',status:'done',
    intent:'V1 迁移脚本，包含回滚',acc:2,files:1,attempts:'1/1',exec:'worker'},
-  {id:'stream-api',parent:'phase-a',kind:'stream',title:'后端接口',status:'running',intent:'按接口拆分，契约先行'},
-  {id:'api-contract',parent:'stream-api',kind:'contract',title:'会员 API 规格',status:'done',badges:['frozen'],
+  {id:'stream-api',parent:'phase-a',kind:'phase',title:'子阶段 · 后端接口',status:'running',intent:'按接口拆分，契约先行'},
+  {id:'api-contract',parent:'stream-api',kind:'task',cat:'contract',title:'会员 API 规格',status:'done',badges:['frozen'],
    intent:'OpenAPI：登录 / 资料 / 积分三个接口的字段与错误码',acc:5,files:0,attempts:'1/1',exec:'orchestrator'},
-  {id:'api-login',parent:'stream-api',kind:'api',title:'登录接口',status:'done',deps:['api-contract'],
+  {id:'api-login',parent:'stream-api',kind:'task',cat:'api',title:'登录接口',status:'done',deps:['api-contract'],
    intent:'账号密码登录，返回 access / refresh token',acc:3,files:2,attempts:'1/2',exec:'worker'},
-  {id:'api-profile',parent:'stream-api',kind:'api',title:'会员资料接口',status:'running',deps:['api-contract'],
-   intent:'按契约实现资料读取、分页与错误码；补单测',acc:3,files:2,attempts:'1/2',exec:'worker'},
-  {id:'api-points',parent:'stream-api',kind:'api',title:'积分流水接口',status:'ready',deps:['api-contract'],
+  {id:'api-profile',parent:'stream-api',kind:'task',cat:'api',title:'会员资料接口',status:'running',deps:['api-contract'],
+   intent:'按契约实现资料读取、分页与错误码；补单测',acc:3,files:2,attempts:'2/4',lastFail:'上次：分页字段不符',exec:'worker'},
+  {id:'api-points',parent:'stream-api',kind:'task',cat:'api',title:'积分流水接口',status:'ready',deps:['api-contract'],
    intent:'积分流水分页查询与汇总',acc:2,files:1,attempts:'0/2',exec:'worker'},
-  {id:'api-export',parent:'stream-api',kind:'api',title:'会员导出接口',status:'loading',deps:['api-contract'],
+  {id:'api-export',parent:'stream-api',kind:'task',cat:'api',title:'会员导出接口',status:'loading',deps:['api-contract'],
    intent:'导出任务创建与进度查询，正在拉取契约',acc:2,files:1,attempts:'0/2',exec:'worker'},
-  {id:'api-delete',parent:'stream-api',kind:'api',title:'会员删除接口',status:'disabled',deps:['api-contract'],badges:['wait'],
+  {id:'api-delete',parent:'stream-api',kind:'task',cat:'api',title:'会员删除接口',status:'disabled',deps:['api-contract'],badges:['wait'],
    intent:'软删除；等待审计日志契约就绪后启用',acc:1,files:1,attempts:'0/2',exec:'worker'},
-  {id:'stream-admin',parent:'phase-a',kind:'stream',title:'管理后台',status:'running',intent:'页面与通用组件'},
-  {id:'page-list',parent:'stream-admin',kind:'page',title:'会员列表页',status:'done',deps:['api-contract'],
+  {id:'stream-admin',parent:'phase-a',kind:'phase',title:'子阶段 · 管理后台',status:'running',intent:'页面与通用组件'},
+  {id:'page-list',parent:'stream-admin',kind:'task',cat:'page',title:'会员列表页',status:'done',deps:['api-contract'],
    intent:'会员列表：筛选、分页、批量操作',acc:3,files:2,attempts:'1/2',exec:'worker'},
-  {id:'page-detail',parent:'stream-admin',kind:'page',title:'会员详情页',status:'running',deps:['api-profile'],
-   intent:'详情信息卡 + 积分明细 + 状态标签',acc:4,files:2,attempts:'1/2',exec:'worker'},
-  {id:'comp-badge',parent:'stream-admin',kind:'component',title:'会员状态标签',status:'stale',deps:['api-contract'],
+  {id:'page-detail',parent:'stream-admin',kind:'task',cat:'page',title:'会员详情页',status:'running',stalled:true,deps:['api-profile'],
+   intent:'详情信息卡 + 积分明细 + 状态标签',acc:4,files:2,attempts:'2/4',lastFail:'验收 2 项未过',exec:'worker'},
+  {id:'comp-badge',parent:'stream-admin',kind:'task',cat:'component',title:'会员状态标签',status:'stale',deps:['api-contract'],
    intent:'状态枚举映射与颜色规范，被列表页 / 详情页复用',acc:3,files:1,attempts:'1/2',exec:'worker'},
-  {id:'stream-mobile',parent:'phase-a',kind:'stream',title:'移动端',status:'running',intent:'登录与个人中心'},
-  {id:'page-login',parent:'stream-mobile',kind:'page',title:'登录页',status:'ready',deps:['api-contract'],
+  {id:'stream-mobile',parent:'phase-a',kind:'phase',title:'子阶段 · 移动端',status:'running',intent:'登录与个人中心'},
+  {id:'page-login',parent:'stream-mobile',kind:'task',cat:'page',title:'登录页',status:'ready',deps:['api-contract'],
    intent:'手机号登录 + 验证码',acc:3,files:2,attempts:'0/2',exec:'worker'},
-  {id:'page-home',parent:'stream-mobile',kind:'page',title:'个人中心页',status:'running',deps:['api-profile'],
+  {id:'page-home',parent:'stream-mobile',kind:'task',cat:'page',title:'个人中心页',status:'running',deps:['api-profile'],
    intent:'个人中心 + 积分卡片',acc:3,files:2,attempts:'1/2',exec:'worker'},
-  {id:'stream-int',parent:'phase-a',kind:'stream',title:'联调',status:'blocked',intent:'前后端联调与端到端走查'},
-  {id:'int-login',parent:'stream-int',kind:'integration',title:'登录联调',status:'blocked',deps:['api-login','page-login'],
+  {id:'stream-int',parent:'phase-a',kind:'phase',title:'子阶段 · 联调',status:'blocked',intent:'前后端联调与端到端走查'},
+  {id:'int-login',parent:'stream-int',kind:'task',cat:'integration',title:'登录联调',status:'blocked',deps:['api-login','page-login'],
    intent:'登录链路联调：接口、错误码、跳转',acc:4,files:1,attempts:'0/2',exec:'worker'},
   {id:'phase-b',parent:'root',kind:'phase',title:'阶段 2 · 验收与发布',status:'draft',
    intent:'测试、评审、上线审批'},
-  {id:'test-api',parent:'phase-b',kind:'test',title:'接口测试',status:'ready',deps:['api-profile'],
+  {id:'test-api',parent:'phase-b',kind:'task',cat:'test',title:'接口测试',status:'ready',deps:['api-profile'],
    intent:'接口测试：契约字段、错误码、分页',acc:5,files:2,attempts:'0/2',exec:'system'},
   {id:'review-design',parent:'phase-b',kind:'review',title:'设计评审',status:'draft',badges:['gate'],
-   intent:'设计评审：契约与页面一致性',acc:3,files:0,attempts:'0/1',exec:'verifier'},
-  {id:'gate-release',parent:'phase-b',kind:'gate',title:'上线审批',status:'draft',badges:['gate','human'],
-   intent:'上线审批：范围、回滚、灰度',acc:2,files:0,attempts:'0/1',exec:'human'}
+   intent:'设计评审：契约与页面一致性（独立评审会话，不能自证）',acc:3,files:0,attempts:'0/1',exec:'verifier'},
+  {id:'gate-release',parent:'phase-b',kind:'gate',title:'上线门禁',status:'draft',badges:['gate'],
+   intent:'上线前自动检查 + 人工确认发布范围',acc:2,files:0,attempts:'0/1',exec:'human'},
+  {id:'human-release',parent:'phase-b',kind:'human',title:'上线人工确认',status:'awaiting-human',badges:['human'],
+   waitFor:'确认发布范围、回滚方案与灰度策略',intent:'只有人能推进；引擎已暂停在此，等待你的决定',acc:2,files:0,exec:'human'}
 ];
 
 const THREADS = {
@@ -732,7 +794,6 @@ const world=document.getElementById('world');
 const viewport=document.getElementById('viewport');
 const nodesEl=document.getElementById('nodes');
 const edgesEl=document.getElementById('edges');
-const guidesEl=document.getElementById('guides');
 const pos=new Map(), ownH=new Map(), subH=new Map(), cardH=new Map();
 
 function visibleChildren(id){return collapsed.has(id)?[]:childrenOf(id)}
@@ -782,7 +843,14 @@ function computeLayout(){
 /* ============================================================
    节点渲染
    ============================================================ */
+function visual(n){
+  const k=KIND[n.kind]||KIND.task;
+  const c=(n.cat&&CAT[n.cat])||null;
+  return {k,c,label:c?`${k.label} · ${c.label}`:k.label,icon:(c||k).icon,tone:(c||k).tone};
+}
 function statusLabel(n){
+  if(n.status==='awaiting-human')return '待人工';
+  if(n.status==='running'&&n.stalled)return '运行中 · 停滞';
   const st=STATUS[n.status]||STATUS.ready;
   if(n.status==='running'&&!isContainer(n))return st.label+' 02:41';
   return st.label;
@@ -793,19 +861,28 @@ function leafMetrics(n){
   if(n.files!==undefined&&n.files>0)m.push(`<span class="metric">文件 <b>${n.files}</b></span>`);
   if(upCount(n.id))m.push(`<span class="metric">上游 <b>${upCount(n.id)}</b></span>`);
   if(n.attempts)m.push(`<span class="metric ${n.attempts.startsWith('0')?'':'warn'}">尝试 <b>${n.attempts}</b></span>`);
+  if(n.stalled)m.push(`<span class="metric warn">停滞 20m</span>`);
+  if(n.lastFail)m.push(`<span class="metric err">${n.lastFail}</span>`);
   return m.join('');
 }
 function containerMetrics(n){
   const [done,total]=leafProgress(n.id);
   const running=NODES.filter(k=>k.status==='running'&&isDesc(n.id,k.id)).length;
+  const stalled=NODES.filter(k=>k.stalled&&isDesc(n.id,k.id)).length;
+  const waiting=NODES.filter(k=>k.status==='awaiting-human'&&isDesc(n.id,k.id)).length;
   const m=[`<span class="metric">子节点 <b>${countDesc(n.id)}</b></span>`,`<span class="metric ok">完成 <b>${done}/${total}</b></span>`];
   if(running)m.push(`<span class="metric warn">运行 <b>${running}</b></span>`);
+  if(stalled)m.push(`<span class="metric warn">停滞 <b>${stalled}</b></span>`);
+  if(waiting)m.push(`<span class="metric err">待人工 <b>${waiting}</b></span>`);
   const d=downCount(n.id);if(d)m.push(`<span class="metric">下游 <b>${d}</b></span>`);
   return m.join('');
 }
 function isDesc(ancestor,id){let cur=byId[id];while(cur&&cur.parent){if(cur.parent===ancestor)return true;cur=byId[cur.parent]}return false}
 function badgesHTML(n){
-  return (n.badges||[]).map(b=>{
+  const head=n.status==='awaiting-human'
+    ? `<span class="badge gate" style="background:var(--red-soft);color:var(--red)" title="${n.waitFor||'等待人工处理'}">待人工处理</span>`
+    : '';
+  return head+(n.badges||[]).map(b=>{
     if(b==='frozen')return '<span class="badge lock" title="契约已冻结">契约冻结</span>';
     if(b==='gate')return '<span class="badge gate" title="需要人工门禁">门禁</span>';
     if(b==='human')return '<span class="badge human" title="只能由人推进">人工</span>';
@@ -814,7 +891,7 @@ function badgesHTML(n){
   }).join('');
 }
 function nodeHTML(n){
-  const k=KIND[n.kind]||KIND.api, tone=TONE[k.tone]||TONE.slate;
+  const v=visual(n), k=v.k, tone=TONE[v.tone]||TONE.slate;
   const c=isContainer(n);
   const h=ownH.get(n.id)||(c?CONT_H:LEAF_H);
   const [done,total]=c?leafProgress(n.id):[0,0];
@@ -826,20 +903,20 @@ function nodeHTML(n){
         <button class="act" data-act="chat" data-action="chat" data-id="${n.id}">${icon('file')}对话</button>
         <button class="act" data-act="detail" data-action="detail" data-id="${n.id}">${icon('eye')}详情</button>
       </div>`;
-  return `<div class="node s-${n.status}${disabled?' is-disabled':''}${loading?' is-loading':''}"
-    data-id="${n.id}" data-node-id="${n.id}" data-kind="${n.kind}" data-status="${n.status}" data-state="${state}" data-selected="false" data-rel=""
-    role="button" aria-label="${n.title} · ${k.label} · ${statusLabel(n)}" aria-pressed="false"
+  return `<div class="node s-${n.status}${n.stalled?' is-stalled':''}${disabled?' is-disabled':''}${loading?' is-loading':''}"
+    data-id="${n.id}" data-node-id="${n.id}" data-kind="${n.kind}" data-cat="${n.cat||''}" data-status="${n.status}" data-state="${state}" data-selected="false" data-rel=""
+    role="button" aria-label="${n.title} · ${v.label} · ${statusLabel(n)}" aria-pressed="false"
     tabindex="0"${disabled?' aria-disabled="true"':''} style="height:${h}px">
     <div class="body">
     <div class="row1">
-      <span class="kindicon" style="background:${tone.bg};color:${tone.fg}">${icon(k.icon)}</span>
+      <span class="kindicon" style="background:${tone.bg};color:${tone.fg}">${icon(v.icon)}</span>
       <div class="tt">
         <div class="title">${n.title}</div>
         <div class="intent">${n.intent||''}</div>
       </div>
       <span class="dot"></span>
     </div>
-    <div class="meta"><span>${k.label}</span><span class="sp">·</span><span>${exec}</span><span class="sp">·</span><span>${statusLabel(n)}</span></div>
+    <div class="meta"><span>${v.label}</span><span class="sp">·</span><span>${exec}</span><span class="sp">·</span><span>${statusLabel(n)}</span></div>
     ${c?progress:''}
     <div class="metrics">${c?containerMetrics(n):leafMetrics(n)}</div>
     <div class="foot"><div class="badges">${badgesHTML(n)}</div>${actions}</div>
@@ -861,15 +938,10 @@ function render(){
     const p=pos.get(el.dataset.id);if(!p)continue;
     el.style.left=p.x+'px';el.style.top=p.y+'px';
   }
-  // 层级参考线
-  const depths=[0,1,2,3];
-  const depthNames=['项目','阶段','泳道','任务'];
-  let minY=1e9,maxY=-1e9;
-  for(const n of vis){const p=pos.get(n.id);if(!p)continue;minY=Math.min(minY,p.y);maxY=Math.max(maxY,p.y+(ownH.get(n.id)||LEAF_H))}
-  const treeW=NW+3*(NW+GAPX);
-  const guideX=depth=>OX+depth*(NW+GAPX)-GAPX/2;
-  guidesEl.innerHTML=depths.map((d,i)=>`<div class="colguide" style="left:${guideX(d)}px;top:${minY-58}px;height:${maxY-minY+70}px"></div>`+
-    `<div class="collabel" style="left:${guideX(d)+8}px;top:${minY-84}px">${depthNames[i]}</div>`).join('');
+  // v0.5：不再画层级参考线/列标签；深度只决定树布局，不再是语义
+  let minY=1e9,maxY=-1e9,maxX=-1e9;
+  for(const n of vis){const p=pos.get(n.id);if(!p)continue;minY=Math.min(minY,p.y);maxY=Math.max(maxY,p.y+(ownH.get(n.id)||LEAF_H));maxX=Math.max(maxX,p.x+NW)}
+  const treeW=Math.max(NW,maxX-OX+40);
   // 边（v0.3：下游用双线表达，echo 为同路径的平行副本）
   const anchors={};
   for(const n of vis){const p=pos.get(n.id);if(!p)continue;const h=ownH.get(n.id)||LEAF_H;anchors[n.id]={l:{x:p.x,y:p.y+h/2},r:{x:p.x+NW,y:p.y+h/2}}}
@@ -893,6 +965,7 @@ function render(){
   window.__treeBounds={minX:OX-GAPX/2-40,minY:minY-96,maxX:OX+treeW+40,maxY:maxY+30};
   renderSelection();
   renderMinimap();
+  renderHumanBanner();
   applyFilter();
   // v0.3：按内容把卡片撑到刚好放下（含动作行），否则 .body 会把 foot / 对话-详情 裁掉
   nodesEl.classList.add('measuring');
@@ -971,12 +1044,31 @@ function applyFilter(){
     const n=byId[el.dataset.id];let ok=true;
     if(filterMode==='running')ok=n.status==='running';
     if(filterMode==='ready')ok=n.status==='ready';
-    if(filterMode==='blocked')ok=n.status==='blocked'||n.status==='stale';
+    if(filterMode==='blocked')ok=n.status==='blocked'||n.status==='stale'||n.status==='awaiting-human'||!!n.stalled;
     if(filterMode==='done')ok=n.status==='done';
     if(query)ok=ok&&((n.title||'').toLowerCase().includes(query)||n.id.includes(query)||(n.intent||'').includes(query));
     el.classList.toggle('dim',active&&!ok);
   });
 }
+
+/* ============================================================
+   v0.5：待人工强提醒（画布横幅 + 面板警示条 + FAB）
+   ============================================================ */
+const humanBanner=document.getElementById('humanBanner');
+const hbText=document.getElementById('hbText');
+function waitingNodes(){return NODES.filter(n=>n.status==='awaiting-human')}
+function renderHumanBanner(){
+  const wait=waitingNodes();
+  humanBanner.hidden=!wait.length;
+  if(!wait.length){humanBanner.removeAttribute('data-first');return}
+  const first=wait[0];
+  humanBanner.dataset.first=first.id;
+  hbText.textContent=`${wait.length} 个节点等待人工处理：${first.title}${wait.length>1?' 等':''}`;
+}
+humanBanner.onclick=()=>{
+  const id=humanBanner.dataset.first;if(!id)return;
+  expandAncestors(id);render();select(id,'detail');focusSelected();
+};
 
 /* ============================================================
    视图变换 / 小地图
@@ -1048,7 +1140,7 @@ function renderMinimap(){
   mmNodes.innerHTML=vis.map(n=>{
     const p=pos.get(n.id);if(!p)return '';
     const hgt=ownH.get(n.id)||LEAF_H;
-    const color=n.status==='running'?'var(--accent)':n.status==='done'?'var(--green)':n.status==='blocked'?'var(--red)':n.status==='stale'?'var(--amber)':'var(--text-3)';
+    const color=n.status==='awaiting-human'?'var(--red)':n.stalled?'var(--amber)':n.status==='running'?'var(--accent)':n.status==='done'?'var(--green)':n.status==='blocked'?'var(--red)':n.status==='stale'?'var(--amber)':'var(--text-3)';
     return `<i class="mm-node" data-node-id="${n.id}" role="button" aria-label="${n.title}" style="left:${pad+(p.x-b.minX)*mmScale}px;top:${pad+(p.y-b.minY)*mmScale}px;width:${Math.max(2,NW*mmScale)}px;height:${Math.max(2,hgt*mmScale)}px;background:${color}"></i>`;
   }).join('');
   renderMinimapView();
@@ -1228,29 +1320,43 @@ function minimizePanel(){
 function renderPanel(){
   panel.classList.toggle('no-selection',!selected);
   const st=document.getElementById('cpStatus');
+  const alertEl=document.getElementById('cpAlert');
   if(!selected){
     document.getElementById('cpTitle').textContent='未选择节点';
     const emptyIcon=document.getElementById('cpIcon');
     emptyIcon.style.background='var(--slate-soft)';emptyIcon.style.color='var(--slate)';emptyIcon.innerHTML=icon('grid');
     document.getElementById('cpKind').textContent='编排台 · 画布';
     st.style.display='none';
+    alertEl.hidden=true;
     document.getElementById('cpBody').innerHTML='<div class="empty">点击画布上的节点查看详情或对话。<br/>点击空白处取消选中；按 <kbd>?</kbd> 看快捷键。</div>';
     return;
   }
   st.style.display='';
   const n=byId[selected];
-  const k=KIND[n.kind]||KIND.api,tone=TONE[k.tone];
+  const v=visual(n),tone=TONE[v.tone]||TONE.slate;
   document.getElementById('cpTitle').textContent=n.title;
   const iconEl=document.getElementById('cpIcon');
-  iconEl.style.background=tone.bg;iconEl.style.color=tone.fg;iconEl.innerHTML=icon(k.icon);
-  document.getElementById('cpKind').textContent=`${k.label} · ${n.exec||'worker'}`;
+  iconEl.style.background=tone.bg;iconEl.style.color=tone.fg;iconEl.innerHTML=icon(v.icon);
+  document.getElementById('cpKind').textContent=`${v.label} · ${n.exec||'worker'}`;
   st.textContent=statusLabel(n);
-  st.className='statuschip '+(n.status==='done'?'done':n.status==='stale'?'stale':n.status==='blocked'?'blocked':'');
+  st.className='statuschip '+(n.status==='done'?'done':n.status==='awaiting-human'?'awaiting':n.stalled?'stalled':n.status==='stale'?'stale':n.status==='blocked'?'blocked':'');
+  // v0.5：待人工/停滞在面板内也要强提醒，不能只靠画布横幅
+  const alertGo=document.getElementById('cpAlertGo');
+  if(n.status==='awaiting-human'){
+    alertEl.hidden=false;alertEl.classList.remove('warn');
+    document.getElementById('cpAlertText').innerHTML=`<b>等待人工处理</b>：${n.waitFor||'需要你的决定'}。引擎已暂停此节点。`;
+    alertGo.textContent='去处理';alertGo.dataset.go='detail';
+  }else if(n.stalled){
+    alertEl.hidden=false;alertEl.classList.add('warn');
+    document.getElementById('cpAlertText').innerHTML='<b>已停滞 20 分钟</b>：会话仍在运行但无活动。可等待、看对话，或让阶段会话决定继续/延长/重试。';
+    alertGo.textContent='查看会话';alertGo.dataset.go='chat';
+  }else{alertEl.hidden=true}
   document.getElementById('scopePill').innerHTML=`● ${n.title}`;
   document.getElementById('fakeInput').textContent=`就「${n.title}」继续对话…`;
   document.querySelectorAll('.cptab').forEach(x=>{const on=x.dataset.t===panelTab;x.classList.toggle('on',on);x.setAttribute('aria-selected',on?'true':'false')});
   if(panelTab==='chat')renderThread(n);else renderDetail(n);
 }
+document.getElementById('cpAlertGo').onclick=()=>{if(!selected)return;panelTab=document.getElementById('cpAlertGo').dataset.go||'detail';renderPanel()};
 function renderThread(n){
   const body=document.getElementById('cpBody');
   const thread=THREADS[n.id];
@@ -1265,18 +1371,46 @@ function renderThread(n){
   }).join('')+'</div>';
   body.scrollTop=body.scrollHeight;
 }
+function nodePath(n){
+  const out=[];let cur=n;
+  while(cur){out.unshift(cur.title);cur=cur.parent?byId[cur.parent]:null}
+  return out.map(t=>`<b>${t}</b>`).join(' › ');
+}
+/* v0.5：kind 能力契约（原型示意；真实值由宿主按 kind 默认 + 祖先授予计算） */
+function capabilities(n){
+  if(n.kind==='project')return [{t:'project.restart'},{t:'node.create'},{t:'env.allocate',cls:'env'}];
+  if(n.kind==='phase')return [{t:'phase.retry_subtree'},{t:'node.create'},{t:'env.allocate',cls:'env grant'}];
+  if(n.kind==='task')return [{t:'code.write',cls:'env'},{t:'task.retry'},{t:'session.restart'},{t:'env.request',cls:'grant'}];
+  if(n.kind==='review')return [{t:'review.reject'},{t:'evidence.read'}];
+  if(n.kind==='gate')return [{t:'gate.verify'},{t:'evidence.read'}];
+  if(n.kind==='human')return [{t:'human.decide'}];
+  return [];
+}
 function renderDetail(n){
   const body=document.getElementById('cpBody');
   const d=DETAIL[n.id];
-  const k=KIND[n.kind];
+  const v=visual(n);
+  const caps=capabilities(n);
+  const capHTML=caps.length?`<div class="capchips">${caps.map(c=>`<span class="capchip ${c.cls||''}">${c.t}</span>`).join('')}</div>`:'<span class="v">—</span>';
+  const path=nodePath(n);
+  const wait=n.status==='awaiting-human';
+  const waitNote=wait
+    ? `<div class="apvnote" style="color:var(--red)"><b>等待人工处理</b>：${n.waitFor||'需要你的决定'}。<br/>引擎已把节点暂停在 <code>awaiting-human</code>，处理后才继续；画布顶部与面板都有强提醒。</div>`
+    : '';
   if(!d){
     const [done,total]=leafProgress(n.id);
     body.innerHTML=`<div class="detail">
       <div class="dsec"><div class="h">概览</div><div class="kv">
-        <span class="k">类型</span><span class="v">${k.label}</span>
+        <span class="k">类型</span><span class="v">${v.label}</span>
         <span class="k">状态</span><span class="v">${statusLabel(n)}</span>
         <span class="k">执行者</span><span class="v">${n.exec||'worker（子代理）'}</span>
-        <span class="k">节点进度</span><span class="v">${done}/${total}</span>
+        <span class="k">节点进度</span><span class="v">${done}/${total}${n.attempts?` · 尝试 ${n.attempts}`:''}</span>
+        ${n.lastFail?`<span class="k">最近失败</span><span class="v" style="color:var(--red)">${n.lastFail}</span>`:''}
+      </div></div>
+      <div class="dsec"><div class="h">位置</div><div class="nodepath">${path}</div></div>
+      <div class="dsec"><div class="h">能力</div>${capHTML}</div>
+      <div class="dsec"><div class="h">环境</div><div class="kv">
+        <span class="k">工作区</span><span class="v">${n.env||'阶段分配 · 任务默认不建分支；需要时向 phase 申请'}</span>
       </div></div>
       <div class="dsec"><div class="h">说明</div><div class="kv"><span class="v">${n.intent||'—'}</span></div></div>
       <div class="dsec"><div class="h">上游 / 下游</div><div class="kv">
@@ -1285,6 +1419,7 @@ function renderDetail(n){
       </div></div>
       <div class="dsec" data-approval="placeholder">
         <div class="h">审批</div>
+        ${waitNote}
         <div class="apvnote">唯一审批面：计划 / 门禁 / 影响审批都在此处（P1 只读占位，P2 接 <code>sys:plan-approval-v*</code>）。</div>
         <button class="tbtn" data-action="approve-plan" disabled aria-disabled="true" title="P1 占位，暂不可用">批准计划（占位）</button>
       </div>
@@ -1297,10 +1432,17 @@ function renderDetail(n){
   const deps=d.deps.map(([id,label])=>`<span class="nodepill" data-goto="${id}" style="cursor:pointer">${byId[id]?byId[id].title:id} · ${label}</span>`).join('');
   body.innerHTML=`<div class="detail">
     <div class="dsec"><div class="h">概览</div><div class="kv">
+      <span class="k">类型</span><span class="v">${v.label}</span>
       <span class="k">执行者</span><span class="v">${d.executor}</span>
       <span class="k">门禁</span><span class="v">${d.gate}</span>
       <span class="k">只读</span><span class="v">${d.readonly}</span>
-      <span class="k">状态</span><span class="v">运行中 · 第 1 次尝试 · 02:41</span>
+      <span class="k">状态</span><span class="v">${statusLabel(n)}${n.attempts?` · 尝试 ${n.attempts}`:''}</span>
+      ${n.lastFail?`<span class="k">最近失败</span><span class="v" style="color:var(--red)">${n.lastFail}</span>`:''}
+    </div></div>
+    <div class="dsec"><div class="h">位置</div><div class="nodepath">${path}</div></div>
+    <div class="dsec"><div class="h">能力</div>${capHTML}</div>
+    <div class="dsec"><div class="h">环境</div><div class="kv">
+      <span class="k">工作区</span><span class="v">${n.env||'阶段分配 · 任务默认不建分支；需要时向 phase 申请'}</span>
     </div></div>
     <div class="dsec"><div class="h">验收</div>${checks}</div>
     <div class="dsec"><div class="h">写范围</div><div class="scopelist">${scope}</div></div>
@@ -1312,9 +1454,11 @@ function renderDetail(n){
     </div>
     <div class="dsec" data-approval="placeholder">
       <div class="h">审批</div>
+      ${waitNote}
       <div class="apvnote">唯一审批面：计划 / 门禁 / 影响审批都在此处（P1 只读占位，P2 接 <code>sys:plan-approval-v*</code>）。</div>
       <button class="tbtn" data-action="approve-plan" disabled aria-disabled="true" title="P1 占位，暂不可用">批准计划（占位）</button>
     </div>
+    ${wait?'<button class="tbtn warn" data-action="human-open">处理人工事项（原型示意）</button>':''}
     <button class="tbtn" data-action="retry">重新派发</button>
   </div>`;
   body.querySelectorAll('[data-goto]').forEach(el=>el.onclick=()=>select(el.dataset.goto));
@@ -1337,7 +1481,7 @@ function showOverlayNotice(text){
   clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>overlayNotice.classList.remove('show'),3000);
 }
 function getSurface(){
-  return {surface:'shell.overlay',open:overlayOpen,entry:'sidebar.footer.action',nativeChat:true,approval:'placeholder'};
+  return {surface:'shell.overlay',open:overlayOpen,entry:'sidebar.footer.action',nativeChat:true,approval:'placeholder',depthGuides:false,strongReminder:true};
 }
 function closeOverlay(){
   if(overlayOpen){
@@ -1431,14 +1575,18 @@ function renderStats(){
   const leaves=[];const walk=id=>{const kids=childrenOf(id);if(!kids.length)leaves.push(byId[id]);else kids.forEach(k=>walk(k.id))};walk('root');
   const done=leaves.filter(n=>n.status==='done').length;
   const running=leaves.filter(n=>n.status==='running').length;
+  const waiting=NODES.filter(n=>n.status==='awaiting-human').length;
+  const stalled=NODES.filter(n=>n.stalled).length;
   const gates=NODES.filter(n=>(n.badges||[]).includes('gate')&&n.status==='draft').length;
   document.getElementById('projStats').innerHTML=
     `<span><b>${done}</b>/${leaves.length} 完成</span><span>·</span><span><b>${running}</b> 运行中</span>`+
+    (stalled?`<span>·</span><span style="color:var(--amber)"><b>${stalled}</b> 停滞</span>`:'')+
+    `<span>·</span><span style="color:var(--red)"><b>${waiting}</b> 待人工</span>`+
     `<span>·</span><span><b>${gates}</b> 待审批</span><span>·</span><span>预算 12/200</span>`;
 }
 /* 对外调试 / 自动化接口（DX + AX）：稳定的读状态与可重复的驱动入口 */
 window.orchestratorUI = {
-  version: '0.4.0',
+  version: '0.5.0',
   states: ['default','hover','active','disabled','loading','focused'],
   axes: { state:['default','disabled','loading','focused'], selected:['true','false'], rel:['self','up','down','sib','dim'] },
   select(id,tab){ const r=select(id,tab); return r; },
@@ -1448,10 +1596,11 @@ window.orchestratorUI = {
   getView(){return {...view}},
   getPanel(){return {open:panelOpen,tab:panelTab,node:selected,surface:'shell.overlay',nativeChat:true,approval:'placeholder'}},
   getSurface,
+  getReminders(){const wait=waitingNodes().map(n=>({id:n.id,title:n.title,reason:n.waitFor||''}));return {waiting:wait,stalled:NODES.filter(n=>n.stalled).map(n=>({id:n.id,title:n.title})),bannerVisible:!humanBanner.hidden}},
   closeOverlay, openOverlay,
-  state(){return {surface:getSurface(),panel:{open:panelOpen,tab:panelTab,node:selected,surface:'shell.overlay',nativeChat:true,approval:'placeholder'},selected,view:{...view},theme:document.documentElement.dataset.theme,themeMode:document.documentElement.dataset.themeMode}},
-  getNodeState(id){const el=document.querySelector(`.node[data-node-id="${id}"]`);if(!el)return null;return {id,status:el.dataset.status,state:el.dataset.state,selected:el.dataset.selected,rel:el.dataset.rel}},
-  getNodes(){return NODES.map(n=>({id:n.id,parent:n.parent,kind:n.kind,status:n.status,title:n.title}))},
+  state(){return {surface:getSurface(),panel:{open:panelOpen,tab:panelTab,node:selected,surface:'shell.overlay',nativeChat:true,approval:'placeholder'},selected,view:{...view},theme:document.documentElement.dataset.theme,themeMode:document.documentElement.dataset.themeMode,reminders:this.getReminders()}},
+  getNodeState(id){const el=document.querySelector(`.node[data-node-id="${id}"]`);if(!el)return null;return {id,kind:el.dataset.kind,cat:el.dataset.cat,status:el.dataset.status,state:el.dataset.state,selected:el.dataset.selected,rel:el.dataset.rel}},
+  getNodes(){return NODES.map(n=>({id:n.id,parent:n.parent,kind:n.kind,cat:n.cat||null,status:n.status,title:n.title,stalled:!!n.stalled,attempts:n.attempts||null,lastFail:n.lastFail||null}))},
   getDemoNodes(){return ['api-profile','api-export','api-delete'].map(id=>({id,status:byId[id]&&byId[id].status}))},
   setTheme(t){const r=document.documentElement;const mode=['dark','light','auto'].includes(t)?t:'auto';r.dataset.themeMode=mode;r.dataset.theme=mode==='auto'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):mode;render()},
   openPanel(){restorePanel();renderPanel()},

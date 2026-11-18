@@ -1,7 +1,7 @@
 # 编排台 P1 人工验收清单
 
-> 版本：P1（v0.4.0 冻结点）· 分支：`main`（本地）· 参考设计：`docs/superpowers/specs/2026-11-17-orchestrator-design.md` v0.4.0 · 原型与截图：`docs/superpowers/mocks/orchestrator-ui.html`、`shot-orchestrator-v04-*.jpg` / `shot-orchestrator-v03-*.jpg`
-> 自动化已绿：`cd orchestrator && npm test`（179/179）。本清单只列**必须在真机 GUI 上人工看/点/听**的项。
+> 版本：P1（v0.5.0 节点契约/画布增量）· 分支：当前特性分支 · 参考设计：`docs/superpowers/specs/2026-11-17-orchestrator-design.md` v0.5.0 · 原型与截图：`docs/superpowers/mocks/orchestrator-ui.html`、`shot-orchestrator-v05-*.jpg`（v0.4/v0.3 截图仍用于覆盖层/面板/几何冻结面）
+> 自动化已绿：`cd orchestrator && npm test`（188/188）。本清单只列**必须在真机 GUI 上人工看/点/听**的项。
 
 ## 0. 前置（先做，再做下面所有项）
 
@@ -31,16 +31,16 @@
 
 - [ ] **2.1** 画布 stage 铺满主区域，`overflow:hidden`；顶部/底部渐隐遮罩存在（顶 108 / 底 156）。
 - [ ] **2.2** 点阵网格 22px；可关/可开（工具组「网格」按钮）；world 尺寸约 24000×18000，树原点居中。
-- [ ] **2.3** 四列层级参考线（项目/阶段/泳道/任务）虚线 + 顶部小标签；`#guides` 在 DOM 里 `aria-hidden="true"`。
+- [ ] **2.3** **不再有**层级参考线/列标题（`#guides`、`.colguide`、`.collabel` 均不存在，DOM/控制台可断言）；树深度只决定缩进。有 `awaiting-human` 节点时顶部出现 `role=alert` 横幅（折叠子树也计入）；`stalled` 节点卡片显示「停滞 20m」与「上次：失败原因」。
 - [ ] **2.4** 节点卡片宽 268；叶子最小高 136、容器最小高 124；卡片不重叠，父节点垂直居中于首末子节点之间。
 - [ ] **2.5** 项目卡 left16/top14、min-width 274：项目名 + 模式 chip + 统计行 + 4 个按钮（暂停/停止/适应画面/整理布局）+ `?`。
 - [ ] **2.6** 右上工具条 right16/top14、`max-width: calc(100% - 340px)`，宽窗不换行、窄窗可折行；含搜索框（146）、筛选 chips（全部/运行/就绪/异常/完成）、工具组（网格/关联线/全部折叠/全部展开/主题）。
 - [ ] **2.7** 小地图 left16/bottom56、184×118、内缩 10；缩略块按状态配色、最小 2px、`data-node-id`；视口矩形 accent 1.5px + 10% 填充、最小 8px、不越出圆角。点/拖小地图 → 视口中心对齐。
-- [ ] **2.8** 图例 left16/bottom16、在小地图**下方**（间距 14）、gap10、可折行：`运行中 · 就绪 · 完成 · 过期 · 受阻 ‖ 上游（单线 amber） · 下游（双线 accent） · 兄弟（虚线 violet）`。
+- [ ] **2.8** 图例 left16/bottom16、在小地图**下方**（间距 14）、gap10、可折行：`运行中 · 就绪 · 完成 · 过期 · 受阻 · 待人工 · 停滞 ‖ 上游（单线 amber） · 下游（双线 accent） · 兄弟（虚线 violet）`。
 - [ ] **2.9** 提示条水平居中/bottom18 静态不可点；通知 toast right16/bottom124 起，`role=status`，与提示条是两个元素。
 - [ ] **2.10** 缩放条 right16/bottom16：缩小/百分比/放大/居中/适应；面板打开时被面板盖住（已知取舍，快捷键仍可用）。
-- [ ] **2.11** 卡片视觉：类型图标 22（svg 13、色调底）、标题 13.5/18 两行截断、意图 11/15 两行截断、状态点 8×8；meta 行 `类型 · 执行者 · 状态[· elapsed]`；容器 5px 进度条 + `done/total`；metrics 非 `0/n` 时 amber；容器徽章/叶子徽章按数据出现。
-- [ ] **2.12** 与冻结原型对照：并排打开 `docs/superpowers/mocks/orchestrator-ui.html` 与实机画布，对比 16 类元素（stage/项目卡/工具条/卡片/胶囊/连线/参考线/小地图/图例/提示条/toast/缩放条/面板/FAB/菜单/快捷键浮层）位置/尺寸/颜色无肉眼可见偏差（spec §11.15 白名单与 6 处已批准修正除外）。
+- [ ] **2.11** 卡片视觉：类型图标 22（svg 13、色调底）、标题 13.5/18 两行截断、意图 11/15 两行截断、状态点 8×8；meta 行 `kind[·cat] · 执行者 · 状态[· elapsed]`；容器 5px 进度条 + `done/total`；metrics 非 `0/n` 时 amber，叶子显示 `尝试 x/y`、`停滞 20m`、`上次：失败原因`；容器显示 `停滞 n`/`待人工 n`；容器徽章/叶子徽章按数据出现。
+- [ ] **2.12** 与冻结原型对照：并排打开 `docs/superpowers/mocks/orchestrator-ui.html` 与实机画布，对比 16 类元素（stage/项目卡/工具条/卡片/胶囊/连线/小地图/图例/提示条/toast/缩放条/面板/FAB/菜单/快捷键浮层/待人工横幅）位置/尺寸/颜色无肉眼可见偏差（spec §11.15 白名单与 6 处已批准修正除外）。
 
 ## 3. 卡片高度自适应 / 折叠胶囊 / 动作行不裁（冻结红线）
 
@@ -137,16 +137,17 @@
 - [ ] **12.7** 对比度：正文 ≥4.5:1、大字 ≥3:1、非文本 ≥3:1（用 DevTools 取色或对比度工具抽查 `text-3`/amber/面板文字），暗色同样抽查。
 - [ ] **12.8** `prefers-reduced-motion` 打开后：卡片/面板 160ms 过渡、pulse 1.8s、spinner 0.8s、进度 300ms 全关（系统设置模拟即可）。
 
-## 13. DX（`window.orchestratorUI` 0.4.0）
+## 13. DX（`window.orchestratorUI` 0.5.0）
 
 控制台逐条执行（先选中一个节点；没画布时也应返回固定形状不抛）：
 
 ```js
-orchestratorUI.version                       // '0.4.0'
-orchestratorUI.getSurface()                  // {surface:'main.panel', open:true, entry:'sidebar.panellist', panelKey:'orchestrator'}
+orchestratorUI.version                       // '0.5.0'
+orchestratorUI.getSurface()                  // {surface:'main.panel', open:true, entry:'sidebar.panellist', panelKey:'orchestrator', depthGuides:false, strongReminder:true}
 orchestratorUI.state()                       // 含 surface/open/collapsed/tab/dataPhase/nodeCount/errorCount/canvas
+orchestratorUI.getReminders()                // {waiting:[{id,title,reason}], stalled:[{id,title}], bannerVisible}
 orchestratorUI.getPanel()                    // {surface:'main.panel', nativeChat:true, approval:'placeholder', permission:'pinned', ...}
-orchestratorUI.getNodes()                    // 节点快照（含 level/collapsed/deps；不含会话 id）
+orchestratorUI.getNodes()                    // 节点快照（含 level/collapsed/deps/status；不含会话 id）
 orchestratorUI.getNodeState('<node-id>')     // {state,selected,rel,level,collapsed,hasChildren}
 orchestratorUI.select('<node-id>', 'detail') // {ok:true,nodeId,tab:'detail'}
 orchestratorUI.select('<node-id>', {focus:false}) // 不抢输入框焦点

@@ -8,7 +8,7 @@
  * 映射规则：
  *   - `title` ← `node.name`，`parent` ← `node.parentId`（父节点不存在的孤儿降级为根）；
  *   - `status` 用原型视觉档位（draft/ready/running/blocked/stale/done），`statusText` 保留
- *     真实中文状态（例如 `awaiting-human` → 视觉 `stale`，文案仍是「待审批」）；
+ *     真实中文状态（例如 `awaiting-human` → 视觉 `stale`，文案仍是「待人工」）；
  *   - `deps` ← `edges` 中 `type === 'depends'` 且 `edge.to === node.id` 的 `edge.from`
  *     （即上游依赖；原型用它画虚线并计入「上游 / 下游」指标）；
  *   - `acc` ← `acceptance.length`，`files` ← `scope.length`（原型卡片指标）；
@@ -54,7 +54,7 @@ export function canvasStatusText(status) {
     case 'running': return '运行中'
     case 'blocked': return '受阻'
     case 'failed': return '失败'
-    case 'awaiting-human': return '待审批'
+    case 'awaiting-human': return '待人工'
     case 'stale': return '过期'
     case 'done': return '完成'
     case 'draft': return '草稿'
@@ -126,6 +126,8 @@ export function canvasLeafMetricItems(node, upstreamCount) {
   if (typeof source.attempts === 'string' && source.attempts !== '') {
     items.push({ label: '尝试', value: source.attempts, tone: source.attempts.startsWith('0') ? '' : 'warn' })
   }
+  if (source.stalled === true) items.push({ label: '停滞', value: '20m', tone: 'warn' })
+  if (typeof source.lastFail === 'string' && source.lastFail !== '') items.push({ label: '上次', value: source.lastFail, tone: 'err' })
   return items
 }
 
@@ -208,6 +210,11 @@ export function adaptCanvasNodes({ nodes, edges } = {}) {
       title: typeof node.name === 'string' ? node.name : node.id,
       status: canvasStatusOf(node.status),
       statusText: canvasStatusText(node.status),
+      // v0.5：保留 host 真实状态，供 awaiting-human 强提醒与卡片专属样式使用（视觉档位仍走 status）。
+      hostStatus: typeof node.status === 'string' ? node.status : 'draft',
+      ...(typeof node.attempts === 'string' ? { attempts: node.attempts } : {}),
+      ...(node.stalled === true ? { stalled: true } : {}),
+      ...(typeof node.lastFail === 'string' ? { lastFail: node.lastFail } : {}),
       intent: typeof node.intent === 'string' ? node.intent : '',
       exec: canvasExecutorLabel(node.executor),
       level: levelOf(node.id),

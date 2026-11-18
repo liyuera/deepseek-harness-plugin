@@ -1,5 +1,5 @@
 /**
- * DX 调试 API 工厂（P1 Task 7，spec §11.16 / 计划 Task 7 的 0.4.0 子集）。
+ * DX 调试 API 工厂（P1 Task 7，spec §11.16 / §11.18 的 0.5.0 子集）。
  *
  * 产物挂到 `window.orchestratorUI`——唯一的 window 调试入口（P1 收尾已删除
  * `__orchP1`/`__orchP0`/`__orchU5` 旧别名）。
@@ -13,7 +13,7 @@
  */
 
 /** DX 契约版本（与 spec §11.16 的 `window.orchestratorUI` 版本对齐）。 */
-export const ORCHESTRATOR_UI_VERSION = '0.4.0'
+export const ORCHESTRATOR_UI_VERSION = '0.5.0'
 
 /** 六态名（画布视觉档位之外的 host 状态全集，调试时对照用）。 */
 export const DX_STATES = Object.freeze([
@@ -80,7 +80,31 @@ function runAction(deps, name) {
 }
 
 /**
- * 构造 `window.orchestratorUI`（0.4.0）。
+ * v0.5：从节点数组派生强提醒（不依赖画布是否可见；折叠子树也计入）。
+ *
+ * @param {Array<object>|null|undefined} nodes host 节点数组
+ * @returns {{waiting: Array<{id: string, title: string, reason: string}>, stalled: Array<{id: string, title: string}>, bannerVisible: boolean}}
+ */
+export function remindersOf(nodes) {
+  const waiting = []
+  const stalled = []
+  for (const node of Array.isArray(nodes) ? nodes : []) {
+    if (node === null || typeof node !== 'object') continue
+    const title = typeof node.name === 'string' && node.name !== ''
+      ? node.name
+      : typeof node.title === 'string' && node.title !== ''
+        ? node.title
+        : String(node.id)
+    if (node.status === 'awaiting-human') {
+      waiting.push({ id: String(node.id), title, reason: typeof node.waitFor === 'string' ? node.waitFor : '' })
+    }
+    if (node.stalled === true) stalled.push({ id: String(node.id), title })
+  }
+  return { waiting, stalled, bannerVisible: waiting.length > 0 }
+}
+
+/**
+ * 构造 `window.orchestratorUI`（0.5.0）。
  *
  * 依赖集合（全部可选，缺席时 API 仍保持稳定形状）：
  *   - 读：`state()` / `panel()` / `surface()` / `selected()` / `view()` / `nodes()` / `nodeState(id)` / `measure()`
@@ -112,13 +136,15 @@ export function createOrchestratorUI(deps) {
     backToConversation() {
       return runAction(sources, 'backToConversation')
     },
-    /** 承载面快照：`{surface, open, entry, panelKey}`。 */
+    /** 承载面快照：`{surface, open, entry, panelKey, depthGuides, strongReminder}`。 */
     getSurface() {
       return {
         surface: 'main.panel',
         open: false,
         entry: 'sidebar.panellist',
         panelKey: 'orchestrator',
+        depthGuides: false,
+        strongReminder: true,
         ...readObject(sources, 'surface'),
       }
     },
@@ -167,7 +193,11 @@ export function createOrchestratorUI(deps) {
     },
     /** 状态快照（含宿主/画布/面板静态字段，不暴露会话 id）。 */
     state() {
-      return { version: ORCHESTRATOR_UI_VERSION, ...readObject(sources, 'state') }
+      return {
+        version: ORCHESTRATOR_UI_VERSION,
+        ...readObject(sources, 'state'),
+        reminders: remindersOf(readValue(sources, 'nodes', [])),
+      }
     },
     /** 面板快照：`surface/nativeChat/approval/open/collapsed/tab/node`。 */
     getPanel() {
@@ -187,6 +217,10 @@ export function createOrchestratorUI(deps) {
     getNodes() {
       const value = readValue(sources, 'nodes', null)
       return Array.isArray(value) ? value : []
+    },
+    /** v0.5：待人工/停滞强提醒（`{waiting, stalled, bannerVisible}`）。 */
+    getReminders() {
+      return remindersOf(readValue(sources, 'nodes', []))
     },
     /** 单节点 state/rel/selected 三轴（未知 id null）。 */
     getNodeState(id) {

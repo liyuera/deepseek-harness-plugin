@@ -1,7 +1,7 @@
 # 编排台 DETAIL（P1 实现说明）
 
 > 面向实现者/评审者。用户入口、安装与限制见 [README.md](README.md)；冻结设计见
-> `docs/superpowers/specs/2026-11-17-orchestrator-design.md` v0.4.0；验收清单见
+> `docs/superpowers/specs/2026-11-17-orchestrator-design.md` v0.5.0；验收清单见
 > `docs/superpowers/plans/2026-11-18-orchestrator-p1-acceptance.md`。
 
 ## 1. 半边与模块

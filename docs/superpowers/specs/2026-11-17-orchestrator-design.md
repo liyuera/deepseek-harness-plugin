@@ -1,9 +1,9 @@
 # 编码长任务编排系统（Orchestrator）设计
 
-> **状态**：v0.4.0（U5 方案同步，2026-11-18；取代 v0.3.1；P1 计划的输入）
+> **状态**：v0.5.0（节点契约 / 能力 / 确定性状态机，2026-11-18；取代 v0.4.0；P1 收尾 + P2 拆解/执行计划的输入）
 > **日期**：2026-11-17
 > **评审依据**：[2026-11-17-orchestrator-review.md](docs/superpowers/specs/2026-11-17-orchestrator-review.md)（105 条原始发现 → 45 条去重结论）
-> **冻结的 UI 契约**：`docs/superpowers/mocks/orchestrator-ui.html`（原型 **v0.4.0**，含 `window.orchestratorUI` 0.4.0 契约）+ 截图 `shot-orchestrator-v04-open.jpg`（面板打开/对话 tab）、`shot-orchestrator-v04-collapsed.jpg`（收起 FAB）、`shot-orchestrator-v04-detail.jpg`（详情 tab/审批占位）、`shot-orchestrator-v04-dark.jpg`（暗色）；画布几何/卡片/关系/低缩放/浅色等未受 U5 影响的冻结细节仍以 v0.3.0 七张截图（`shot-orchestrator-v03-focus.jpg` 选中/关系/动作行、`-deselected.jpg` 空白取消、`-lowzoom.jpg` 低缩放降级、`-states.jpg` 六态/快捷键、`-light.jpg` 浅色对比度、`-downstream.jpg` 下游双线、`-container-actions.jpg` 容器动作行/胶囊）为准。§11 是原型的文字转写，冲突以原型为准并回写本节
+> **冻结的 UI 契约**：`docs/superpowers/mocks/orchestrator-ui.html`（原型 **v0.5.0**，含 `window.orchestratorUI` 0.5.0 契约）+ 截图 `shot-orchestrator-v05-open.jpg`（默认/对话 tab）、`shot-orchestrator-v05-human.jpg`（awaiting-human 强提醒/详情）、`shot-orchestrator-v05-stalled.jpg`（停滞/attempt/失败原因）。v0.5 只改了画布语义与节点徽标，**U5 的覆盖层/悬浮面板/原生 Chat 外观仍以 v0.4.0 四张截图**（`shot-orchestrator-v04-open.jpg`、`-collapsed.jpg`、`-detail.jpg`、`-dark.jpg`）为准；画布几何/卡片/关系/低缩放/浅色等未被 v0.5 改动的冻结细节仍以 v0.3.0 七张截图（`shot-orchestrator-v03-focus.jpg` 选中/关系/动作行、`-deselected.jpg` 空白取消、`-lowzoom.jpg` 低缩放降级、`-states.jpg` 六态/快捷键、`-light.jpg` 浅色对比度、`-downstream.jpg` 下游双线、`-container-actions.jpg` 容器动作行/胶囊）为准。§11 是原型的文字转写，冲突以原型为准并回写本节
 > **目标运行环境**：DeepSeek Harness 0.2.2-rc.2（desktop profile）；事实依据为本机 `app.asar` 解包源码与运行实例实测
 > **插件位置**：`deepseek-harness-plugin/orchestrator/`；npm 包名 `@liyuera/dsh-orchestrator`；界面名「编排台」
 > **参考实现**：`bug-workflow/`（子代理 + storageDomain + 路由）、`code-review/`（preset 只读子代理 + tools.guard + 结构化输出）、`mr-loop/`（宿主只读聚合 + 轮询）、官方 `dsh-client-ui-subagent/`（子会话聊天参照）、`dsh-client-ui-trajectory/`（composer overlay 参照）
@@ -57,6 +57,18 @@
 > 7. **未验证项**：overlay 与其它宿主浮层的 z-index、多实例内存与焦点互扰、关闭覆盖层后节点会话的继续运行策略——见 §16 与 findings U5。
 > 8. **P1 计划需相应重排**：P1 的「画布 + 右栏对话 pane（E）」改为「`shell.overlay` 画布 + 悬浮面板原生 Chat + 详情 tab」；P2 审批接 `sys:plan-approval-v*`，P1 详情 tab 先只读 + 审批动作占位。
 
+> **v0.5.0（2026-11-18）：节点契约 / 能力 / 确定性状态机**（用户裁定；原型 v0.5.0 与截图已同步）
+> 1. **深度≠语义**：删除「项目/阶段/泳道/任务」层级刻度。树深度只决定布局缩进，不决定节点身份；阶段可以嵌套阶段，任意容器可以继续往下拆。泳道不再是一种固定层级。
+> 2. **kind = 职能契约**：kind 收敛为 `project / phase / task / review / gate / human` 六种；交付物类别（接口/页面/组件/迁移/契约/测试/联调/文档/修复…）降级为 `task.cat` 标签，只影响预设、工具面、图标与展示，不参与行为分派。旧 25 种 kind 的迁移映射见 §6.3。
+> 3. **每个节点都有会话**：project 主控、phase 管理（人工介入改阶段任务的入口）、task 执行、review 独立评审、gate 校验、human 等待人工输入；容器会话懒创建。
+> 4. **能力模型**：kind 绑定默认能力；能力带作用域与可委托性，按祖先链继承且只能收窄；运行期支持 `grant`/`revoke`（可扩权，但必须由拥有该能力且可委托的授权者发起，敏感能力不可委托）。`project.restart` 结构性禁止下沉到 task。能力必须落在工具/API、沙箱与 git ref 审计上，不能只写提示词。
+> 5. **确定性状态机**：状态只能由引擎按会话生命周期事件、验收结果与恢复对账写入；模型只能提交 `claim`（声明 + 证据）。节点一经派发必须落终态，看门狗兜底。task 完成率不达标 → 同一会话继续（结构化 continuation），最多 5 轮；验收轮次耗尽 → `awaiting-human` 并强提醒。
+> 6. **超时不判 failed**：改租约/心跳，默认停滞窗口 20 分钟；无活动 → `stalled` → 自检 ping → phase 会话/人工决策；墙钟/token 预算耗尽 → `awaiting-human`。长任务可用 `expectedDuration`/checkpoint 延长。只有客观失败（崩溃重试耗尽、验收轮次耗尽后的裁定、显式失败、越权）才 failed。
+> 7. **崩溃重试 4 次 attempt**：初次 + 3 次重试；三次重试都失败 → `failed(crash)` 并上报 phase。崩溃重试与验收轮次分开计数。引擎重启/崩溃恢复时，未完成任务优先 resume/重连继续，不因引擎重启判死。
+> 8. **环境申请**：分支/worktree 默认由 phase 预分配（`env.allocate`），任务一般无需申请；例外申请按「scope 内自动批 → 超范围 phase 会话批 → 敏感转人工」三层处理。拒绝只让任务 `blocked(env-denied)` 并升级，不自动映射为 task failed、不消耗崩溃重试预算。
+> 9. **UI v0.5**：去层级刻度；节点卡片显示 attempt 序号与最近失败原因，运行中无心跳显示「停滞」，awaiting-human 用画布顶部 `role=alert` 横幅 + 面板警示条 + 红色徽标三重强提醒（折叠子树里的待人工也计入）；详情补「位置（面包屑）/ 能力（capability）/ 环境」。
+> 10. **待实现边界**：§6 的 kind 收敛与能力表是 P2 拆解/执行引擎的契约；P1 已交付的画布先兼容旧 kind，按 §6.3 映射显示，不阻塞验收。
+
 ## 0. 已确认的产品选择
 
 | 决策点 | 选择 | 决策来源 |
@@ -69,11 +81,11 @@
 | 详情/审批承载 | **悬浮面板「详情」tab**：节点详情 + 唯一审批面（P2 接 `sys:plan-approval-v*`；P1 先只读 + 审批动作占位） | U5 |
 | 安全基线 | **全套**：`connection.fetch` + 启动期 bearer + `expectedVersion` CAS + 显式 pin `workspace-write`（`session.append('sandbox/mode')`）+ checks 审批冻结 + 基线证据 + 禁 innerHTML | D3/D5 + P0-4 |
 | 界面形态 | **画布 = 覆盖层**：无限画布以 `shell.overlay` 全屏覆盖内容区，关闭后回到原生会话；侧栏会话历史与顶栏保持宿主原样（位于覆盖层之下） | U5 + 冻结 UI |
-| UI 冻结 | 视觉与交互以原型 **v0.4.0** 为准（§11 为文字转写；画布视觉与 v0.3.0 相同，仅增 `data-surface`/原生 Chat 徽标/「返回对话」/审批占位标记）；实现只补原型未画到的面（§11.15），并执行 6 处已批准的修正 | D4 + 评审 + U5 |
+| UI 冻结 | 视觉与交互以原型 **v0.5.0** 为准（§11 为文字转写；U5 覆盖层/悬浮面板/原生 Chat 外观沿用 v0.4.0，画布 v0.5 去层级刻度、改 kind[·cat] 展示、加 attempt/停滞/待人工强提醒）；实现只补原型未画到的面（§11.15），并执行 6 处已批准的修正 + §11.18 的 v0.5 修订 | D4 + 评审 + U5 + v0.5 |
 | 多实例 | **已验证的扩展能力**：U5 真机 3 张卡片同屏 3 份原生 Chat；v1 产品形态是**单悬浮面板**，不做多面板 UI | U5 真机 |
 | 首版范围 | **完整内环**：拆解 + 画布 + 节点会话 + 波次执行（含基础影响传播） | v0.1 |
 | 代码落地 | **主工作区 + 写范围冲突串行**（不做 worktree 隔离） | v0.1 |
-| 类型粒度 | **完整 25 种**，v1 启用 17 种，其余 8 种实验性 | v0.1 |
+| 类型粒度 | **v0.5 收敛为 6 种 kind**（project/phase/task/review/gate/human）+ task 的 cat 交付物标签；不再使用 25 种 kind 与 L0–L4 层级（§6） | v0.5 |
 | 预算口径 | attempts + 活跃时长 + **token/费用**三层；`maxActiveSubagents` 读运行实例（本机 20） | 评审 S5/M12 |
 | 端到端验收 | 在本插件仓库里新增一个小插件作为真实需求 | v0.1 |
 
@@ -118,8 +130,8 @@
 | 项目 Project | 一棵任务树 + 设置 + 证据，绑定一个工作区目录 |
 | 驱动会话 Driver session | 当前负责拆解/判断/处理门禁的 DSH 会话；同一项目同一时刻只有一个驱动租约 |
 | 节点 Node | 树上的一个任务/产物/检查/门禁；分容器节点与叶子节点 |
-| 节点会话 Node session | 每个节点自己的 DSH 子会话（`activeSessionId`）；只创建一次、持久存在；承载该节点的执行、对话与证据 |
-| Attempt | 节点会话上的**一个 turn**（一次执行尝试），记录触发方式、规格版本、session/turn 区间、结果与证据 |
+| 节点会话 Node session | 每个节点自己的 DSH 子会话（`activeSessionId`）；**所有 kind 都有会话**（project/phase 容器会话懒创建）；只创建一次、持久存在；承载该节点的执行、对话与证据 |
+| Attempt | 节点的一次**派发尝试**：可含多个 turn（验收不达标时在同一会话继续，不新增 attempt），记录触发方式、规格版本、session/turn 区间、claim、验收结果、证据与 attempt 序号；崩溃重试才开新 attempt（初次 + 3 次，共 4 个） |
 | 基线快照 Baseline | 派发前用**纯 Node 遍历 + 逐文件内容 hash** 生成的排序清单快照（`baselineId = sha256(sort([path\0hash]))`；无 git index/tree/子进程），用于判定越界与归属；`.git` 只 hash `config`、`hooks/` 清单、`info/exclude` |
 | 画布 Canvas | 编排台的无限画布：从左到右的拆解树 + 关系高亮 + 小地图/图例；v0.4.0 起以 `shell.overlay` 全屏覆盖层承载（不是 `conversation.view`） |
 | 面板 Panel | 节点对话的悬浮面板：right16/top70/bottom16、宽 404、圆角 14；头部 + 「对话 / 详情」双 tab；可收起到右下 FAB。v0.4.0 起「对话」tab 为 100% 原生 DSH Chat |
@@ -228,13 +240,15 @@
 | --- | --- | --- |
 | `id` | string | 项目内唯一 slug（`[a-z][a-z0-9-]{1,40}`）；系统节点用 `sys:` 前缀保留 |
 | `parentId` | string \| null | 根为 null |
-| `kind` / `subtype` | enum / string | 25 种类型，见第 6 节；`contract` 有子类型 |
+| `kind` | enum | v0.5 六种：`project` `phase` `task` `review` `gate` `human`，见 §6.2；旧 25 种按 §6.3 迁移 |
+| `cat` | string \| null | 仅 task 的交付物类别（`spec/decision/contract/api/page/component/migration/integration/test/doc/bugfix`）；只影响预设/工具面/展示，不参与行为 |
+| `capabilities` | object | 有效能力快照 + 来源（kind 默认/祖先授予）；由引擎计算，agent 不可直接写 |
 | `system` | boolean | 系统生成节点（`plan-approval`、自动 `bugfix`、升级 `gate`）；V 校验单独处理 |
 | `title` / `intent` | string | 标题 / 这个节点要达成什么（1–5 句） |
 | `acceptance` | string[] | 可验收条目（≥1，叶子必填） |
 | `scope` | string[] | 写范围 glob（相对工作区）；只读类为空；**human-only** |
 | `readOnly` | boolean | 只读节点（设计/验证类） |
-| `executor` | enum | `orchestrator` `worker` `verifier` `system` `human`，默认由 kind 决定 |
+| `executor` | enum | v0.5 由会话角色与 `cat` 预设决定（planner/worker/verifier/runner/gate/human）；不再作为 agent 可自由修改的独立字段 |
 | `gate` | enum | `none` `human`；`human` 表示完成前必须人工确认；**human-only** |
 | `freezeState` | enum | `none` `pending` `frozen`（仅 contract：冻结后消费方可开工；修改进入 pending） |
 | `frozenVersion` | number \| null | 当前冻结的产物版本 |
@@ -370,102 +384,134 @@ Attempt = {
 | `approval` | `{tokenTtlMs: 86_400_000}` | 客户端通道 bearer 生命周期 |
 | `experimentalKinds` 🔒 | `false` | 是否允许创建实验性类型 |
 
-## 6. 节点类型体系
+## 6. 节点类型体系（v0.5：职能契约，不是层级）
 
-### 6.1 结构类（容器，必须继续拆）
+> v0.5 取代 v0.4 的 §6.1–§6.9：删除 L0–L4 粒度与「泳道」固定层级；kind 只描述职能，交付物类别降级为 `task.cat`。
 
-| kind | 中文 | 做什么 | 执行者 | 粒度 | v1 |
-| --- | --- | --- | --- | --- | --- |
-| `project` | 项目 | 根：目标、约束、交付定义 | — | L0 | ✅ |
-| `phase` | 阶段/里程碑 | 交付阶段；阶段末天然门禁 | — | L1 | ✅ |
-| `stream` | 泳道 | 纵向工作流：数据库/后端/管理端/移动端/测试/交付 | — | L1/L2 | ✅ |
-| `module` | 模块 | 业务域边界（用户/订单/支付） | — | L2 | ✅ |
-| `feature` | 功能 | 一个可验收的用户能力 | — | L2/L3 | ✅ |
+### 6.1 原则
 
-### 6.2 设计类（叶子，只读产物）
+1. **深度只是结构**：`parentId` 决定树的形状与画布缩进；任何容器都可以含同类容器（阶段套阶段），不存在「第 N 层一定是某类节点」的语义。建议容器嵌套软限 5 层，超出由计划校验提示，不硬禁。
+2. **kind 决定契约**：会话角色、默认能力、子节点约束、进度来源、重试语义、终态写权，全部由 §6.2 的 kind 契约表决定。
+3. **所有节点都有会话**（§6.5）：容器会话负责管理/汇总/人工介入，执行会话负责干活；会话不改变引擎对状态的最终写权。
+4. **交付物类别不参与行为**：`cat` 只用于预设、工具面、图标、筛选与展示；同 kind 不同 cat 的节点，状态机与能力规则完全相同。
+5. **权限决定能做什么**：能力必须落在工具/API、沙箱与 git ref 审计上（§6.4），不能只靠提示词。
 
-| kind | 中文 | 做什么 | 执行者 | 粒度 | v1 |
-| --- | --- | --- | --- | --- | --- |
-| `spec` | 规格 | 需求/验收标准/边界/非目标 | orchestrator | L2/L3 | ✅ |
-| `decision` | 决策 | ADR：选项、结论、理由；open 时阻塞下游 | orchestrator | L2 | ✅ |
-| `contract` | 契约 | 跨泳道接口：`db_schema` / `api_spec` / `event_schema` / `component_api` / `route_map` | orchestrator | L2/L3 | ✅ |
-| `research` | 调研 | 限时技术验证/代码勘察，产出报告 | worker（只读） | L3 | 实验 |
+### 6.2 kind 契约表
 
-### 6.3 实现类（叶子，写代码）
+| kind | 中文 | 会话职责 | 默认能力 | 可被授予 | 可含子节点 | 进度来源 | 重试 / 终态 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `project` | 项目 | 主控：目标、拆解、整体重试 | `project.restart`、`node.create`、`node.assign`、`env.allocate` | — | phase / task | 子节点聚合 | `project.restart` 只能由项目会话或人发起；终态由引擎写 |
+| `phase` | 阶段 | 管理：汇总、派发、子树重试、环境分配；**人工介入入口** | `node.create`、`phase.retry_subtree`、`progress.aggregate` | `env.allocate`、`git.branch.create`(scope)、沙箱等级 | phase / task / review / gate / human | 子节点聚合 | `retry_all` / `retry_subtree` 只下发通知，不新建节点；终态由引擎写 |
+| `task` | 任务 | 执行：干活、报进度、接收验收反馈 | `task.run`、`task.retry`、`session.restart`、`code.write`(scope)、`evidence.report` | `env.request`、受限分支前缀、额外工具组 | 无（叶子） | 自身状态机；心跳百分比只做 UI，不参与 done 判定 | 新 attempt 重开会话或 resume；旧 attempt 证据留档 |
+| `review` | 评审 | 独立评审：只读、结构化 findings | `review.reject`、`evidence.read` | — | 无 | 评审结论 | 新 attempt；不得与被评审任务共用会话 |
+| `gate` | 门禁 | 校验/审批：引擎 checks 或人工确认 | `gate.verify`、`evidence.read` | 人工审批权 | 无 | checks 结果 / 人工决定 | 重跑 checks 或重新请人 |
+| `human` | 人工 | 等待人工输入/决策 | `human.decide` | — | 无 | 人工回复 | 保持 `awaiting-human` 直到人处理 |
 
-| kind | 中文 | 做什么 | 执行者 | 粒度 | v1 |
-| --- | --- | --- | --- | --- | --- |
-| `api` | 接口 | 一个后端接口：路由、DTO、校验、权限、错误码、文档 | worker | L3 | ✅ |
-| `service` | 服务 | 多接口共享的领域逻辑/数据访问 | worker | L3 | 实验 |
-| `migration` | 迁移 | 表/索引/迁移脚本（可回滚） | worker | L3 | ✅ |
-| `page` | 页面 | 一个路由页面（默认不拆） | worker | L3 | ✅ |
-| `section` | 区块 | 大页面拆出的区块/复杂表单/表格区 | worker | L4 | 实验 |
-| `component` | 组件 | 跨页面复用 ≥2 处的通用组件 | worker | L3/L4 | ✅ |
-| `logic` | 逻辑复用 | hook/composable/store/api-client/utils | worker | L3 | 实验 |
-| `integration` | 联调 | 前端接真实接口、mock→real、端到端打通 | worker | L3 | ✅ |
+- **容器/叶子**由「可含子节点」列决定，不再由 kind 名单硬编码；task / review / gate / human 为叶子。
+- `project.restart` 不可委托，只有 project 会话或人能直接触发；task 无论怎么配置都拿不到（能力层面拒绝，见 §6.4）。
+- **phase 的 agent 会话同时是控制面**：人可以在面板里跟它对话，修改本阶段任务、扩权、批准环境、决定重试；控制操作走 `orch_node` + 能力检查，节点终态仍由引擎校验后写。
+- 运行中 task 需要拆分时，**不自己建子节点**：上报「需拆分」事件，由引擎/phase 会话插入节点并重新派发。
 
-### 6.4 验证类（叶子，独立上下文）
+### 6.3 task.cat（交付物类别）
 
-| kind | 中文 | 做什么 | 执行者 | 粒度 | v1 |
-| --- | --- | --- | --- | --- | --- |
-| `test` | 测试 | 宿主按配置执行目标节点的测试命令 | system | L3 | ✅ |
-| `review` | 评审 | 代码/设计评审，独立上下文，只报可证实问题 | verifier | L3 | ✅ |
-| `acceptance` | 验收 | 人工按验收标准逐条核对 | human | L3 | 实验 |
-| `audit` | 审计 | 跨节点一致性（契约符合、命名/规范、组件复用） | verifier | L3 | 实验 |
+| cat | 中文 | 默认预设 / 工具面 | 典型产出 |
+| --- | --- | --- | --- |
+| `spec` | 规格 | planner（只读） | 需求、验收、边界、非目标 |
+| `decision` | 决策 | planner（只读） | ADR：选项、结论、理由 |
+| `contract` | 契约 | planner（只读） | db_schema / api_spec / event_schema / component_api / route_map |
+| `api` / `page` / `component` / `migration` | 接口/页面/组件/迁移 | worker（读写，scope 受限） | 代码、迁移、测试 |
+| `integration` | 联调 | worker | 真实接口联调、端到端打通 |
+| `test` | 测试 | runner（宿主执行 checks） | 测试命令结果、报告 |
+| `doc` | 文档 | worker（只读或受限写） | README、交接、API 文档 |
+| `bugfix` | 修复 | worker（继承 target 的 scope） | 最小修复 diff |
 
-`test` 由宿主执行命令（不消耗子代理）；`review`/`audit` 用只读 verifier 子代理；`acceptance` 是人工核对。
+**旧 kind → v0.5 迁移映射**（P1 已有数据按此映射显示；P2 新计划只允许输出 v0.5 组合）：
 
-### 6.5 人工类（叶子，只有人能推进）
+| v0.4 kind | v0.5 |
+| --- | --- |
+| `project` | `project` |
+| `phase` / `stream` / `module` / `feature` | `phase`（标题、顺序保留；`stream` 不再有特殊语义） |
+| `spec` / `decision` / `contract` / `doc` / `research` | `task(cat=spec/decision/contract/doc/spec)`；research 用 task + 只读标签 |
+| `api` / `page` / `component` / `migration` / `integration` / `bugfix` | `task(cat=对应类别)` |
+| `test` | `task(cat=test)`；需要独立校验上下文时用 `gate` |
+| `review` / `audit` | `review` |
+| `gate` / `release` | `gate`；纯人工确认用 `human` |
+| `human` / `acceptance` | `human` |
 
-| kind | 中文 | 做什么 | 执行者 | 粒度 | v1 |
-| --- | --- | --- | --- | --- | --- |
-| `gate` | 门禁 | 计划批准、契约冻结、发布前确认、破坏性变更审批 | human | 任意 | ✅ |
-| `release` | 发布 | 提交/部署/交付（v1 只做记录与提醒） | human | L3 | 实验 |
+### 6.4 能力与权限
 
-### 6.6 其它
+**能力清单与作用域**：
 
-| kind | 中文 | 做什么 | 执行者 | 粒度 | v1 |
-| --- | --- | --- | --- | --- | --- |
-| `bugfix` | 修复 | 由失败/评审问题自动派生，带 target，写范围与目标一致 | worker | L4 | ✅ |
-| `doc` | 文档 | README/交接/API 文档 | worker | L3 | 实验 |
+| 能力 | 说明 | 默认授予 | 可委托 | 作用域 |
+| --- | --- | --- | --- | --- |
+| `project.restart` | 整个项目重开 | project | **否** | project |
+| `node.create` / `node.assign` | 建子节点 / 派发 | project、phase | 是 | 自己的子树 |
+| `phase.retry_subtree` / `retry_all` | 重试 failed 子树 / 整段 | phase | 是 | 自己的子树 |
+| `task.run` | 启动 attempt | task | 是 | 自己的节点 |
+| `task.retry` | 重开 attempt | task | 是 | 自己的节点 |
+| `session.restart` | 重开会话 | task、review | 是 | 自己的会话 |
+| `code.write` | 写代码 | task | 是 | 分配的 worktree 路径 |
+| `git.commit` | 提交 | task | 是 | 分配的分支 |
+| `env.allocate` | 建分支/worktree 并分配 | project；phase 需显式开启 | 是 | repo + branchPrefix |
+| `git.branch.create` | 建分支 | 仅持有 `env.allocate` 者 | 是 | branchPrefix |
+| `evidence.report` | 提交证据/声明 | task | 是 | 自己的节点 |
+| `gate.verify` | 验收判定 | gate | 否 | 目标节点 |
+| `review.reject` | 评审驳回 | review | 是 | 被评审节点 |
+| `human.decide` | 人工决定 | human | 否 | 自己的节点 |
 
-### 6.7 正交属性
+**继承与授予**：
 
-- **容器/叶子**：结构类 5 种是容器；其余 20 种是叶子。容器必须有子节点且不能有写范围；叶子不能有子节点。
-- **执行者**：`orchestrator`（主 agent 自己产出，用 `orch_node` 存证）、`worker`（子代理执行）、`verifier`（只读子代理）、`system`（宿主直接执行，如跑测试命令）、`human`。
-- **门禁**：`gate: human` 的节点必须经 UI 人工批准；agent 工具不能批准。
-- **只读**：设计/验证类 `readOnly: true`，`scope` 为空；其产物存 `artifacts`，不碰代码。
-- **写范围**：实现类必须有 `scope`（glob），且越界写会被宿主在验收时判定违规。
-- **粒度**：L0 项目 → L1 阶段/泳道 → L2 模块/功能/契约 → L3 任务（接口/页面/组件）→ L4 子任务（区块/修复）。
+- `effective(node) = (kind 默认能力 ∪ 祖先前缀授予) ∩ 父节点 effective`；作用域取交集，只能收窄。
+- 运行期支持 `grant` / `revoke`：授权者必须自己拥有该能力且该能力可委托；只能授出自己 effective 的子集（scope 相同或更窄），**可扩权但不能越过授权者的上限**；敏感能力（`project.restart`、超出当前 scope 的 `env.allocate`）转 project 会话或人工批准。所有授予/回收进事件审计，详情页显示授权历史。
+- 工具/API 类能力**实时生效**（每次操作读 effective caps）；沙箱、工作目录、分支这类环境能力在**下一个 attempt** 才生效，UI 必须标注。
+- 强制分层（不能只写提示词）：
+  1. **工具/API 边界**：节点操作、会话重开、环境分配统一走编排器工具，越权直接拒绝；
+  2. **沙箱 + 工作目录隔离**：task 会话固定在分配的 worktree，写范围由 `scope` 约束；
+  3. **git ref 审计**：派发前后快照 refs，配合 `reference-transaction` 钩子限制分支命名空间；越权 ref 判 `failed(violation)` 并清理。原始 shell 仍可能尝试越权，检测与惩罚必须确定性地落在这层，不能依赖模型自觉。
 
-### 6.8 类型默认值（新节点未显式声明时）
+**环境分配（分支 / worktree）**：
 
-| kind | executor | gate | readOnly | freezeState | 必须字段 |
-| --- | --- | --- | --- | --- | --- |
-| project/phase/stream/module/feature | — | phase 默认 human（阶段末自动生成 `sys:phase-gate-*`） | — | none | 标题 |
-| spec/decision/contract/research | orchestrator（research 为 worker） | contract 冻结默认 human | 是 | contract = `pending` | 标题、验收、产物要求 |
-| api/service/migration/page/section/component/logic/integration/doc | worker | 无（bugfix 由策略生成） | 否 | none | 标题、验收、写范围 |
-| test | system | 无 | 是 | none | 标题、验收、`checks[]`、`targetNodeId` 或 `verifies` 边 |
-| review/audit | verifier | 无 | 是 | none | 标题、验收、`targetNodeId` 或 `verifies` 边 |
-| acceptance | human | 无 | 是 | none | 标题、验收（人工核对项） |
-| gate/release | human | human | 是 | none | 标题、验收（人工确认项） |
-| bugfix | worker | 无 | 否 | none | 标题、验收、写范围（默认继承 target 的 scope） |
+- **主路径是预分配**：phase 在创建/派发任务时用 `env.allocate` 分配好 worktree 与分支，写入 `task.env = {worktree, branch, baseRef}`；task 直接使用，默认**没有**直接建分支的能力。
+- **例外路径 `env.request`**：task 提交 `{purpose, branchPrefix, baseRef, reason}`。审批链三层：
+  1. 确定性策略引擎：请求落在已授权 scope 内 → **自动批准**，不打扰人；
+  2. 超出 scope → 最近的、持有 `env.allocate` 的祖先 **phase 会话**审批；
+  3. 敏感请求（受保护分支、跨仓库、扩大 scope）→ 转人工。
+- **拒绝兜底**：返回结构化原因与可修改建议；task 最多修正申请 3 轮。仍然拒绝 → `blocked(env-denied)` 并升级到 phase 会话/人工，由它们决定扩权、换环境、换任务或显式取消；**不映射为 task failed，不消耗崩溃重试预算**，避免「拒 → 自动重试 → 再拒 → failed」死循环。
 
-- 显式字段优先于本表默认值；agent 只能通过 `orch_propose` 修改本表中的 human-only 字段。
-- `checks[]` 与项目 `settings.checks` 都属于 human-only：计划审批时全量冻结，运行期不可被 worker 或主 agent 修改。
+### 6.5 会话职责（每节点一会话）
 
-### 6.9 系统节点（`system=true`）
+| kind | 会话职责 | 创建时机 | 人工介入方式 |
+| --- | --- | --- | --- |
+| `project` | 主控/规划/整体重试/跨阶段协调 | 项目创建时 | 与 project 会话对话 |
+| `phase` | 阶段管理、汇总、派发、子树重试、环境审批；**本阶段的人工入口** | 首次打开或首次管理操作 | 面板里直接对 phase 会话下指令，它用控制工具改子任务 |
+| `task` | 执行任务、上报进度、接收验收反馈 | 首次执行或首次打开 | 与 task 会话对话；改计划需经 phase |
+| `review` | 独立评审，输出结构化 findings | 首次评审 | 只读，不直接改图 |
+| `gate` | 跑 checks / 等人工确认 | 首次校验 | 在详情 tab 审批 |
+| `human` | 等待人工输入 | 节点创建 | 面板对话/详情处理 |
+
+- 所有节点都有会话；容器会话懒创建，避免 200 节点把会话列表撑爆。
+- **gate / review 必须与被校验的 task 使用独立会话**，禁止任务自证。
+- 会话不改变引擎的终态写权：容器会话只能请求状态迁移，由引擎按 §8.10 校验后写入。
+
+### 6.6 正交属性
+
+- **写范围**：写代码的 task 必须有 `scope`（glob），越界由基线证据判定；spec/decision/contract/review/gate 只读，产物进 `artifacts`。
+- **门禁**：`gate` 的 human 审批项只能由 UI/人处理，agent 工具不能批准；`checks[]` 与项目 `settings.checks` 在计划审批时冻结，运行期不可被 worker 或主 agent 修改。
+- **执行者**：由会话角色与预设决定（planner / worker / verifier / runner / human），不再作为独立字段让 agent 自由改。
+- **粒度**：取消 L0–L4 固定语义；拆多深由计划决定，UI 只按树布局显示。
+
+### 6.7 系统节点（`system=true`）
 
 | 生成时机 | id | kind | parent | 其他 |
 | --- | --- | --- | --- | --- |
 | 计划校验通过 | `sys:plan-approval-v<planVersion>` | gate | root | 每次新 planVersion 生成一个新节点；批准后 `done` 并写 `approvedPlanVersion`；旧的置 `canceled(reason=superseded)` |
 | phase 进入执行 | `sys:phase-gate-<phaseId>` | gate | 该 phase | 阶段末人工确认；`settings.phaseGate=false` 时不生成 |
 | 影响传播需门禁 | `sys:gate-<proposalId>` | gate | 变更节点所在容器 | 携带提议摘要与被影响节点列表 |
-| 自动修复 | `sys:bugfix-<nodeId>-<n>` | bugfix | 失败节点的父 | `targetNodeId` = 失败节点，depth 记录在 labels |
+| 自动修复 | `sys:bugfix-<nodeId>-<n>` | task(cat=bugfix) | 失败节点的父 | `targetNodeId` = 失败节点；depth 记录在 labels |
 
-- 系统 id 带版本/序号（`sys:...-v<n>` / `-<n>`），与用户 id 的 `reservedIds` 隔离，不会因删除复用而撞墓碑。
+- 系统 id 带版本/序号，与用户 id 的 `reservedIds` 隔离，不会因删除复用而撞墓碑。
 - 系统节点由宿主生成、不可被工具删除或 patch；V 规则对 `sys:` 前缀单独处理（V18）。
-- 系统节点计入「待审批」统计与画布展示，不参与叶子进度分母；order 一律排在同父末尾；与父节点之间不建 `depends_on`（由宿主直接管理状态）；不参与计划的 V1/V3/V7/V10 校验。
+- 系统节点计入「待人工/待审批」统计与画布展示，不参与叶子进度分母；order 一律排在同父末尾；与父节点之间不建 `depends_on`（由宿主直接管理状态）；不参与计划的 V1/V3/V7/V10 校验。
 
 ## 7. 拆解方法（主 agent playbook）
 
@@ -503,9 +549,9 @@ Attempt = {
 
 ### 7.2 契约与并行
 
-- 跨泳道接口必须先有 `contract` 节点并经人工冻结（`gate`），消费者用 `consumes` 指向它。
+- v0.5 的 `contract` 是 `task(cat=contract)`，冻结由 `gate` 节点/人工确认；跨阶段、跨工作流的接口必须先冻结，消费者用 `consumes` 指向它。
 - 契约冻结后版本化：修改契约 = 影响面计算 + 人工门禁（若有节点在跑或已 done）。
-- 典型并行骨架：`contract` → 同时 `migration` + `api`（后端）与 `page` + `component`（前端，基于 mock）→ `integration` → `test`/`review` → `acceptance`。
+- 典型并行骨架：`task(contract)` → 同时 `task(migration)` + `task(api)`（后端）与 `task(page)` + `task(component)`（前端，基于 mock）→ `task(integration)` → `task(test)` / `review` → `human`（验收确认）。
 
 ### 7.3 计划结构（`orch_plan` 输入）
 
@@ -515,13 +561,13 @@ Attempt = {
   "project": { "title": "…", "brief": "…" },
   "nodes": [
     {
-      "id": "login-api", "parent": "auth-module", "kind": "api",
+      "id": "login-api", "parent": "auth-module", "kind": "task", "cat": "api",
       "title": "登录接口", "intent": "POST /auth/login，返回 token…",
       "acceptance": ["错误密码返回 401 且不泄露用户是否存在", "…"],
       "scope": ["src/server/auth/**", "test/auth/**"],
       "estimate": { "files": 6 }
     },
-    { "id": "login-contract", "parent": "auth-module", "kind": "contract", "subtype": "api_spec", "title": "登录接口契约", "acceptance": ["…"], "readOnly": true }
+    { "id": "login-contract", "parent": "auth-module", "kind": "task", "cat": "contract", "title": "登录接口契约", "acceptance": ["…"], "readOnly": true }
   ],
   "edges": [
     { "from": "login-api", "to": "login-contract", "type": "consumes" }
@@ -540,16 +586,16 @@ Attempt = {
 | V3 | 容器节点必须有子节点（审批时校验；plan 阶段允许暂缺） | error（审批）/warn（plan） |
 | V4 | 叶子节点不得有子节点 | error |
 | V5 | 边两端存在；`depends_on`/`consumes`/`verifies` 无环 | error |
-| V6 | `consumes` 目标 kind 必须 ∈ {contract, component, api}；启动前必须有 `pinnedVersion` | error |
+| V6 | `consumes` 目标必须是 `task(cat=contract/component/api)` 或 `gate`；启动前必须有 `pinnedVersion` | error |
 | V7 | 叶子必须有 ≥1 条验收 | error |
-| V8 | 实现类叶子必须有写范围；只读类不得有写范围；显式字段优先于 6.8 默认 | error |
+| V8 | 写代码的 task（cat=api/page/component/migration/integration/bugfix）必须有写范围；只读类（spec/decision/contract/review/gate）不得有写范围；显式字段优先于 §6 契约默认 | error |
 | V9 | 写范围不得越出工作区，不得命中 `.git/**`、`.dsh/**`、`node_modules/**`、域数据目录 | error |
 | V10 | id 合法且唯一；计划节点不得使用保留前缀 `sys:`；软删 id 不可复用（`reservedIds`） | error |
 | V11 | 节点数/深度/单次 patch 上限读 `settings.maxPlanNodes/maxPlanDepth/patchLimit` | error |
 | V12 | 同波写范围重叠必须有可串行的 `depends_on` 顺序（计划期 warn，运行期由 `conflicts` 串行兜底） | warn |
 | V13 | `estimate.files > 12` 建议拆分；`< 1` 建议合并 | warn |
-| V14 | `gate: human` 的 executor 必须是 human | error |
-| V15 | 实验性类型未开放时拒绝创建 | error |
+| V14 | 需要人工确认的节点必须是 `gate`（human 审批）或 `human` kind；task 不得承载人工审批 | error |
+| V15 | 迁移期未开放的旧 kind/cat 拒绝创建；P2 计划只允许 v0.5 组合 | error |
 | V16 | 容器节点不得有写范围 | error |
 | V17 | `consumes` 的 pin：目标契约在消费方开工前必须 `frozen` 且 `frozenVersion == pinnedVersion` | error |
 | V18 | `system=true` 节点只能由宿主生成；计划不得提交/删除/patch `sys:` 节点；V1/V3/V7/V10 对其豁免 | error |
@@ -725,6 +771,84 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 - 节点会话是独立 agent：驱动会话关闭后仍可查看历史；冷会话通过 `subagents.sendMessage` 冷恢复唤醒（P0-1；确需裸 resume 时用 `resumeSessionId`）；不能唤醒时 pane 显示「会话已休眠，重新唤醒」。
 - v1 不做后台 agent（v1.5 研究无人值守方案）。
 
+### 8.10 确定性状态机、验收与恢复（v0.5 权威）
+
+> 本节取代 §8.4–§8.7 中与 v0.5 冲突的验收/超时/重试/恢复规则；§8.1–§8.3 的派发、容量、prompt 与证据基线继续有效，但「模型提交结果」改称 **claim**。
+
+**第一原则：状态由引擎写，模型只能声明。** 模型没有直接写 `status` 的工具；`orch_node` 对终态字段（`done/failed/cancelled`）在 task 会话中一律剥离或拒绝，只接受 claim 通道。控制面（project/phase 会话）可以改计划与草稿态，但运行中节点的终态仍由引擎校验后写。
+
+#### 8.10.1 状态与不变量
+
+持久状态：`draft / ready / queued / running / verifying / awaiting-human / blocked / done / failed / cancelled / stale`。
+
+- `stalled` 是 `running` 上的**健康标志**（无心跳/无活动），不是持久终态；UI 显示「运行中 · 停滞」。
+- **每次派发必落终态**：`queued` 之后只能进入 `running → verifying → done/failed`，或 `blocked/awaiting-human/cancelled`；看门狗对账任何超期 `running`，不允许长期悬挂。
+- 状态迁移统一 CAS（`expectedStatus + expectedVersion + attemptId`），迟到事件只写事件日志/attempt，不倒灌节点。
+- 进度聚合只读子节点终态：`phase.progress = 已完成叶子权重 / 总权重`；task 心跳百分比只进 UI，不参与 done 判定。
+
+#### 8.10.2 验收（引擎持有，不靠模型自觉）
+
+验收项是节点上的结构化数据，随计划审批冻结：
+
+```json
+{
+  "checks": [
+    { "id": "build", "type": "cmd", "cmd": "npm run build", "expectExit": 0, "weight": 2, "required": true },
+    { "id": "tests", "type": "cmd", "cmd": "npm test -- --run", "expectExit": 0, "weight": 3, "required": true },
+    { "id": "diff",  "type": "glob", "paths": ["src/server/member/**"], "weight": 1, "required": true },
+    { "id": "review", "type": "agent", "rubric": "实现符合 api_spec v2", "weight": 2, "required": false }
+  ],
+  "threshold": 1.0
+}
+```
+
+- 引擎在 **turn 结束时**执行确定性 checks（cmd/glob/file/test），或调用独立 gate/review 会话产出结构化结论；完成率 = 加权通过率。
+- `required` 必须全过，且完成率 ≥ `threshold` 才算 done；**claim 只是触发验收的信号，不是验收结果**。
+- 不达标 → **不关闭会话**：向同一 task 会话发结构化 continuation（失败项清单、期望/实际、证据路径），让它继续干；会话已结束则优先 resume 原会话（保留上下文），而不是直接开新会话。
+- 轮次预算：`maxCorrectionRounds = 5`（默认，每轮 = 一次 continuation turn，与崩溃重试分开计数）。耗尽 → `awaiting-human`，并触发 §8.10.5 的强提醒；由人/phase 决定继续加轮次、重试、换会话或 failed/cancelled。
+- 模型 claim 字段：`{status:'done'|'blocked', summary, changedFiles, deviations, evidence, failedChecks?}`；宿主绑定当前 attempt。谎报会在 verifying 阶段被证据拆穿，进入同一套 continuation 流程。
+
+#### 8.10.3 超时：租约与停滞，不武断 failed
+
+- 心跳来源：turn 活动、工具调用、worktree 文件变化、任务显式 `progress`/checkpoint、验收进度日志的 mtime。
+- 默认 `stallWindow = 20 分钟` 无活动 → 派生 `stalled`，随后：
+  1. 向会话发自检 ping（「请报告当前进度/阻塞；无响应将被升级」）；
+  2. 仍无活动 → 通知 phase 会话 + 画布/面板强提醒；
+  3. 由 phase 会话或人决定：继续（刷新租约）、延长窗口、重试、取消。
+- 长任务用 `expectedDuration` 或 checkpoint 文件/日志延长租约；声明后按声明值监控，不按固定 20 分钟。
+- 墙钟/token/费用预算耗尽 → `awaiting-human`（暂停等决策），**不自动 failed**。
+- 只有客观失败才自动 failed：崩溃重试耗尽、验收轮次耗尽后由人裁定为失败、显式失败、越权/沙箱违规。**墙钟超时本身不构成 failed 理由。**
+
+#### 8.10.4 崩溃重试与引擎恢复
+
+- 会话错误/崩溃由生命周期事件捕获：立即重试（短暂退避），带上一轮证据与失败原因；会话仍 live 则 resume，不重建。
+- **崩溃重试 = 初次 + 3 次重试，共 4 个 attempt**；三次重试都失败 → `failed(crash)` 并上报 phase，`failed` 节点不自动再进调度，除非人/phase 显式重试。
+- 崩溃重试与验收 continuation 分开计数，互不吃预算。
+- **引擎重启/进程崩溃恢复**（append-only 事件日志 + attempt 快照 + CAS 对账）：
+  - 会话还活着 → 重连监控，任务继续；
+  - 会话已死但任务未完成 → 优先 `resumeSessionId`/`subagents.sendMessage` 恢复原会话继续；无法恢复时开新 attempt 并注入最后 checkpoint/证据（计入崩溃预算）；
+  - **不因引擎重启判 failed**；恢复后从事件日志重算进度、重建调度队列，已发出的通知按 dedupeKey 不重复。
+- 恢复对账必须幂等：同一 attempt 重复对账不重复扣预算/不重复写证据；发现无法判定的孤儿 attempt → `blocked(recovery-unknown)` + 人工门禁，而不是猜一个终态。
+
+#### 8.10.5 重试语义：task 重开，phase 下发通知
+
+- **task 重试** = 新 attempt：优先 resume 同一会话（保留上下文），需要干净上下文时 `retry-new-session`；旧 attempt 的证据、日志、diff、失败原因全部留档，画布显示 attempt 序号与最近失败原因。
+- **phase 重试** = 控制面广播，**不新建子节点**：
+  - `retry_subtree`（默认）：只重置 failed 子树，向其中每个失败 task 下发 retry 通知；已 done 的兄弟保留；
+  - `retry_all`：重置整个阶段子树，同样只下发通知，执行重试的仍是 task 节点；
+  - phase 自身不执行任务，状态由引擎聚合推进。
+- 环境申请被拒导致的 `blocked(env-denied)` 不计入崩溃重试，见 §6.4。
+
+#### 8.10.6 waiting-human 强提醒（必须可感知）
+
+`awaiting-human` 一旦产生：
+
+- 写 `notifications`（dedupeKey `awaiting:<nodeId>:<reason>`），并唤醒 phase/project 会话；
+- 画布顶部 `role=alert` 横幅显示「N 个节点等待人工处理：<第一个节点>」，点击直达；折叠子树里的待人工也计入；
+- 选中节点时面板顶部显示红色警示条（gate/human/验收耗尽）或 amber 警示条（停滞），带直达处理的按钮；
+- 节点红点/红边框 + `待人工处理` 徽章；FAB 未读点保留；
+- 提醒持续到节点被处理或显式 snooze；snooze 有到期时间，到期重新提醒（不静默降级）。
+
 ## 9. 影响传播
 
 ### 9.1 变更分类
@@ -762,8 +886,8 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 ### 9.4 自动与人工
 
 - 写图入口唯一性（V2 补）：对既有节点的结构/契约/人类门禁字段改动（含 `add-edge`/`remove-edge`、改父级、改 `gate/executor/scope/readOnly/checks`）一律只能先落 `proposals`，人工批准后由宿主执行；`orch_plan merge` 若触碰既有节点结构，按 V21 回 `awaiting-approval`。
-- **自动传播**：`impactCount ≤ maxImpactAuto` 且全部受影响节点在同一 `stream`、不涉及契约版本变更、无 running 受影响节点、`origin !== 'propagation'` → 直接标 `stale`/重排并记事件。
-- **人工门禁**：跨泳道契约变更、`impactCount` 超阈值、结构删减超过 `maxStructuralDeletes`（默认 5）、会中断 running 节点、预算不足 → 生成 `sys:gate-*`，受影响分支 `blocked(gate-pending)`，其它分支继续。
+- **自动传播**：`impactCount ≤ maxImpactAuto` 且全部受影响节点在同一 phase 子树、不涉及契约版本变更、无 running 受影响节点、`origin !== 'propagation'` → 直接标 `stale`/重排并记事件。
+- **人工门禁**：跨 phase 子树的契约变更、`impactCount` 超阈值、结构删减超过 `maxStructuralDeletes`（默认 5）、会中断 running 节点、预算不足 → 生成 `sys:gate-*`，受影响分支 `blocked(gate-pending)`，其它分支继续。
 - running 节点唯一策略：**不打断已完成节点；running 等其完成；queued 回 ready**。不做"中止 running 需用户确认"（列入 v1 不做）。
 - 提议被拒：理由写 events，通知提交方会话与主 agent；`pendingProposals` 保留 24h 后 `expired`。
 
@@ -786,13 +910,15 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 - 结构化结果用常驻工具 `orch_submit_result`，宿主从 tool result 事件绑定当前 attempt（不再依赖 `outputSchema`）；
 - 会话是持久的：关面板、切节点、插件重载都不销毁；重试默认复用同一会话。
 
-### 10.2 会话归属与创建时机
+### 10.2 会话归属与创建时机（v0.5 以 §10.8 为准）
+
+> v0.5 起所有 kind 都有会话；下表为 v0.4 历史形态，容器/人工类节点的会话职责按 §10.8 覆盖。
 
 | 节点类别 | 会话类型 | preset | 创建时机 | 对话按钮 |
 | --- | --- | --- | --- | --- |
 | 根 `project` | **驱动会话本身** | 会话默认 preset | 已存在 | 可用（= 与主 agent 对话） |
 | 叶子·设计类（spec/decision/contract/research） | 无子会话：对话落回驱动会话 | — | — | 可用（面板标注「主 Agent」） |
-| 容器 `phase/stream/module/feature` | 规划讨论会话 | `orchestrator-planner` | 首次打开对话时懒创建 | 可用 |
+| 容器 `phase`（v0.4 的 stream/module/feature 并入） | 规划讨论会话 | `orchestrator-planner` | 首次打开对话时懒创建 | 可用 |
 | 叶子·实现类（api/migration/page/component/integration/doc…） | 执行会话 | `orchestrator-worker` | 首次执行或首次打开对话时懒创建 | 可用 |
 | 叶子·验证类（review/audit） | 验证会话 | `orchestrator-verifier` | 首次执行或首次打开对话时懒创建 | 可用 |
 | 叶子·`test` | 无会话（宿主执行命令） | — | — | **禁用**（详情可见） |
@@ -864,13 +990,31 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 - 桥：宿主通知 + `pendingProposals` + 事件日志 + 租约。
 - 用户从节点会话切到「对话」视图看到的是驱动会话，不串台。
 
+### 10.8 v0.5：所有节点都有会话（取代 10.2 的会话归属表）
+
+| kind | 会话角色 | 预设/工具面 | 创建时机 | 能做什么 |
+| --- | --- | --- | --- | --- |
+| `project` | 主控会话 | planner + 控制工具 | 项目创建时 | 拆解、整体重试、跨阶段协调；`project.restart` 唯一默认持有者 |
+| `phase` | 管理会话（控制面 + 人工介入入口） | planner + 控制工具 | 首次打开或首次管理操作 | 汇总进度、派发/重派、子树重试、批准阶段内环境申请、修改本阶段计划 |
+| `task` | 执行会话 | worker（读写，scope 受限） | 首次执行或首次打开 | 干活、上报进度/claim、接收验收 continuation |
+| `review` | 评审会话 | verifier（只读） | 首次评审 | 输出结构化 findings；不得与被评审任务共用会话 |
+| `gate` | 校验/审批会话 | runner/gate（只读 + checks） | 首次校验 | 跑确定性 checks、向人展示审批项 |
+| `human` | 人工会话 | 无（等待人工） | 节点创建 | 提出待决事项、接收人的决定 |
+
+- **会话不改变引擎的终态写权**：容器会话只能请求状态迁移，终态由引擎按 §8.10 校验后写入。
+- **人工介入**：人可以在面板里直接跟 phase 会话对话，让它在阶段内改任务、扩权、批准环境、决定重试。phase 会话用 `orch_node` 等控制工具执行，越权由能力层拒绝。
+- **每个节点都有会话**，但容器会话懒创建；空闲容器会话不是活跃子代理，不计入 `maxActiveSubagents`，被唤醒时才计入容量。
+- **gate/review 必须独立会话**：任务不能自证；需要模型判断的验收项由独立 gate/review 会话产出结构化 JSON，引擎聚合权重后写状态。
+- 面板对全部 kind 可用：选中节点 →「对话」tab 打开对应会话；「详情」tab 显示位置、能力、环境、attempt 证据与审批面。
+- 节点删除不删会话（标 orphan 可回看）；插件卸载不删会话；会话标题前缀 `[节点] <节点标题>`。
+
 ## 11. UI（已冻结）
 
 ### 11.0 冻结声明与证据
 
-- 冻结物：`docs/superpowers/mocks/orchestrator-ui.html`（原型 **v0.4.0**，含 `window.orchestratorUI` 0.4.0 契约）与 4 张 U5 截图：
-  `shot-orchestrator-v04-open.jpg`（面板打开/对话 tab）、`shot-orchestrator-v04-collapsed.jpg`（收起 FAB）、`shot-orchestrator-v04-detail.jpg`（详情 tab/审批占位）、`shot-orchestrator-v04-dark.jpg`（暗色）。
-  U5 只增加覆盖层标记与面板内原生 Chat 标识，**画布视觉不变**；画布几何/卡片/关系/低缩放/浅色等冻结细节仍以 v0.3.0 七张截图（`shot-orchestrator-v03-*.jpg`）为准。
+- 冻结物：`docs/superpowers/mocks/orchestrator-ui.html`（原型 **v0.5.0**，含 `window.orchestratorUI` 0.5.0 契约）+ v0.5 三张截图：
+  `shot-orchestrator-v05-open.jpg`（默认/对话 tab）、`shot-orchestrator-v05-human.jpg`（awaiting-human 三重强提醒/详情）、`shot-orchestrator-v05-stalled.jpg`（停滞/attempt/失败原因）。
+  U5 的覆盖层、悬浮面板、原生 Chat 外观不变，仍以 v0.4.0 四张截图（`shot-orchestrator-v04-*.jpg`）为准；画布几何/卡片/关系/低缩放/浅色等未受 v0.5 影响的冻结细节仍以 v0.3.0 七张截图（`shot-orchestrator-v03-*.jpg`）为准。v0.5 只改画布语义与节点徽标（§11.18）。
 - 本节是原型的文字转写；冲突时以原型为准，修本节不改原型。
 - 用户已批准的 6 处冻结修正（实现必须照做，原型已同步）：
   1. 上游实线 amber / **下游双线** accent（不只靠颜色区分）；
@@ -882,6 +1026,8 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 - 原型 v0.2 的 12 处缺陷（dim 失效、父子边染色错、tab 不可点、清空不复位 aria、搜索选中折叠内节点、容器高度裁切、折叠胶囊被裁、全部折叠只剩 root、无选中 initialView NaN、禁用可拖、计时写死、下游文案写死）在 v0.3 原型已修 **8** 处（dim、边染色、tab、aria、搜索展开、容器高度、胶囊、禁用拖拽）。剩余 **4** 处（全部折叠仍只剩 root、无选中 initialView 未保护、计时仍写死、详情"下游"文案写死）在实现中修，并另加 4 个新增面（搜索命中 n/m 计数、toast/未读、审批动作区、空态）——见 §11.15。
 
 ### 11.1 注册与占位
+
+> **v0.5 实现备注**：P1 实际交付把入口移到 `sidebar.panellist` 主面板行、画布承载在 `main` keyed panel（`getSurface().surface === 'main.panel'`），不再用 `shell.overlay`；原型与本节保留 overlay 形态作为交互/视觉参照，冲突以 P1 实现与 §11.18 为准。
 
 - **画布**：注册 `shell.overlay`（`kind:'list'`、root 作用域、additive），id `orchestrator.canvas`、order 200；画布根 `position:fixed; inset:0; z-index:1000`、背景 `--dsw-alias-bg-base`，根节点带 `data-surface="shell.overlay"`。`children` 必须声明 `{'orchestrator.chat.conversation': {kind:'single', scope:'session'}}` 才能注入 `SessionProvider`/`renderSlot`（§10.4）。
 - **入口**：注册 `sidebar.footer.action`（list/root），id `orchestrator.entry`、order 40、label「编排台」（窄 rail 只显示图标）；点击开关覆盖层。
@@ -897,7 +1043,8 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 ┌ 会话侧栏(宿主) ┬ 顶栏：会话标题 / 对话·轨迹·编排台·统计 ────────────────────────────┐
 │                │ ┌─────────────────────────────────────────────────────────────┐ │
 │                │ │ 项目卡(16,14)                      搜索/筛选/工具组(右上16,14) │ │
-│                │ │        [项目]──[阶段]──[泳道]──[任务卡片…]  ← 无限画布          │ │
+│                │ │ 待人工强提醒(居中 top64, role=alert)                            │ │
+│                │ │        [项目]─┬─[阶段]─┬─[子阶段]─[任务(cat)…] ← 树形画布        │ │
 │                │ │                                    ┌───────────────────────┐ │ │
 │                │ │                                    │ 悬浮对话面板 404       │ │ │
 │                │ │ 小地图(16,bottom56)                │ 对话 | 详情            │ │ │
@@ -921,7 +1068,8 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 | 缩放条 | right 16 / bottom 16 | 缩小 / 百分比 / 放大 / 居中 / 适应；面板打开时被面板盖住（已知取舍，缩放走快捷键） |
 | FAB | right 16 / bottom 70，46 × 46 | 面板收起时出现，amber 未读点 |
 | 对话面板 | right 16 / top 70 / bottom 16，宽 **404**（冻结） | 圆角 14；不可拖拽改宽 |
-| 层级参考线 | 4 列：项目/阶段/泳道/任务 | 虚线 + 顶部小标签 |
+| 待人工强提醒 | 水平居中 / top 64，`role=alert`、`aria-live=assertive` | v0.5：有待人工节点时显示，文案含数量与第一个节点，点击定位；折叠子树里的待人工也计入 |
+| 层级参考线 | **v0.5 已删除**：不画列刻度、不写列标题 | 深度只决定树布局缩进，列不再是语义；原型 `window.orchestratorUI.getSurface().depthGuides === false` |
 | z 轴 | 画布 0 / 遮罩 20 / 浮层 30 / 面板 40 / FAB 45 / 菜单 90 / 快捷键浮层 95 | toast 50 |
 | 窄窗口 | <1024：面板覆盖式、fit `padR=30`、隐藏提示条；<760：项目卡收成一行 | 见 11.15 |
 
@@ -934,10 +1082,10 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 | 行 | 内容 | 显示条件 |
 | --- | --- | --- |
 | ① 类型图标 + 标题 + 意图 + 状态点 | 图标 22（svg 13，色调底）；标题 13.5/18 两行截断；意图 11/15 两行截断；状态点 8×8 | 常显 |
-| ② meta | `类型 · 执行者 · 状态[· 真实 elapsed]` | 常显；running 叶子显示 `02:41`，每秒刷新 |
+| ② meta | `kind[· cat] · 执行者 · 状态[· 真实 elapsed]` | 常显；running 叶子显示 `02:41`；stalled 显示 `运行中 · 停滞`，awaiting-human 显示 `待人工` |
 | ③ 进度 | 5px 进度条 + `done/total` | 仅容器 |
-| ④ metrics | 叶子：`验收 n` `文件 n` `上游 n` `尝试 x/y`（非 `0/n` 时 amber）<br>容器：`子节点 n` `完成 d/t` `运行 n` `下游 n` | 常显，按数据有无出现（0 值省略） |
-| ⑤ 徽章 | `契约冻结`（violet）/`门禁`（amber）/`人工`（slate）/`依赖未就绪`（muted），带 `title` 说明 | 有徽章时 |
+| ④ metrics | 叶子：`验收 n` `文件 n` `上游 n` `尝试 x/y`（非 `0/n` 时 amber）`停滞 20m`（stalled 时 amber）`上次：失败原因`（有最近失败时 red）<br>容器：`子节点 n` `完成 d/t` `运行 n` `停滞 n` `待人工 n` `下游 n` | 常显，按数据有无出现（0 值省略） |
+| ⑤ 徽章 | `待人工处理`（red，v0.5 新增）/`契约冻结`（violet）/`门禁`（amber）/`人工`（slate）/`依赖未就绪`（muted），带 `title` 说明 | 有徽章或 `awaiting-human` 时 |
 | ⑥ 动作 | `对话` / `详情`（10.5px，图标 11） | **悬停或选中时显示**；禁用/加载态不显示 |
 | ⑦ 折叠胶囊 | 卡片右侧外挂（`right:-12px`，height 22，`+N` / `−`），完整可见 | 仅容器 |
 
@@ -947,27 +1095,32 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 - **容器统计口径**：`完成 d/t`、`子节点 n`、`运行 n` 全部按叶子口径，项目卡统计同口径。
 - 按钮只有两个；其它能力进详情动作区或右键菜单。容器与叶子外观一致，只靠高度、进度条、折叠胶囊区分；虚线边框只属于 `draft`。
 - 父节点垂直居中于首/末可见子节点中心；卡片之间不重叠。
+- **v0.5 节点语义**：卡片显示 `kind[· cat]`（如 `任务 · 接口`），不再显示 L0–L4 层级字样；`任务` 是唯一执行类 kind，`接口/页面/组件/迁移/契约/测试/联调/文档/修复` 都是 cat 徽标。容器（project/phase）与叶子（task/review/gate/human）外观一致，只靠高度、进度条、折叠胶囊区分。
+- **v0.5 状态外观**：`awaiting-human` 红点 + 红边框 + `待人工处理` 徽章；`stalled`（running 的健康标志）amber 脉冲点 + `停滞 20m` + `上次：失败原因`；`尝试 x/y` 始终显示 attempt 序号，失败过的 attempt 用 amber/red 强调。
 
-### 11.4 类型视觉映射（17 启用 + 8 实验）
+### 11.4 类型视觉映射（v0.5：6 kind + task.cat）
 
-| kind | 中文 | 图标 | 色调 | v1 | kind | 中文 | 图标 | 色调 | v1 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| project | 项目 | folder | slate | ✅ | spec | 规格 | file | violet | ✅ |
-| phase | 阶段 | flag | slate | ✅ | decision | 决策 | scale | violet | ✅ |
-| stream | 泳道 | layers | slate | ✅ | contract | 契约 | lock | violet | ✅ |
-| module | 模块 | grid | slate | ✅ | api | 接口 | plug | blue | ✅ |
-| feature | 功能 | spark | slate | ✅ | migration | 迁移 | db | blue | ✅ |
-| page | 页面 | layout | blue | ✅ | component | 组件 | box | blue | ✅ |
-| integration | 联调 | link | blue | ✅ | test | 测试 | check | green | ✅ |
-| review | 评审 | eye | green | ✅ | gate | 门禁 | shield | amber | ✅ |
-| bugfix | 修复 | bug | red | ✅ | research | 调研 | file | violet | 实验 |
-| service | 服务 | layers | blue | 实验 | section | 区块 | layout | blue | 实验 |
-| logic | 逻辑复用 | box | blue | 实验 | acceptance | 验收 | check | green | 实验 |
-| audit | 审计 | eye | green | 实验 | release | 发布 | flag | amber | 实验 |
-| doc | 文档 | file | slate | 实验 | | | | | |
+| kind | 中文 | 图标 | 色调 | 说明 |
+| --- | --- | --- | --- | --- |
+| project | 项目 | folder | slate | 根容器 |
+| phase | 阶段 | flag | slate | 可嵌套容器 |
+| task | 任务 | spark | blue | 叶子；图标/色调可被 cat 覆盖 |
+| review | 评审 | eye | green | 独立评审叶子 |
+| gate | 门禁 | shield | amber | 校验/人工门禁叶子 |
+| human | 人工 | user | amber | 等待人工输入 |
+
+| task.cat | 中文 | 图标 | 色调 | | task.cat | 中文 | 图标 | 色调 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| spec | 规格 | file | violet | | contract | 契约 | lock | violet |
+| decision | 决策 | scale | violet | | api | 接口 | plug | blue |
+| page | 页面 | layout | blue | | component | 组件 | box | blue |
+| migration | 迁移 | db | blue | | integration | 联调 | link | blue |
+| test | 测试 | check | green | | doc | 文档 | file | slate |
+| bugfix | 修复 | bug | red | | | | | |
 
 - 6 种色调（slate/violet/blue/green/amber/red），每种一对 soft/fg；图标 16 viewBox/描边 1.4，卡片渲染 13px、面板头部 14px。
-- 语义：结构=slate、设计=violet、实现=blue、验证=green、人工=amber、修复=red；实验类型沿用所属族，不新增颜色。
+- 语义：结构=slate、设计=violet、实现=blue、验证=green、人工=amber、修复=red；cat 只覆盖图标/色调与预设，不改变 kind 行为。
+
 
 ### 11.5 节点六态（冻结点）
 
@@ -1181,6 +1334,24 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 | 对比度 | 见 11.13 门槛；禁用文本可豁免但控制在可辨认范围 |
 | 已知缺口 | 拖动无键盘等价；画布平移无方向键；200+ 节点用方向键与搜索定位（`Tab` 只进出整棵树） |
 
+### 11.18 v0.5 画布修订（取代 11.0–11.4 中与层级/kind 相关的冲突描述）
+
+**冻结物**：原型 `docs/superpowers/mocks/orchestrator-ui.html` **v0.5.0**，`window.orchestratorUI.version === '0.5.0'`；截图 `shot-orchestrator-v05-open.jpg` / `shot-orchestrator-v05-human.jpg` / `shot-orchestrator-v05-stalled.jpg`。U5 的覆盖层、悬浮面板、原生 Chat 外观不变，仍以 v0.4.0 截图为准。
+
+1. **删除层级刻度**：不再渲染 `#guides`、`.colguide`、`.collabel`，也不再出现「项目/阶段/泳道/任务」列标题。深度只决定树布局缩进；`getSurface().depthGuides === false`。这是节点模型变更（§6.1）的 UI 结果，不允许实现时把列标题加回来。
+2. **kind 收敛展示**：卡片与面板显示 `kind[· cat]`（如 `任务 · 接口`、`阶段`、`人工`）；kind 为 `project/phase/task/review/gate/human` 六种，cat 是 task 的交付物类别标签（§6.3）。未知旧 kind 按 §6.3 映射表显示，不显示 L0–L4。
+3. **attempt 与失败原因**：叶子卡片常显 `尝试 x/y`；失败过的 attempt 用 amber/red 强调，并在有 `lastFail` 时显示 `上次：<原因>`；容器显示 `停滞 n`、`待人工 n` 汇总。attempt 详情（会话、开始/结束、claim、checks、证据）在详情 tab。
+4. **停滞状态**：`running` 且超过 20 分钟无活动 → 卡片/小地图 amber 脉冲点、`停滞 20m`、面板 amber 警示条；不改变持久状态，不是 failed。
+5. **awaiting-human 强提醒（三重）**：
+   - 画布顶部居中 `role=alert` 横幅，文案「N 个节点等待人工处理：<第一个节点>」，点击展开祖先并选中、切详情；折叠子树里的待人工也计入；
+   - 选中节点时面板顶部红色警示条，含原因与「去处理」按钮；
+   - 节点红点 + 红边框 + `待人工处理` 徽章；项目卡统计与 FAB 未读点同步。
+   - 提醒不能只靠 toast；必须持续到处理/显式 snooze，snooze 到期重新提醒。
+6. **详情新增**：位置（项目 › 阶段 › 子阶段 › 任务 面包屑）、能力（capability chips：`code.write`、`task.retry`、`session.restart`、`env.request`、`gate.verify` 等）、环境（阶段分配的 worktree/分支，或「阶段分配 · 任务默认不建分支；需要时向 phase 申请」）。审批区对待人工节点显示原因与暂停说明。
+7. **DX/AX 契约**：`getSurface()` 增 `depthGuides:false`、`strongReminder:true`；`getPanel()` 不变；新增 `getReminders()` 返回 `{waiting:[{id,title,reason}], stalled:[{id,title}], bannerVisible}`；`getNodes()` 增 `cat/stalled/attempts/lastFail`；`getNodeState()` 增 `kind/cat`；`state()` 带 `reminders`。
+8. **测试断言**：画布不得存在 `.colguide/.collabel`；有 `awaiting-human` 节点时 `#humanBanner` 可见且 `role=alert`；选中待人工节点时 `#cpAlert` 可见且非空；`page-detail` 类停滞节点卡片含 `停滞 20m` 与 `上次：`。
+9. **已知取舍**：横幅在默认桌面宽度下浮在画布上方，窄窗（<1024）缩成一行或与项目卡分列（见 11.15 断点）；实现时若与搜索/筛选重叠，优先下移横幅而不是隐藏；强提醒不是模态，不阻断画布操作。
+
 ## 12. 数据存储
 
 ### 12.1 storageDomain
@@ -1228,15 +1399,22 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 | `orch_status` | `{ nodeId?, depth? }` | 紧凑树/波次/就绪/阻塞/门禁/预算 | ≤1500 字 |
 | `orch_impact` | `{ nodeId, change:{class, fields?} }` | 受影响节点 + 建议动作（只预演） | 不落库 |
 | `orch_propose` | `{ nodeId, change:{class, patch, rationale} }` | `{proposalId, blastRadius}` | 只写 proposals/影响卡；节点会话与主 agent 都可用 |
-| `orch_submit_result` | 结构化结果 schema（§8.3） | `{accepted:true}` | **仅节点会话**；宿主捕获绑定当前 attempt |
+| `orch_submit_result` | claim schema（§8.10.2） | `{accepted:true}` | **仅 task/review 会话**；v0.5 语义是 claim：引擎跑验收后才写终态，模型不能直接 done |
+| `orch_progress` | `{ nodeId, percent?, note?, checkpoint? }` | `{ok}` | 心跳/checkpoint（§8.10.3）；百分比只进 UI，不决定 done |
+| `orch_capability` | `{ action:'list'\|'grant'\|'revoke', nodeId, capability, scope?, reason? }` | 有效能力快照 | 授权者必须持有且可委托；敏感能力 `needs-human`；审计 |
+| `orch_env` | `{ action:'request'\|'list', nodeId, purpose?, branchPrefix?, baseRef?, reason? }` | `{status:'approved'\|'denied'\|'pending', env?}` | 预分配优先；拒绝 → `blocked(env-denied)` 升级，不判 task failed |
 
 **工具面分层（宿主按 agent 注册）**：
 
 | 会话 | 编排工具 |
 | --- | --- |
-| 驱动会话 | 上表除 `orch_submit_result` 外全部 |
-| 节点执行/验证会话 | 只读 `orch_status`（本节点子树）/`orch_node(get)`/`orch_impact` + `orch_propose` + `orch_submit_result` |
-| 节点规划会话 | 只读三件 + `orch_propose`（无 submit，因为不执行） |
+| project / phase 管理会话 | 上表除 `orch_submit_result` 外的控制类工具（`orch_node`/`orch_run`/`orch_capability`/`orch_env` 等）+ 只读工具；终态写仍由引擎校验 |
+| task 执行会话 | 只读 `orch_status`/`orch_node(get)`/`orch_impact` + `orch_propose` + `orch_submit_result`(claim) + `orch_progress` + `orch_env(request)` |
+| review 评审会话 | 只读 + `orch_submit_result`（findings）+ `orch_propose`；无写/命令 |
+| gate 校验会话 | 只读 + `orch_gate_verify`（跑 checks/记录结论）；人工审批走 UI |
+| human 会话 | `human.decide`（等待/接收人工决定）；agent 不能代批准 |
+
+> v0.5：模型只能 claim/提议；`done/failed/cancelled` 由引擎按 §8.10 写入。控制面会话改计划也走工具 + 能力检查，不能直接改运行中节点的终态。
 
 工具规范：不抛异常、返回 `{ok, code, message, data}`；真实校验 `additionalProperties:false`；human-only 字段/动作一律 `needs-human`。
 
@@ -1289,9 +1467,10 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 
 | preset | 用途 | 工具面 |
 | --- | --- | --- |
-| `orchestrator-worker` | 实现类执行会话 | fs 读写/edit/applyPatch + fs-search + bash + 只读编排工具 + `orch_propose` + `orch_submit_result`；禁委托/调度/消息/呈现/`run_in_background` |
-| `orchestrator-verifier` | 验证会话 | 只读 fs + fs-search + 只读编排工具 + `orch_propose` + `orch_submit_result`（findings 走同一工具）；禁写/命令 |
-| `orchestrator-planner` | 容器规划讨论 | 只读 fs + fs-search + 只读编排工具 + `orch_propose`；禁写/命令/委托 |
+| `orchestrator-manager` | project/phase 管理会话 | 只读 fs + fs-search + 只读编排工具 + 控制工具（`orch_node`/`orch_run`/`orch_capability`/`orch_env`）+ `orch_propose`；禁写代码/命令 |
+| `orchestrator-worker` | task 执行会话 | fs 读写/edit/applyPatch + fs-search + bash + 只读编排工具 + `orch_propose` + `orch_submit_result`(claim) + `orch_progress` + `orch_env(request)`；禁委托/调度/消息/呈现/`run_in_background` |
+| `orchestrator-verifier` | review 评审会话 | 只读 fs + fs-search + 只读编排工具 + `orch_propose` + `orch_submit_result`（findings 走同一工具）；禁写/命令 |
+| `orchestrator-gate` | gate 校验会话 | 只读 fs + fs-search + `orch_gate_verify`（跑 checks）；无写代码/无人工审批权 |
 
 - 白名单用 `agent.ctx.tools.restrict({allow})`；`tools.guard` 只对显式已知 preset 生效、未知返回不拦截（避免误伤其它插件）。
 - 节点会话创建后（首轮 READY 前后）显式写 `session.append('sandbox/mode', {mode:'workspace-write'})`（即 `setSandboxMode` 的等价实现；两段式见 P0-4）；preset 组合由 `setup` 里 `agentPresets.mount` 完成（不能只写 `meta.agentPreset`）。
@@ -1348,18 +1527,18 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 | 阶段 | 内容 | 验收 |
 | --- | --- | --- |
 | P0 | 上述 7 个探针 | 报告落地；路线确认 |
-| P1 画布与视图 | domain/store/graph、画布骨架（布局/自适应高/胶囊/六态/关系/小地图/图例/菜单/快捷键）、`shell.overlay` 画布 + 悬浮面板原生 Chat（U5）、详情 tab、DX/AX 钩子、i18n | **除 §11.15 白名单与 6 处已批准修正外**与原型 v0.4 逐像素一致（面板内原生 Chat 由宿主渲染，插件不自绘）；`data-*` 三轴断言；动作行与胶囊不被裁；12 处旧缺陷回归全绿 |
-| P2 拆解闭环 | `orch_scan`/`orch_project`/`orch_plan`/`orch_status`、playbook、V1–V21、`sys:plan-approval-v*` 与详情审批（checks/scope/首波）、`/orch` | 一句话需求产出通过校验的计划；审批页内容齐全；批准后全部叶子 `ready`、由 §8.1 门控派发 |
-| P3 自动执行 | 调度器（租约/容量/冲突）、节点会话创建与复用、attempt/turn 绑定、`orch_submit_result`、基线证据、沙箱 checks、重试/修复矩阵、预算与 token、暂停/停止/恢复、通知 outbox | 演示项目 3 波跑完；同会话重试生效；越界被拦；预算（含 token）超限停下 |
+| P1 画布与视图 | domain/store/graph、画布骨架（布局/自适应高/胶囊/六态/关系/小地图/图例/菜单/快捷键）、`shell.overlay` 画布 + 悬浮面板原生 Chat（U5）、详情 tab、DX/AX 钩子、i18n；**P1 收尾补 v0.5**：去层级刻度、kind[·cat] 展示、attempt/停滞、awaiting-human 三重强提醒、详情位置/能力/环境 | **除 §11.15 白名单与 6 处已批准修正外**与原型 **v0.5.0** 一致（§11.18：无 `.colguide/.collabel`；`role=alert` 横幅与面板警示条可断言；面板内原生 Chat 由宿主渲染，插件不自绘）；`data-*` 三轴断言；动作行与胶囊不被裁；12 处旧缺陷回归全绿 |
+| P2 拆解闭环 | `orch_scan`/`orch_project`/`orch_plan`/`orch_status`、playbook、V1–V21、`sys:plan-approval-v*` 与详情审批（checks/scope/首波）、`/orch` | 一句话需求产出通过校验的计划（project/phase/task(cat)/review/gate/human，按 §6.3 映射旧 kind）；审批页内容齐全；批准后全部叶子 `ready`、由 §8.1 门控派发 |
+| P3 自动执行 | 调度器（租约/容量/冲突）、节点会话创建与复用、attempt/turn 绑定、claim+引擎验收（§8.10）、基线证据、沙箱 checks、崩溃重试/验收 continuation/停滞升级、预算与 token、暂停/停止/恢复、通知 outbox | 演示项目 3 波跑完；验收不达标会话继续且 5 轮后 awaiting-human；同会话重试生效；越界被拦；预算（含 token）超限停下；崩溃 4 attempt 后 failed |
 | P4 对话与影响 | 悬浮面板原生 Chat（发送/中止/历史）、`orch_propose`、提议生命周期、影响卡、审批动作、传播执行、门禁 | 节点会话改验收 → 影响卡 → 批准后重排；拒绝理由回话；snooze 不丢 |
-| P5 韧性 | 重载恢复、冷会话 resume、驱动租约、多项目、200 节点存储压测、端到端验收项目 | 杀进程/重载后继续；仓库内新插件端到端交付 |
+| P5 韧性 | 重载恢复、冷会话 resume、驱动租约、多项目、200 节点存储压测、端到端验收项目 | 杀进程/重载后继续（§8.10.4 不因引擎重启判 failed）；仓库内新插件端到端交付 |
 | P6 打磨 | 图标、README、DETAIL、locale、AX 审计（11.17）、对比度/深色验收、性能、发布 | 安装可见；无障碍与自动化断言全绿 |
 
 ### 15.3 v1 端到端验收场景
 
 在本仓库新增一个小插件（示例：`@liyuera/dsh-quick-notes`）作为真实需求：
 
-1. 一句话需求 → 计划含 project/phase/stream/module/feature/spec/contract/api/page/test/review/gate，画布完整展开。
+1. 一句话需求 → 计划含 project/phase/task(cat=spec/contract/api/page/test…)/review/gate/human，画布完整展开（树可有多级阶段，无层级刻度）。
 2. 选中 `sys:plan-approval-v*` → 详情看到 checks 全量、scope 冲突、首波节点 → 批准 → 全自动执行 → 全部叶子 `done`。
 3. 卡片信息完整可读；容器悬停/选中时「对话/详情」可见；折叠胶囊完整；选中关系正确（上游实线/下游双线/兄弟虚线），空白点击清干净。
 4. 双击运行中节点 → 面板打开该节点会话（宿主 Chat 渲染）→ 发消息有回复 → 停止按钮可中断 → 重试复用同会话。
@@ -1393,17 +1572,23 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 | 驱动会话关闭无法继续 | 长任务中断 | 明示约束；v1.5 后台 agent |
 | 冻结 UI 与新增面冲突 | 体验割裂 | 新增面只准在既有位置（详情动作区/toast/中央卡片），§11.15 白名单 |
 | 计划审批页过长 | 用户盲批 | 折叠 + 首波摘要 + 危险操作逐条勾选；不追求一屏看完 |
+| 能力越权在裸 shell 的残余风险 | task 直接在 bash 里执行 `git branch` 等，工具层拦不住 | 三层强制（§6.4）：工具/API 边界 + worktree 沙箱 + git ref 审计/`reference-transaction` 钩子；越权 ref 判 `failed(violation)` 并清理；不承诺 100% 阻止，只承诺确定性检测与惩罚 |
+| 验收 continuation 的 token 成本 | 完成率不达标导致多轮续跑，成本超预估 | 轮次上限 5；失败检查清单结构化，不重复灌全量上下文；每轮记录 token 增量并计入项目预算；预算耗尽转 `awaiting-human` 而非硬失败 |
+| 运行期扩权被滥用 | 节点/会话给自己或子节点扩权 | 授权者必须拥有该能力且可委托，只能授出 effective 子集；敏感能力转人；全量审计；环境类授权下个 attempt 才生效 |
+| awaiting-human 提醒疲劳 | 大量待人工同时出现，用户麻木 | 横幅聚合成「N 个」+ 点击定位；面板只对选中节点警示；支持显式 snooze（到期再提醒）；不静默降级 |
+| 停滞误判长任务 | 长时间无工具调用的长命令被标 stalled | 20 分钟窗口 + `expectedDuration`/checkpoint 延长；stalled 只升级提醒，不自动 failed；phase/人决定继续 |
+| kind 收敛迁移数据 | P1 旧数据/旧计划含 25 种 kind | 按 §6.3 映射显示，读写层做兼容；P2 新计划只接受 v0.5 组合；迁移脚本与 V15 一起落地 |
 
 **未决问题（评审时定）**
 
 1. `release` 节点 v1 纯人工记录，还是接 dev-dock/终端？（建议纯人工）
-2. 容器规划会话 v1 是否只读？（建议只读：能读图/产物/给建议，v1.5 再给子树 `orch_plan`）
+2. 容器规划会话 v1 是否只读？**v0.5 已决**：phase 会话是控制面 + 人工介入入口，可改本阶段任务（§6.5/§10.8），终态仍由引擎写。
 3. 计划审批粒度：整树 vs 分阶段？（建议 v1 整树 + `phase` 门禁）
 4. 工作区是否落 `.orchestrator/plan.md` 人类可读快照？（建议 v1.5）
 5. 节点会话在会话列表的呈现：`[节点]` 前缀够不够，是否需要真实分组？（P0 看宿主能力）
 6. 手动节点位置与视口是否入库跨会话共享？（v0.3 按会话 localStorage，v1.5 评估）
 7. 窄窗口（<1024/<760）断点与面板覆盖式是否可接受？（§11.2 给了默认值）
-8. `test`（无会话）对话禁用、`human` 门禁落回主 agent——不对称是否可接受？
+8. `test`（无会话）对话禁用、`human` 门禁落回主 agent——不对称是否可接受？**v0.5 已决**：所有节点都有会话（§6.5/§10.8），不再有「无会话」节点。
 9. 低缩放（k<0.5）信息降级阈值与"缩放条被面板遮挡"的取舍？（v1 接受，v1.5 再动）
 10. checks 在审批页全量展示会让计划很长——是否默认折叠到「危险命令/首波」？（建议折叠其余）
 11. 每 attempt 的 token 预估校准周期与超限策略（硬停 vs 只告警）？

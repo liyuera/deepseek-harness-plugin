@@ -122,7 +122,7 @@ test('status mapping keeps the prototype visual tier and the real status text', 
     ['draft', 'draft', '草稿', false],
     ['ready', 'ready', '就绪', false],
     ['running', 'running', '运行中', false],
-    ['awaiting-human', 'stale', '待审批', false],
+    ['awaiting-human', 'stale', '待人工', false],
     ['blocked', 'blocked', '受阻', false],
     ['done', 'done', '完成', false],
     ['failed', 'blocked', '失败', false],
@@ -139,6 +139,20 @@ test('status mapping keeps the prototype visual tier and the real status text', 
   }
   assert.equal(canvasStatusOf('unknown-status'), 'draft')
   assert.equal(canvasStatusText(undefined), '未知')
+})
+
+test('v0.5: host status / attempt / stalled / lastFail are preserved for canvas reminder', () => {
+  const [node] = adaptCanvasNodes({
+    nodes: [hostNode({ status: 'awaiting-human', attempts: '2/4', stalled: true, lastFail: '验收 2 项未过' })],
+    edges: [],
+  })
+  assert.equal(node.hostStatus, 'awaiting-human')
+  assert.equal(node.attempts, '2/4')
+  assert.equal(node.stalled, true)
+  assert.equal(node.lastFail, '验收 2 项未过')
+  // 视觉档位仍按 6 档，供卡片配色；强提醒用 hostStatus。
+  assert.equal(node.status, 'stale')
+  assert.equal(node.statusText, '待人工')
 })
 
 test('badges are derived from real fields only', () => {

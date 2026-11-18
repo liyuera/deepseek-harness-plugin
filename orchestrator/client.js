@@ -110,7 +110,7 @@
  * 的静态 chip「权限：工作区内修改（编排台固定）」（`data-orch-permission="pinned"`）。
  * 识别谓词见 `src/shared/permission-ui.js`（client 内联同款）。
  *
- * DX：`window.orchestratorUI`（spec §11.16，0.4.0）是唯一的调试 API——只读快照 +
+ * DX：`window.orchestratorUI`（spec §11.16/§11.18，0.5.0）是唯一的调试 API——只读快照 +
  * 明确动作，不含会话 id、不写 console、不落盘。P0/U5 的 `window.__orchP1` /
  * `__orchP0` / `__orchU5` 调试入口已在 P1 收尾删除；仅当
  * `localStorage['orch:debug'] === '1'` 时额外挂 `window.orchestratorDebug.perf(count)`
@@ -206,7 +206,7 @@ window.__ModuleLoader__.load({
       draft: { label: '草稿', tone: 'slate' },
       ready: { label: '就绪', tone: 'accent' },
       running: { label: '运行中', tone: 'accent' },
-      'awaiting-human': { label: '待审批', tone: 'amber' },
+      'awaiting-human': { label: '待人工', tone: 'red' },
       blocked: { label: '受阻', tone: 'red' },
       done: { label: '完成', tone: 'green' },
       failed: { label: '失败', tone: 'red' },
@@ -1266,7 +1266,7 @@ window.__ModuleLoader__.load({
         case 'running': return '运行中'
         case 'blocked': return '受阻'
         case 'failed': return '失败'
-        case 'awaiting-human': return '待审批'
+        case 'awaiting-human': return '待人工'
         case 'stale': return '过期'
         case 'done': return '完成'
         case 'draft': return '草稿'
@@ -1313,6 +1313,8 @@ window.__ModuleLoader__.load({
       if (typeof source.attempts === 'string' && source.attempts !== '') {
         items.push({ label: '尝试', value: source.attempts, tone: source.attempts.startsWith('0') ? '' : 'warn' })
       }
+      if (source.stalled === true) items.push({ label: '停滞', value: '20m', tone: 'warn' })
+      if (typeof source.lastFail === 'string' && source.lastFail !== '') items.push({ label: '上次', value: source.lastFail, tone: 'err' })
       return items
     }
 
@@ -1395,6 +1397,11 @@ window.__ModuleLoader__.load({
           title: typeof node.name === 'string' ? node.name : node.id,
           status: canvasStatusOf(node.status),
           statusText: canvasStatusText(node.status),
+          // v0.5：保留 host 真实状态，供 awaiting-human 强提醒与卡片专属样式使用（视觉档位仍走 status）。
+          hostStatus: typeof node.status === 'string' ? node.status : 'draft',
+          ...(typeof node.attempts === 'string' ? { attempts: node.attempts } : {}),
+          ...(node.stalled === true ? { stalled: true } : {}),
+          ...(typeof node.lastFail === 'string' ? { lastFail: node.lastFail } : {}),
           intent: typeof node.intent === 'string' ? node.intent : '',
           exec: canvasExecutorLabel(node.executor),
           level: levelOf(node.id),
@@ -1767,11 +1774,18 @@ window.__ModuleLoader__.load({
       const noSelection = panel.selectedNodeId === null
       const meta = selectedNode === null ? DEFAULT_KIND_META : kindMeta(selectedNode.kind)
       const status = selectedNode === null ? null : statusMeta(selectedNode.status)
-      const level = selectedNode === null ? 1 : nodeLevel(nodes, selectedNode)
       const title = selectedNode === null ? '未选择节点' : selectedNode.name
+      // v0.5：去掉 L0–L4 层级字样（深度只是布局，不是语义）；显示 kind + 执行者。
       const subline = selectedNode === null
         ? '编排台 · 画布'
-        : `${meta.label} · L${String(level)} · ${selectedNode.executor === '' || selectedNode.executor === undefined ? 'worker' : selectedNode.executor}`
+        : `${meta.label} · ${selectedNode.executor === '' || selectedNode.executor === undefined ? 'worker' : selectedNode.executor}`
+      const reminder = selectedNode === null
+        ? null
+        : selectedNode.status === 'awaiting-human'
+          ? { tone: 'awaiting-human', text: `${typeof selectedNode.waitFor === 'string' && selectedNode.waitFor !== '' ? selectedNode.waitFor : '需要你的决定'}。引擎已暂停此节点，处理后才继续。` }
+          : selectedNode.stalled === true
+            ? { tone: 'stalled', text: '已停滞 20 分钟：会话仍在运行但无活动。可等待、看对话，或让阶段会话决定继续/延长/重试。' }
+            : null
 
       // 隐藏面板（收起 / 关闭后仍 mounted）不能被 Tab / 读屏访问。宿主所有 client-ui 包的
       // react peerDeps 是 ^18.2.0，React 18 里 `inert` 作为字符串属性透传（`inert=''`）；
@@ -1994,6 +2008,23 @@ window.__ModuleLoader__.load({
         tabButton('detail', t('panel.tab.detail')),
         h('span', { style: { flex: 1 } }),
         h('span', { className: 'orch-cp-hint' }, '原生 DSH 对话 · 本节点')),
+      // v0.5：选中节点待人工 / 停滞时的面板强提醒（不在头部按钮区，不破坏「头部唯一关闭」）
+      reminder === null
+        ? null
+        : h('div', {
+          className: 'orch-cp-alert',
+          role: 'alert',
+          'data-tone': reminder.tone === 'stalled' ? 'warn' : 'danger',
+          'data-orch-reminder': reminder.tone,
+        },
+        h('span', { className: 'a-ic', 'aria-hidden': 'true' }, '!'),
+        h('div', { className: 'a-text' }, h('b', null, reminder.tone === 'awaiting-human' ? '待人工处理' : '已停滞'), '：', reminder.text),
+        h('button', {
+          type: 'button',
+          className: 'a-act',
+          'data-orch-act': 'reminder-go',
+          onClick: () => { onSetTab('detail') },
+        }, '去处理')),
       noSelection
         ? h('div', { className: 'orch-cp-body' },
           h(PanelPlaceholder, {
@@ -2005,7 +2036,7 @@ window.__ModuleLoader__.load({
     }
 
     /** 收起/关闭后出现的 FAB（原型 `.chatfab`）。 */
-    function ChatFab({ visible, expanded, buttonRef, onExpand }) {
+    function ChatFab({ visible, expanded, buttonRef, onExpand, alert }) {
       return h('button', {
         ref: buttonRef,
         className: `orch-fab${visible ? ' show' : ''}`,
@@ -2017,7 +2048,7 @@ window.__ModuleLoader__.load({
         'aria-expanded': expanded ? 'true' : 'false',
         onClick: onExpand,
       }, svgIcon('chat', 20),
-      h('span', { className: 'orch-fab-dot', 'aria-hidden': 'true' }))
+      h('span', { className: 'orch-fab-dot', 'aria-hidden': 'true', 'data-alert': alert === true ? 'true' : undefined }))
     }
 
     /* ───────────────────────── Task 6b：原型画布（Shadow DOM 直接复用原型 stage/CSS/JS）───────────────────────── */
@@ -2030,7 +2061,7 @@ window.__ModuleLoader__.load({
      *     `:root → :host`、`html[data-theme="dark"] → :host([data-theme="dark"])`，色板用原型字面值；
      *     删除 DSH 外壳（`.app/.side/.main/...`）与右侧对话面板（`.chatpanel/.chatfab/.cp-*`，
      *     面板仍由 Task 5 的 React 层渲染）；**不含任何 will-change / translateZ**；
-     *   - 标记：`#viewport/#world/#worldInside/#edges/#guides/#nodes` + project-card（含 ?）+
+     *   - 标记：`#viewport/#world/#worldInside/#edges/#orchHumanBanner/#nodes` + project-card（含 ?）+
      *     topbar-right（搜索/筛选/返回对话/网格/关联线/折叠展开/主题/刷新）+ zoombar + minimap +
      *     legend + hint + 右键菜单 `#ctxMenu` + 快捷键浮层 `#shortcuts` + `#overlayNotice`；
      *   - JS：原型 `render/computeLayout/edges/select/relations/applyView/fitAll/minimap/
@@ -2105,9 +2136,7 @@ svg{display:block;flex:none}
 .edge.dim{opacity:.06}
 .edge.echo{display:none;stroke-width:2.2}
 .edge.echo.on{display:block}
-.colguide{position:absolute;width:0;border-left:1px dashed var(--border);pointer-events:none}
-.collabel{position:absolute;font-size:11px;font-weight:600;letter-spacing:.1em;color:var(--text-3);pointer-events:none;
-  text-transform:uppercase;padding:3px 8px;border-radius:6px;background:color-mix(in srgb,var(--bg-canvas) 82%,transparent);backdrop-filter:blur(4px)}
+/* v0.5：删除列刻度（.colguide/.collabel）——树深度只是布局，不是语义 */
 .node{position:absolute;width:268px;background:var(--card);border:1px solid var(--border);border-radius:12px;
   box-shadow:var(--shadow-card);cursor:default;user-select:none;overflow:visible;
   transition:box-shadow .16s,border-color .16s,opacity .18s,outline-color .16s}
@@ -2162,6 +2191,11 @@ svg{display:block;flex:none}
 .node.s-ready .dot{background:transparent;box-shadow:inset 0 0 0 1.5px var(--text-3)}
 .node.s-blocked .dot{background:var(--red)}
 .node.s-stale .dot{background:var(--amber)}
+.node.s-awaiting-human{border-color:color-mix(in srgb,var(--red) 52%,var(--border))}
+.node.s-awaiting-human .dot{background:var(--red);animation:pulse-red 1.6s infinite}
+.node.is-stalled{border-color:color-mix(in srgb,var(--amber-solid) 48%,var(--border))}
+.node.is-stalled .dot{background:var(--amber);animation:pulse-red 2.2s infinite}
+@keyframes pulse-red{0%{box-shadow:0 0 0 0 rgba(214,69,69,.42)}70%{box-shadow:0 0 0 8px rgba(214,69,69,0)}100%{box-shadow:0 0 0 0 rgba(214,69,69,0)}}
 .node.s-draft{border-style:dashed;background:transparent}
 .node.s-draft .dot{background:transparent;box-shadow:inset 0 0 0 1.5px var(--text-3)}
 .node.sel{outline:2.5px solid var(--accent);outline-offset:2px;border-color:transparent}
@@ -2188,6 +2222,26 @@ svg{display:block;flex:none}
 .stage::before{top:0;height:108px;background:linear-gradient(var(--bg-canvas),transparent)}
 .stage::after{bottom:0;height:156px;background:linear-gradient(transparent,var(--bg-canvas))}
 .float{position:absolute;z-index:30;pointer-events:auto;-webkit-app-region:no-drag}
+/* v0.5：awaiting-human 强提醒——画布顶栏中央，role=alert，折叠子树也计入 */
+.human-banner{left:50%;top:64px;transform:translateX(-50%);display:flex;align-items:center;gap:8px;
+  padding:7px 12px;border-radius:10px;border:1px solid color-mix(in srgb,var(--red) 52%,var(--border));
+  background:color-mix(in srgb,var(--red-soft) 78%,var(--card));color:var(--text);box-shadow:var(--shadow-float);
+  font-size:11.5px;font-weight:600;z-index:50;cursor:pointer;font-family:inherit;text-align:left}
+.human-banner[hidden]{display:none}
+.human-banner .hb-ic{color:var(--red);font-size:13px}
+.human-banner .hb-go{margin-left:2px;font-size:10.5px;font-weight:600;color:var(--red);white-space:nowrap}
+.human-banner:hover{border-color:var(--red);box-shadow:var(--shadow-panel)}
+.orch-cp-alert{display:flex;align-items:flex-start;gap:7px;margin:7px 10px 0;padding:7px 9px;border-radius:8px;
+  font-size:11px;line-height:1.5;border:1px solid color-mix(in srgb,var(--red) 42%,var(--border));background:var(--red-soft);color:var(--text)}
+.orch-cp-alert[hidden]{display:none}
+.orch-cp-alert[data-tone="warn"]{border-color:color-mix(in srgb,var(--amber-solid) 42%,var(--border));background:var(--amber-soft)}
+.orch-cp-alert .a-ic{flex:none;color:var(--red);font-weight:700}
+.orch-cp-alert[data-tone="warn"] .a-ic{color:var(--amber)}
+.orch-cp-alert .a-text{flex:1;min-width:0}
+.orch-cp-alert .a-text b{color:var(--red)}
+.orch-cp-alert[data-tone="warn"] .a-text b{color:var(--amber)}
+.orch-cp-alert .a-act{flex:none;align-self:flex-start;border:0;background:transparent;padding:0;font:inherit;font-size:10.5px;font-weight:650;color:var(--red);cursor:pointer;white-space:nowrap}
+.orch-cp-alert[data-tone="warn"] .a-act{color:var(--amber)}
 .project-card{left:16px;top:14px;display:flex;flex-direction:column;gap:8px;padding:11px 12px;background:var(--card);
   border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-float);min-width:274px}
 .project-card .line1{display:flex;align-items:center;gap:7px}
@@ -2300,10 +2354,17 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
   <div id="viewport">
     <div id="world"><div id="worldInside">
       <svg id="edges" aria-hidden="true" focusable="false"></svg>
-      <div id="guides" aria-hidden="true"></div>
       <div id="nodes" role="tree" aria-multiselectable="false"></div>
     </div></div>
   </div>
+
+  <!-- v0.5：待人工强提醒（role=alert；折叠子树也计入） -->
+  <button class="float human-banner" id="orchHumanBanner" type="button" role="alert" aria-live="assertive" hidden
+    title="有待人工处理的节点；点击定位到第一个">
+    <span class="hb-ic" aria-hidden="true">⚠</span>
+    <span id="orchHumanBannerText">有节点等待人工处理</span>
+    <span class="hb-go">去处理 →</span>
+  </button>
 
   <!-- 左上：项目 / 运行控制（P1 无执行引擎：暂停/停止点击给原型同款 overlay-notice 占位反馈） -->
   <div class="float project-card">
@@ -2354,6 +2415,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
     <span><i style="background:var(--green)"></i>完成</span>
     <span><i style="background:var(--amber)"></i>过期</span>
     <span><i style="background:var(--red)"></i>受阻</span>
+    <span><i style="background:var(--red);box-shadow:0 0 0 2px color-mix(in srgb,var(--red) 22%,transparent)"></i>待人工</span>
+    <span><i style="background:var(--amber)"></i>停滞</span>
     <span style="color:var(--text-3)">|</span>
     <span><i class="ln ln-up"></i>上游</span>
     <span><i class="ln ln-down"></i>下游</span>
@@ -2459,7 +2522,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const viewport = q('#viewport')
       const nodesEl = q('#nodes')
       const edgesEl = q('#edges')
-      const guidesEl = q('#guides')
+      const humanBannerEl = q('#orchHumanBanner')
+      const humanBannerTextEl = q('#orchHumanBannerText')
       const zoomLabelEl = q('#zoomLabel')
       const minimapEl = q('#minimap')
       const mmNodesEl = q('#mmNodes')
@@ -2577,11 +2641,46 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         }
         if (projStatsEl === null) return
         const stats = canvasProjectSummary(nodes)
+        let stalled = 0
+        let waiting = 0
+        for (const node of nodes) {
+          if (node.stalled === true) stalled += 1
+          if (node.hostStatus === 'awaiting-human') waiting += 1
+        }
         projStatsEl.innerHTML = `<span><b>${String(stats.done)}</b>/${String(stats.leaves)} 完成</span>`
           + '<span>·</span>'
           + `<span><b>${String(stats.running)}</b> 运行中</span>`
+          + (stalled > 0 ? `<span>·</span><span style="color:var(--amber)"><b>${String(stalled)}</b> 停滞</span>` : '')
+          + `<span>·</span><span style="color:var(--red)"><b>${String(waiting)}</b> 待人工</span>`
           + '<span>·</span>'
           + `<span><b>${String(stats.gates)}</b> 待审批</span>`
+      }
+
+      /** v0.5：强提醒横幅点击 → 展开祖先、定位并打开第一个待人工节点的详情。 */
+      function focusFirstWaiting() {
+        const waiting = nodes.filter((node) => node.hostStatus === 'awaiting-human')
+        if (waiting.length === 0) return
+        const id = waiting[0].id
+        expandAncestors(id)
+        render()
+        select(id, 'detail')
+      }
+
+      /** v0.5：awaiting-human 强提醒——画布顶部横幅（折叠子树也计入）。 */
+      function renderHumanReminder() {
+        if (humanBannerEl === null) return
+        const waiting = nodes.filter((node) => node.hostStatus === 'awaiting-human')
+        if (waiting.length === 0) {
+          humanBannerEl.hidden = true
+          humanBannerEl.removeAttribute('data-first')
+          return
+        }
+        humanBannerEl.hidden = false
+        humanBannerEl.setAttribute('data-first', waiting[0].id)
+        humanBannerEl.setAttribute('data-count', String(waiting.length))
+        if (humanBannerTextEl !== null) {
+          humanBannerTextEl.textContent = `${String(waiting.length)} 个节点等待人工处理：${waiting[0].title}${waiting.length > 1 ? ' 等' : ''}`
+        }
       }
 
       // ── 布局（原型 computeLayout：列 = 树深，横向步长 352，叶子纵向 gap 26）──
@@ -2843,11 +2942,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       // ── 节点渲染（原型 nodeHTML / metrics / badges）──
       function leafMetrics(node) {
         const items = canvasLeafMetricItems(node, upCount(node.id))
-        // 与原型 leafMetrics 逐字对齐：验收/文件/上游是 `class="metric"`，只有「尝试」带 tone
-        // （原型 `class="metric ${n.attempts.startsWith('0')?'':'warn'}"`，空 tone 会留一个尾空格）。
-        return items.map((item) => item.label === '尝试'
-          ? `<span class="metric ${item.tone}">${escapeCanvasHtml(item.label)} <b>${escapeCanvasHtml(item.value)}</b></span>`
-          : `<span class="metric">${escapeCanvasHtml(item.label)} <b>${escapeCanvasHtml(item.value)}</b></span>`).join('')
+        // v0.5：按 item.tone 渲染（尝试=warn、停滞=warn、上次失败=err）；空 tone 不带多余空格。
+        return items.map((item) => `<span class="metric${item.tone === '' ? '' : ` ${item.tone}`}">${escapeCanvasHtml(item.label)} <b>${escapeCanvasHtml(item.value)}</b></span>`).join('')
       }
 
       function containerMetrics(node) {
@@ -2862,6 +2958,15 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           `<span class="metric ok">完成 <b>${String(done)}/${String(total)}</b></span>`,
         ]
         if (running > 0) metrics.push(`<span class="metric warn">运行 <b>${String(running)}</b></span>`)
+        let stalled = 0
+        let waiting = 0
+        for (const entry of nodes) {
+          if (!isDesc(node.id, entry.id)) continue
+          if (entry.stalled === true) stalled += 1
+          if (entry.hostStatus === 'awaiting-human') waiting += 1
+        }
+        if (stalled > 0) metrics.push(`<span class="metric warn">停滞 <b>${String(stalled)}</b></span>`)
+        if (waiting > 0) metrics.push(`<span class="metric err">待人工 <b>${String(waiting)}</b></span>`)
         const down = downCount(node.id)
         if (down > 0) metrics.push(`<span class="metric">下游 <b>${String(down)}</b></span>`)
         return metrics.join('')
@@ -2869,7 +2974,10 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 
       function badgesHTML(node) {
         const badges = node.badges === undefined || node.badges === null ? [] : node.badges
-        return badges.map((badge) => {
+        const waiting = node.hostStatus === 'awaiting-human'
+          ? '<span class="badge gate" style="background:var(--red-soft);color:var(--red)" title="等待人工处理">待人工处理</span>'
+          : ''
+        return waiting + badges.map((badge) => {
           if (badge === 'frozen') return '<span class="badge lock" title="契约已冻结">契约冻结</span>'
           if (badge === 'gate') return '<span class="badge gate" title="需要人工门禁">门禁</span>'
           if (badge === 'human') return '<span class="badge human" title="只能由人推进">人工</span>'
@@ -2936,8 +3044,11 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           ? translate('ax.expand', { title: node.title, count: String(countDesc(node.id)) })
           : translate('ax.collapse', { title: node.title, count: String(countDesc(node.id)) })
         const collapseTitle = collapsedNow ? '展开 ' + String(countDesc(node.id)) + ' 个节点' : '折叠'
-        return `<div class="node s-${escapeCanvasHtml(presentation.statusClass)}${presentation.isDisabled ? ' is-disabled' : ''}${presentation.isLoading ? ' is-loading' : ''}"
-    data-id="${escapeCanvasHtml(node.id)}" data-node-id="${escapeCanvasHtml(node.id)}" data-kind="${escapeCanvasHtml(node.kind)}" data-status="${escapeCanvasHtml(presentation.dataStatus)}" data-state="${escapeCanvasHtml(presentation.dataState)}" data-selected="false" data-rel=""
+        // v0.5：awaiting-human 用专属红点/红边框；stalled 是 running 的健康标志，不是独立终态。
+        const visualStatus = node.hostStatus === 'awaiting-human' ? 'awaiting-human' : presentation.statusClass
+        const stalledClass = node.stalled === true ? ' is-stalled' : ''
+        return `<div class="node s-${escapeCanvasHtml(visualStatus)}${stalledClass}${presentation.isDisabled ? ' is-disabled' : ''}${presentation.isLoading ? ' is-loading' : ''}"
+    data-id="${escapeCanvasHtml(node.id)}" data-node-id="${escapeCanvasHtml(node.id)}" data-kind="${escapeCanvasHtml(node.kind)}" data-cat="${escapeCanvasHtml(node.cat === undefined ? '' : node.cat)}" data-host-status="${escapeCanvasHtml(node.hostStatus === undefined ? '' : node.hostStatus)}" data-status="${escapeCanvasHtml(presentation.dataStatus)}" data-state="${escapeCanvasHtml(presentation.dataState)}" data-selected="false" data-rel=""
     role="${aria.role}" aria-level="${String(aria['aria-level'])}" aria-selected="false"${expandedAttr}
     aria-setsize="${String(siblings.length)}" aria-posinset="${String(posinset)}"
     aria-label="${ariaLabel}" tabindex="${tabindex}"${presentation.isDisabled ? ' aria-disabled="true"' : ''} style="height:${String(height)}px">
@@ -3019,6 +3130,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         if (destroyed) return
         const focusSnapshot = captureCanvasFocus()
         renderOnce()
+        renderHumanReminder()
         restoreCanvasFocus(focusSnapshot)
       }
 
@@ -3036,22 +3148,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           element.style.left = `${String(point.x)}px`
           element.style.top = `${String(point.y)}px`
         }
-        // 层级参考线（原型：项目 / 阶段 / 泳道 / 任务 四列）
-        const depths = [0, 1, 2, 3]
-        const depthNames = ['项目', '阶段', '泳道', '任务']
-        let minY = 1e9
-        let maxY = -1e9
-        for (const node of visible) {
-          const point = pos.get(node.id)
-          if (point === undefined) continue
-          minY = Math.min(minY, point.y)
-          maxY = Math.max(maxY, point.y + (ownH.get(node.id) || LEAF_H))
-        }
-        const guideX = (depth) => OX + depth * (NW + GAPX) - GAPX / 2
-        guidesEl.innerHTML = minY === 1e9
-          ? ''
-          : depths.map((depth, index) => `<div class="colguide" style="left:${String(guideX(depth))}px;top:${String(minY - 58)}px;height:${String(maxY - minY + 70)}px"></div>`
-            + `<div class="collabel" style="left:${String(guideX(depth) + 8)}px;top:${String(minY - 84)}px">${depthNames[index]}</div>`).join('')
+        // v0.5：不再画层级参考线/列标签；深度只决定树布局缩进，不再是语义
         // 边（父子实线 + depends 虚线 + echo 平行副本）
         const anchors = {}
         for (const node of visible) {
@@ -3251,7 +3348,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           let ok = true
           if (filterMode === 'running') ok = node.status === 'running'
           if (filterMode === 'ready') ok = node.status === 'ready'
-          if (filterMode === 'blocked') ok = node.status === 'blocked' || node.status === 'stale'
+          if (filterMode === 'blocked') ok = node.status === 'blocked' || node.status === 'stale' || node.hostStatus === 'awaiting-human' || node.stalled === true
           if (filterMode === 'done') ok = node.status === 'done'
           if (query !== '') {
             ok = ok && ((node.title || '').toLowerCase().includes(query)
@@ -3395,11 +3492,13 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           const point = pos.get(node.id)
           if (point === undefined) return ''
           const nodeHeight = ownH.get(node.id) || LEAF_H
-          const color = node.status === 'running' ? 'var(--accent)'
-            : node.status === 'done' ? 'var(--green)'
-              : node.status === 'blocked' ? 'var(--red)'
-                : node.status === 'stale' ? 'var(--amber)'
-                  : 'var(--text-3)'
+          const color = node.hostStatus === 'awaiting-human' ? 'var(--red)'
+            : node.stalled === true ? 'var(--amber)'
+              : node.status === 'running' ? 'var(--accent)'
+                : node.status === 'done' ? 'var(--green)'
+                  : node.status === 'blocked' ? 'var(--red)'
+                    : node.status === 'stale' ? 'var(--amber)'
+                      : 'var(--text-3)'
           return `<i class="mm-node" data-node-id="${escapeCanvasHtml(node.id)}" role="button" aria-label="${escapeCanvasHtml(node.title)}" style="left:${String(pad + (point.x - bounds.minX) * mmScale)}px;top:${String(pad + (point.y - bounds.minY) * mmScale)}px;width:${String(Math.max(2, NW * mmScale))}px;height:${String(Math.max(2, nodeHeight * mmScale))}px;background:${color}"></i>`
         }).join('')
         renderMinimapView()
@@ -3970,6 +4069,11 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           return
         }
         if (ctxMenuEl !== null && ctxMenuEl.style.display !== 'none') hideMenu()
+        // v0.5：待人工强提醒横幅 → 定位第一个待人工节点
+        if (target.closest('#orchHumanBanner') !== null) {
+          focusFirstWaiting()
+          return
+        }
         // 快捷键浮层：点「知道了」/点背景关闭，浮层内其它点击不穿透
         if (shortcutsEl !== null && shortcutsEl.classList.contains('show')) {
           if (target.closest('#scClose') !== null || target === shortcutsEl) {
@@ -5273,6 +5377,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         visible: fabVisible,
         expanded: !panelHidden,
         buttonRef: fabRef,
+        alert: Array.isArray(data.nodes) && data.nodes.some((node) => node !== null && typeof node === 'object' && node.status === 'awaiting-human'),
         onExpand: () => dispatchPanel({ type: 'expand' }),
       }),
       h(ChatPanel, {
@@ -5324,8 +5429,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
      *   - `measure()` 返回卡片几何（`x/y/w/h` + `counted`），供自动化复测布局。
      */
 
-    /** DX 契约版本（与 spec §11.16 的 `window.orchestratorUI` 版本对齐）。 */
-    const ORCHESTRATOR_UI_VERSION = '0.4.0'
+    /** DX 契约版本（与 spec §11.16/§11.18 的 `window.orchestratorUI` 版本对齐）。 */
+    const ORCHESTRATOR_UI_VERSION = '0.5.0'
 
     /** 六态名（画布视觉档位之外的 host 状态全集，调试时对照用）。 */
     const DX_STATES = Object.freeze([
@@ -5391,8 +5496,26 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       }
     }
 
+    function remindersOf(nodes) {
+      const waiting = []
+      const stalled = []
+      for (const node of Array.isArray(nodes) ? nodes : []) {
+        if (node === null || typeof node !== 'object') continue
+        const title = typeof node.name === 'string' && node.name !== ''
+          ? node.name
+          : typeof node.title === 'string' && node.title !== ''
+            ? node.title
+            : String(node.id)
+        if (node.status === 'awaiting-human') {
+          waiting.push({ id: String(node.id), title, reason: typeof node.waitFor === 'string' ? node.waitFor : '' })
+        }
+        if (node.stalled === true) stalled.push({ id: String(node.id), title })
+      }
+      return { waiting, stalled, bannerVisible: waiting.length > 0 }
+    }
+
     /**
-     * 构造 `window.orchestratorUI`（0.4.0）。
+     * 构造 `window.orchestratorUI`（0.5.0）。
      *
      * 依赖集合（全部可选，缺席时 API 仍保持稳定形状）：
      *   - 读：`state()` / `panel()` / `surface()` / `selected()` / `view()` / `nodes()` / `nodeState(id)` / `measure()`
@@ -5424,13 +5547,15 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         backToConversation() {
           return runAction(sources, 'backToConversation')
         },
-        /** 承载面快照：`{surface, open, entry, panelKey}`。 */
+        /** 承载面快照：`{surface, open, entry, panelKey, depthGuides, strongReminder}`。 */
         getSurface() {
           return {
             surface: 'main.panel',
             open: false,
             entry: 'sidebar.panellist',
             panelKey: 'orchestrator',
+            depthGuides: false,
+            strongReminder: true,
             ...readObject(sources, 'surface'),
           }
         },
@@ -5479,7 +5604,11 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         },
         /** 状态快照（含宿主/画布/面板静态字段，不暴露会话 id）。 */
         state() {
-          return { version: ORCHESTRATOR_UI_VERSION, ...readObject(sources, 'state') }
+          return {
+            version: ORCHESTRATOR_UI_VERSION,
+            ...readObject(sources, 'state'),
+            reminders: remindersOf(readValue(sources, 'nodes', [])),
+          }
         },
         /** 面板快照：`surface/nativeChat/approval/open/collapsed/tab/node`。 */
         getPanel() {
@@ -5499,6 +5628,10 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         getNodes() {
           const value = readValue(sources, 'nodes', null)
           return Array.isArray(value) ? value : []
+        },
+        /** v0.5：待人工/停滞强提醒（`{waiting, stalled, bannerVisible}`）。 */
+        getReminders() {
+          return remindersOf(readValue(sources, 'nodes', []))
         },
         /** 单节点 state/rel/selected 三轴（未知 id null）。 */
         getNodeState(id) {
@@ -5718,6 +5851,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-fab.show{display:flex}
 .orch-fab:hover{box-shadow:0 18px 48px rgba(16,24,40,.2)}
 .orch-fab-dot{position:absolute;top:8px;right:9px;width:7px;height:7px;border-radius:50%;background:var(--orch-amber)}
+/* v0.5：有待人工节点时 FAB 红点脉冲，收起面板也不漏提醒 */
+.orch-fab-dot[data-alert="true"]{background:var(--orch-red);animation:pulse-red 1.6s infinite}
 .orch-fab svg{width:20px;height:20px}
 /* Task 6d：画布反馈 toast（light DOM）。位置/圆角/阴影/配色取原型 .overlay-notice，
    z-index:120 高于面板(40)/FAB(45)/快捷键浮层抬升的宿主(60)，且用原型字面色板两套。 */

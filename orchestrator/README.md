@@ -2,7 +2,7 @@
 
 DSH 的「编码长任务编排」可视化面：左栏一级面板「编排台」里的无限画布、节点详情与**原生 DSH Chat** 悬浮面板。P1 只做**画布与视图**——领域/存储、节点树读写入口、画布骨架、悬浮面板里的原生 Chat、详情（审批占位）、DX/AX/i18n；执行引擎、计划审批的真实动作在 P2/P3。
 
-设计冻结：`docs/superpowers/specs/2026-11-17-orchestrator-design.md`（v0.4.0），原型与截图在 `docs/superpowers/mocks/`。实现与原型逐像素对齐（除 spec §11.15 白名单与 6 处已批准修正）。
+设计冻结：`docs/superpowers/specs/2026-11-17-orchestrator-design.md`（**v0.5.0**：kind 契约 / 能力 / 确定性状态机），原型与截图在 `docs/superpowers/mocks/`（原型 **v0.5.0**）。画布 v0.5 增量（去层级刻度、kind[·cat]、attempt/停滞、待人工强提醒）按 spec §11.18；其余视觉仍与 v0.4/v0.3 冻结面一致。
 
 ## 安装
 
@@ -34,11 +34,22 @@ dsh plugin --profile desktop add link:/Users/liyu/Documents/www/DeepSeek/deepsee
 
 ## 能力（P1 范围）
 
-- **画布**：24k×18k 无限画布、点阵网格、四列参考线；树布局（列=深度、卡片 268、水平 84、垂直 26、自适应实测高）；六态（default/hover/active/disabled/loading/focused）+ 选中三轴 `data-state/data-selected/data-rel`；选中关系高亮（上游 amber 实线 / 下游 accent 双线 / 兄弟 violet 虚线 / 无关 `rel-dim`）；折叠胶囊外挂不裁；小地图、图例、项目卡、工具栏（搜索/筛选/工具组）、缩放条、提示条、toast。
+- **画布**：24k×18k 无限画布、点阵网格；树布局（v0.5 起**不再画层级参考线/列标题**，深度只决定缩进；卡片 268、水平 84、垂直 26、自适应实测高）；六态（default/hover/active/disabled/loading/focused）+ 选中三轴 `data-state/data-selected/data-rel`；选中关系高亮（上游 amber 实线 / 下游 accent 双线 / 兄弟 violet 虚线 / 无关 `rel-dim`）；折叠胶囊外挂不裁；小地图、图例、项目卡、工具栏（搜索/筛选/工具组）、缩放条、提示条、toast。v0.5 节点卡片显示 attempt 序号/最近失败原因，`stalled` 显示「停滞」，`awaiting-human` 用画布顶部 `role=alert` 横幅 + 面板警示条 + 红色徽标三重强提醒（折叠子树也计入）。
 - **原生 Chat 悬浮面板**：404px、right16/top70/bottom16；「对话」tab 体是 `sessions.retain(SubagentAddress)` + `SessionProvider` + `renderFactorySlot('conversation.content', {variant:'embedded'})` 的 **100% 宿主 Chat**（消息列表/composer/停止/Markdown/工具卡片都由 DSH 渲染，插件不自绘）；「详情」tab 是本节点只读详情与**审批占位**。
 - **节点会话**：选中节点后「对话」/双击 → `POST /api/orchestrator/session/open` 懒创建；宿主用 `subagents.startActivation` 建 `workspace-write` 子会话并显式 pin 沙箱，`chatSessionId/chatParentSessionId/chatSandboxPinned` 落库复用。收起面板 → FAB（`data-orch-panel` 保持 mounted，不 release）；关闭/离开面板才 release。
 - **写入口（P1 只有三个工具）**：`orch_project`（create/list/open/status）、`orch_node`（create/update/delete + 边）、`orch_status`（紧凑树）。全部按调用会话 cwd 校验归属；`chat*` 会话字段只允许 session/open 服务写。
-- **DX/AX/i18n**：`window.orchestratorUI`（0.4.0，见下）；画布 shadow DOM 内 `role=tree/treeitem`、roving tabindex、方向键导航、aria-live、边 `aria-hidden`；面板 tabs `tablist/tab/tabpanel` 键盘可达；`locale.register('orchestrator', {zh,en})`，语言切换画布/详情同步。
+- **DX/AX/i18n**：`window.orchestratorUI`（0.5.0，见下；`getSurface().depthGuides === false`、`getReminders()`）；画布 shadow DOM 内 `role=tree/treeitem`、roving tabindex、方向键导航、aria-live、边 `aria-hidden`；面板 tabs `tablist/tab/tabpanel` 键盘可达；`locale.register('orchestrator', {zh,en})`，语言切换画布/详情同步。
+
+## v0.5 设计增量（spec §6 / §8.10 / §11.18）
+
+- **深度≠语义**：删除「项目/阶段/泳道/任务」层级刻度；树深度只决定布局缩进，阶段可以嵌套阶段，泳道不再是固定层级。
+- **kind 收敛为 6 种**：`project / phase / task / review / gate / human`；交付物类别（接口/页面/组件/迁移/契约/测试/联调/文档/修复…）降级为 `task.cat`，只影响预设、工具面、图标与展示，不参与行为分派。旧 25 种 kind → v0.5 的映射在 `src/shared/kind-contract.js`（`mapLegacyKind`），P1 旧数据按映射展示。
+- **每个节点都有会话**（spec §10.8）：project 主控、phase 管理（人工介入改阶段任务的入口）、task 执行、review 独立评审、gate 校验、human 等待人工；容器会话 P2 落地，P1 的悬浮面板已经能打开任一节点会话。
+- **能力模型**（spec §6.4）：kind 绑定默认能力；能力带作用域与可委托性，`effective = (kind 默认 ∪ 授予) ∩ 父有效`，向下只能收窄；运行期 `grant`/`revoke` 可扩权但不能越过授权者上限；`project.restart` 结构性不可下沉到 task。强制落在工具/API、沙箱/worktree、git ref 审计三层，不只写提示词。
+- **确定性状态机**（spec §8.10）：状态由引擎按会话生命周期事件、验收结果与恢复对账写入；模型只能 claim。task 完成率不达标 → 同会话 continuation，默认 5 轮；轮次耗尽 → `awaiting-human` 并强提醒。超时不判 failed：默认停滞窗口 20 分钟 → `stalled` → 自检 → phase/人工决策；预算耗尽 → `awaiting-human`。崩溃重试 = 初次 + 3 次（共 4 attempt），全失败才 `failed(crash)`；引擎重启恢复未完成任务继续，不因重启判死。
+- **环境分配**：分支/worktree 默认由 phase 预分配；例外申请按「scope 内自动批 → 超范围 phase 会话 → 敏感转人工」三层处理；拒绝 → `blocked(env-denied)` 升级，不自动映射为 task failed、不消耗崩溃重试。
+
+P2/P3 以 spec §6/§8.10 为唯一契约实现；P1 已交付部分（画布/面板/存储/会话）不阻塞验收。
 
 ## 架构
 
@@ -55,8 +66,8 @@ orchestrator/
     tools.js               orch_project / orch_node / orch_status
     routes.js              connection.fetch 四条 exact 路由 + payload 归属校验
     sessions.js            节点会话创建/复用 + workspace-write pin + chatSessionId 落库
-  src/shared/              client 内联逻辑的 Node 可测副本（ax/detail/dx/i18n/panel-state/
-                           panel-surface/canvas-data/permission-ui/canvas-run-state）
+  src/shared/              client 内联逻辑的 Node 可测副本（ax/detail/dx/i18n/kind-contract/
+                           panel-state/panel-surface/canvas-data/permission-ui/canvas-run-state）
   test/                    node --test（纯逻辑 + client stub 冒烟 + 源码守卫/防漂移）
   scripts/                 baseline 冒烟、domain schema 校验
 ```
@@ -66,7 +77,7 @@ orchestrator/
 - **原生 Chat**：面板「对话」tab 用宿主 `sessions.retain` 绑定子会话；消息/输入/停止全部是宿主组件，插件只提供 404 外壳、tabs、权限 chip。
 - **存储域**：`orchestrator` v1，表 `projects`（projectId）/`nodes`（`projectId/nodeId`）/`edges`（`projectId/edgeId`）/`meta`（write:seq），单文件全量重写，写队列串行化。
 - **安全边界**：所有写面走官方 `connection.fetch`（`/api` 前缀，宿主 carrier 已完成 cookie/Host/Origin/peer 校验）；handler 再做 payload 级 session→live agent→`header.cwd` 归属校验；静态错误文案，不把宿主/存储异常文本透给浏览器；节点会话创建后显式 pin `workspace-write`，不信任 `danger-full-access` 默认值。
-- **调试面**：正式 DX 是 `window.orchestratorUI`（0.4.0）——`state/getPanel/getSurface/getNodes/getNodeState/getSelected/getView/measure` 与 `openPanel/minimizePanel/closeOverlay/backToConversation/select/clearSelection/fit/focus/initialView/theme`；不含会话 id、不写 console。P0/U5 的 `window.__orchP1`/`__orchP0`/`__orchU5` 与 `orch_p0_probe`、`/orchestrator-p0/*` 已删除。
+- **调试面**：正式 DX 是 `window.orchestratorUI`（0.5.0）——`state/getPanel/getSurface/getReminders/getNodes/getNodeState/getSelected/getView/measure` 与 `openPanel/minimizePanel/closeOverlay/backToConversation/select/clearSelection/fit/focus/initialView/theme`；不含会话 id、不写 console。P0/U5 的 `window.__orchP1`/`__orchP0`/`__orchU5` 与 `orch_p0_probe`、`/orchestrator-p0/*` 已删除。
 
 ## 命令
 

@@ -5,7 +5,7 @@
  *   1. AX 纯函数（`src/shared/ax.js`）：roving focus 顺序、treeitem ARIA、依赖替代文本；
  *   2. 详情模型（`src/shared/detail.js`）：概览/意图/验收/写范围/依赖/会话前缀/attempt 占位/审批占位；
  *   3. i18n（`src/shared/i18n.js`）：zh/en key 集一致 + client 内联 JSON 字典与 shared 全等；
- *   4. DX API（`src/shared/dx.js`）：0.4.0 形状 / select / getPanel / measure / theme；
+ *   4. DX API（`src/shared/dx.js`）：0.5.0 形状 / select / getPanel / measure / theme；
  *   5. client 源码守卫：树语义属性、roving tabindex、方向键、aria-live、详情渲染、
  *      `window.orchestratorUI` 注册、shared ↔ client 内联副本防漂移。
  */
@@ -288,16 +288,16 @@ test('i18n：client 内联字典与 shared i18n.js 全等（JSON 标记块，防
   assert.ok(CLIENT_TEXT.includes("ctx.inject(['locale']"), 'client 未等待宿主 locale 服务')
 })
 
-// ───────────────────────── 4. DX API（0.4.0）─────────────────────────
+// ───────────────────────── 4. DX API（0.5.0）─────────────────────────
 
-test('DX API 形状：version 0.4.0 + 计划要求的成员齐全', () => {
+test('DX API 形状：version 0.5.0 + 计划要求的成员齐全', () => {
   const ui = createOrchestratorUI()
   assert.equal(ui.version, ORCHESTRATOR_UI_VERSION)
-  assert.equal(ui.version, '0.4.0')
+  assert.equal(ui.version, '0.5.0')
   for (const method of [
     'openPanel', 'backToConversation', 'getSurface', 'select', 'state', 'getPanel', 'theme', 'setTheme',
     'measure', 'minimizePanel', 'closeOverlay', 'clearSelection', 'getSelected', 'getView', 'getNodes',
-    'getNodeState', 'fit', 'focus',
+    'getNodeState', 'getReminders', 'fit', 'focus',
   ]) {
     assert.equal(typeof ui[method], 'function', `DX API 缺少 ${method}()`)
   }
@@ -343,11 +343,31 @@ test('DX API getPanel/getSurface/state：面板是原生 Chat + 审批占位，�
   assert.equal(ui.getSurface().open, true)
   assert.equal(ui.getSurface().panelKey, 'orchestrator')
   const state = ui.state()
-  assert.equal(state.version, '0.4.0')
+  assert.equal(state.version, '0.5.0')
   assert.equal(state.selectedNodeId, 'n1')
+  assert.equal(ui.getSurface().depthGuides, false)
+  assert.equal(ui.getSurface().strongReminder, true)
+  assert.deepEqual(ui.getReminders(), { waiting: [], stalled: [], bannerVisible: false })
   // 默认（无依赖）也有稳定形状。
   assert.equal(createOrchestratorUI().getPanel().nativeChat, true)
   assert.equal(createOrchestratorUI().getSurface().surface, 'main.panel')
+})
+
+test('DX API getReminders：awaiting-human / stalled 从节点派生，折叠子树也计入', () => {
+  const nodes = [
+    { id: 'p', name: '项目', status: 'running' },
+    { id: 'wait-1', name: '上线确认', status: 'awaiting-human', waitFor: '确认回滚方案' },
+    { id: 'stall-1', title: '长任务', status: 'running', stalled: true },
+  ]
+  const ui = createOrchestratorUI({ nodes: () => nodes })
+  assert.deepEqual(ui.getReminders(), {
+    waiting: [{ id: 'wait-1', title: '上线确认', reason: '确认回滚方案' }],
+    stalled: [{ id: 'stall-1', title: '长任务' }],
+    bannerVisible: true,
+  })
+  assert.deepEqual(ui.state().reminders.waiting.map((entry) => entry.id), ['wait-1'])
+  // 只依赖有界数组，不修改输入。
+  assert.equal(nodes.length, 3)
 })
 
 test('DX API measure/theme：卡片几何 x/y/w/h/counted + 主题三态校验', () => {
@@ -403,7 +423,12 @@ for (const [moduleName, functions] of INLINE_COPIES) {
 test('画布树语义：role=tree/treeitem、aria-level/expanded/selected、roving tabindex、边 aria-hidden', () => {
   assert.ok(CLIENT_TEXT.includes('id="nodes" role="tree"'), '缺少 role=tree 容器')
   assert.ok(CLIENT_TEXT.includes('id="edges" aria-hidden="true"'), '边容器必须 aria-hidden')
-  assert.ok(CLIENT_TEXT.includes('id="guides" aria-hidden="true"'), '参考线容器必须 aria-hidden')
+  // v0.5：层级参考线已删除；awaiting-human 强提醒横幅必须是 role=alert。
+  assert.ok(CLIENT_TEXT.includes('id="orchHumanBanner"'), '缺少待人工强提醒横幅')
+  assert.ok(CLIENT_TEXT.includes('role="alert" aria-live="assertive"'), '待人工横幅必须是 role=alert + assertive')
+  assert.ok(CLIENT_TEXT.includes("'data-orch-reminder'"), '面板待人工/停滞警示条缺少 data-orch-reminder')
+  assert.ok(CLIENT_TEXT.includes('focusFirstWaiting'), '强提醒横幅点击必须能定位第一个待人工节点')
+  assert.equal(CLIENT_TEXT.includes('class="colguide"'), false, 'v0.5 不允许再渲染层级列刻度')
   assert.ok(CLIENT_TEXT.includes("nodesEl.setAttribute('aria-label', translate('ax.tree'))"), '树 aria-label 必须走字典')
   // nodeHTML 的 treeitem 属性。
   for (const snippet of [
@@ -479,7 +504,7 @@ test('面板 tabs：tablist/tab/tabpanel + aria-selected/controls + 方向键切
   assert.ok(CLIENT_TEXT.includes("'aria-expanded': expanded ? 'true' : 'false'"))
 })
 
-test('DX API 注册：window.orchestratorUI 0.4.0；P0/U5 调试入口已删除，只有显式 debug flag', () => {
+test('DX API 注册：window.orchestratorUI 0.5.0；P0/U5 调试入口已删除，只有显式 debug flag', () => {
   assert.ok(CLIENT_TEXT.includes('window.orchestratorUI = orchestratorUI'), '缺少 window.orchestratorUI')
   for (const member of [
     'state: () => panelDiagnosticState()',
@@ -639,11 +664,11 @@ function loadClientStub (options = {}) {
   return { window: sandbox.window, registrations, layoutCalls, registerCalls }
 }
 
-test('stub smoke：window.orchestratorUI 运行时形状（0.4.0）；默认无 __orch* / debug 入口', async () => {
+test('stub smoke：window.orchestratorUI 运行时形状（0.5.0）；默认无 __orch* / debug 入口', async () => {
   const { window, layoutCalls } = loadClientStub()
   const ui = window.orchestratorUI
   assert.notEqual(ui, undefined, 'apply() 后没有 window.orchestratorUI')
-  assert.equal(ui.version, '0.4.0')
+  assert.equal(ui.version, '0.5.0')
   for (const method of [
     'openPanel', 'backToConversation', 'getSurface', 'select', 'state', 'getPanel', 'theme', 'measure',
   ]) {
@@ -666,7 +691,7 @@ test('stub smoke：window.orchestratorUI 运行时形状（0.4.0）；默认无 
   assert.equal(surface.panelKey, 'orchestrator')
   assert.equal(surface.open, false)
   assert.equal(ui.state().surface, 'main.panel')
-  assert.equal(ui.state().version, '0.4.0')
+  assert.equal(ui.state().version, '0.5.0')
   // 「返回对话」走真实退出路径：layout.selectPanel(null)。
   assert.equal(ui.backToConversation().ok, true)
   assert.deepEqual(layoutCalls, [null])
@@ -696,7 +721,7 @@ test('stub smoke：ctx.locale.register(orchestrator,{zh,en}) 真调用 + 缺 loc
   // locale 服务缺席（宿主未注入）：apply 仍成功，DX API 照常存在（内联字典兜底）。
   const withoutLocale = loadClientStub({ locale: false })
   assert.equal(withoutLocale.registerCalls.length, 0)
-  assert.equal(withoutLocale.window.orchestratorUI.version, '0.4.0')
+  assert.equal(withoutLocale.window.orchestratorUI.version, '0.5.0')
   // layout 缺席：backToConversation 不抛，返回 ok:false（DX 固定错误形状）。
   const noLayout = loadClientStub({ layout: false })
   assert.equal(noLayout.window.orchestratorUI.backToConversation().ok, false)

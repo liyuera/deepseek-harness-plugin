@@ -60,7 +60,7 @@ test('图例整块 markup 与原型逐字一致（运行中/就绪/完成/过期
   assert.equal(norm(stageLegend), norm(protoLegend), '图例必须直接取原型标记（顺序/符号/线型一致）')
   // 逐项文本顺序 = 原型。
   const labels = [...stageLegend.matchAll(/<span[^>]*>(?:<i[^>]*><\/i>)?([^<]+)<\/span>/g)].map((match) => match[1].trim())
-  assert.deepEqual(labels, ['运行中', '就绪', '完成', '过期', '受阻', '|', '上游', '下游', '兄弟'])
+  assert.deepEqual(labels, ['运行中', '就绪', '完成', '过期', '受阻', '待人工', '停滞', '|', '上游', '下游', '兄弟'])
 })
 
 test('项目卡 line3 = 原型 4 个按钮；暂停/停止可点且切换 modechip + 可见 toast', () => {
@@ -176,4 +176,10 @@ test('叶子指标顺序与「尝试」warn 档符合原型 leafMetrics', () => 
   ])
   assert.deepEqual(canvasLeafMetricItems({ attempts: '' }, 2), [{ label: '上游', value: 2, tone: '' }])
   assert.deepEqual(canvasLeafMetricItems(null, 0), [])
+  // v0.5：停滞与最近失败原因进入叶子指标（停滞 warn / 上次失败 err）。
+  assert.deepEqual(canvasLeafMetricItems({ attempts: '2/4', stalled: true, lastFail: '验收 2 项未过' }, 0), [
+    { label: '尝试', value: '2/4', tone: 'warn' },
+    { label: '停滞', value: '20m', tone: 'warn' },
+    { label: '上次', value: '验收 2 项未过', tone: 'err' },
+  ])
 })
