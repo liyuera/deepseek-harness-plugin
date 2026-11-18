@@ -63,16 +63,19 @@ test('图例整块 markup 与原型逐字一致（运行中/就绪/完成/过期
   assert.deepEqual(labels, ['运行中', '就绪', '完成', '过期', '受阻', '|', '上游', '下游', '兄弟'])
 })
 
-test('项目卡 line3 = 原型 4 个按钮；暂停/停止可点（非 disabled，靠 overlay-notice 反馈）', () => {
+test('项目卡 line3 = 原型 4 个按钮；暂停/停止可点且切换 modechip + 可见 toast', () => {
   const protoLine3 = prototypeBlock('<div class="line3">')
   const stageLine3 = stageBlock('<div class="line3">')
   assert.equal(norm(stageLine3), norm(protoLine3), '项目卡按钮组必须直接取原型标记')
   assert.equal(/data-action="pause"[^>]*disabled/.test(stageLine3), false, '暂停不能是 disabled 静默占位')
   assert.equal(/data-action="stop"[^>]*disabled/.test(stageLine3), false, '停止不能是 disabled 静默占位')
-  // 点击反馈入口：overlay-notice（原型 v0.4 标记）与 handleAction 接线。
+  // 点击反馈入口：引擎回调 → React toast（Task 6d）；shadow 内 overlay-notice 只作兜底。
   assert.ok(STAGE.includes('id="overlayNotice"'), '缺少原型 overlay-notice 元素')
-  assert.ok(CLIENT_TEXT.includes("showOverlayNotice('暂停：P1 只读占位"), '暂停没有 overlay-notice 反馈')
-  assert.ok(CLIENT_TEXT.includes("showOverlayNotice('停止：P1 只读占位"), '停止没有 overlay-notice 反馈')
+  assert.ok(STAGE.includes('id="modeChip"'), '项目卡缺少 modechip（暂停/停止的可见状态）')
+  assert.ok(STAGE.includes('<span class="live"></span>只读'), 'modechip 基线文案应为「只读」')
+  assert.ok(CLIENT_TEXT.includes('applyRunAction(action)'), '暂停/停止必须走运行态状态机')
+  assert.ok(CLIENT_TEXT.includes('renderModeChip()'), '暂停/停止必须更新 modechip')
+  assert.ok(CLIENT_TEXT.includes('nextCanvasRunState(runState, action)'), '暂停/停止必须用 shared 状态机')
   assert.ok(STAGE.includes('id="shortcutBtn"'), '项目卡缺少原型「?」快捷键按钮')
 })
 

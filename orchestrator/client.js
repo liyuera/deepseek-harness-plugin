@@ -6,7 +6,14 @@
  * 为什么用 shadow root：原型 CSS 是一套完整 stage（`.stage/#world/.node/.edge/.float/
  * .minimap/.legend`…），直接放进宿主页面会污染全局类名；shadow 隔离后可以**原样沿用**
  * 原型样式，只把 `:root` 改成 `:host`、`html[data-theme="dark"]` 改成
- * `:host([data-theme="dark"])`、token 换成 `--dsw-alias-*`（原型字面值作 fallback）。
+ * `:host([data-theme="dark"])`。
+ *
+ * 色板（Task 6d）：画布 token **直接使用原型 v0.4 的字面色板**（浅色在 `:host`、
+ * 深色在 `:host([data-theme="dark"])`），不要再映射到 `--dsw-alias-*`——DSH 主题的
+ * brand/state 色与原型不同（曾导致选中 outline 变琥珀、图例/按钮/卡片整体偏色）。
+ * `data-theme` 只决定用哪一套原型色板，由宿主主题（theme 服务 / `data-ds-dark-theme` 等）
+ * 初始化并监听变化。
+ *
  * 画布 DOM 由 `createPrototypeCanvas` 直接操作（非 React），父层只做数据/回调桥接。
  *
  * 结构：
@@ -39,8 +46,13 @@
  *
  * 画布回调桥接：点节点 → reducer `select`；「对话」/双击 → `openNodeChat`（Task 5 的
  * `session/open` + `sessions.retain`）；「详情」→ 切 detail tab；点空白 → `deselect`；
- * 「返回对话」→ 关闭覆盖层；「刷新」→ 清选中 + 重读数据；暂停/停止 → 原型同款 `overlay-notice`
- * 可见占位反馈（P1 无执行引擎，但**不是** disabled 静默）。
+ * 「返回对话」→ 关闭覆盖层；「刷新」→ 清选中 + 重读数据；暂停/停止 → 切换 modechip
+ * 「已暂停/已停止」（再点恢复）+ 可见 toast（P1 无执行引擎，但**不是** disabled 静默）。
+ *
+ * 点击反馈（Task 6d）：shadow 内的提示会被 light DOM 面板/层叠裁掉，因此所有反馈统一走
+ * 引擎的 `onNotice(text)` 回调 → 覆盖层 React 层的 **light DOM toast**（`data-orch-toast`，
+ * `role="status"`，底部居中，2.6s 自动消失，z-index 高于面板）。每个可点控件要么产生真实
+ * 状态变化（选中/折叠/缩放/筛选/主题/重读…），要么弹 toast 说明 P1 占位，不再有静默 no-op。
  *
  * 画布内全部可点控件按原型 v0.4 搬入并走 shadowRoot 委托（render() 重建卡片也不丢监听）：
  * 卡片（hover/选中动作行、折叠胶囊、双击、拖拽）、项目卡（暂停/停止/适应画面/整理布局/?）、
@@ -72,8 +84,8 @@
  * 诊断：`window.__orchP1 = { state(), panel(), canvas(), dispatch(action), errors[],
  * perf(count) }`。只暴露布尔/名称/节点 id 前缀，不打印会话 id（不写 console、不落盘）。
  *
- * 约束：不 require 宿主 UI 包（只用 slot props + `react`）；颜色只用 `--dsw-alias-*`
- * 真 token（原型 CSS 变量走 fallback）；不改 host 文件；不重启 DSH。
+ * 约束：不 require 宿主 UI 包（只用 slot props + `react`）；画布颜色只用原型 v0.4 字面色板
+ * （不映射 DSH token），React 面板仍用 `--dsw-alias-*`；不改 host 文件；不重启 DSH。
  */
 window.__ModuleLoader__.load({
   id: '@liyuera/dsh-orchestrator',
@@ -313,14 +325,18 @@ window.__ModuleLoader__.load({
       chatPhase: 'idle',
       hasReference: false,
       permissionTriggersHidden: 0,
-      /** 画布静态快照（卡数/依赖边数/tier/测量轮次），只给 `window.__orchP1.canvas()` 调试。 */
-      canvas: { nodes: 0, dependsEdges: 0, tier: 'normal', cards: 0 },
+      /** 画布静态快照（卡数/依赖边数/tier/测量轮次/运行态/最近提示），只给 `window.__orchP1.canvas()` 调试。 */
+      canvas: { nodes: 0, dependsEdges: 0, tier: 'normal', cards: 0, runState: 'live', lastNotice: '' },
+      /** 最近一次 React toast 文案（验证「点击有可见反馈」用）。 */
+      lastNotice: '',
       /** 最近一次「实测高收敛」的快照（tier + nodeId→卡片高），只给 `__orchP1.perf` 用。 */
       measuredCards: null,
     }
 
     /** `window.__orchP1.perf(count)` 的实现（由 OverlayRoot 挂载；Task 8 清理调试入口时删除）。 */
     let perfRunner = null
+    /** 当前挂载的画布引擎（`__orchP1.canvas()` 读实时运行态/最近提示；空态时为 null）。 */
+    let canvasEngine = null
 
     /** 记录一条静态化错误（最多 20 条；`error.message` 可能含宿主动态文本，但宿主错误都是静态短句）。 */
     function pushDiagError(scope, error) {
@@ -646,6 +662,46 @@ window.__ModuleLoader__.load({
           name: typeof project.name === 'string' ? project.name : '',
         }
       return { project: adaptedProject, nodes: adaptedNodes, summary: canvasProjectSummary(adaptedNodes) }
+    }
+
+    /**
+     * 画布运行态（P1 占位）状态机 —— shared `src/shared/canvas-run-state.js` 的逐字内联副本。
+     * 原型项目卡的暂停/停止在 P1 没有执行引擎：至少让 modechip 与 toast 有可见状态变化。
+     */
+    function nextCanvasRunState(state, action) {
+      const current = state === 'paused' || state === 'stopped' ? state : 'live'
+      const liveChip = { label: '只读', tone: '', title: 'P1 只读：暂无执行引擎，暂停/停止为状态占位' }
+      const pausedChip = { label: '已暂停', tone: 'warn', title: '已暂停（P1 占位状态，P2 接入执行引擎后生效）' }
+      const stoppedChip = { label: '已停止', tone: 'danger', title: '已停止（P1 占位状态，P2 接入执行引擎后生效）' }
+      const resumedNotice = '已恢复：P1 只读状态（暂无执行引擎，P2 接入后生效）'
+      if (action === 'pause') {
+        if (current === 'paused') {
+          return { state: 'live', changed: true, modechip: liveChip, notice: resumedNotice }
+        }
+        return {
+          state: 'paused',
+          changed: true,
+          modechip: pausedChip,
+          notice: '已暂停：P1 只读占位（暂无执行引擎，P2 接入后生效）',
+        }
+      }
+      if (action === 'stop') {
+        if (current === 'stopped') {
+          return { state: 'live', changed: true, modechip: liveChip, notice: resumedNotice }
+        }
+        return {
+          state: 'stopped',
+          changed: true,
+          modechip: stoppedChip,
+          notice: '已停止：P1 只读占位（暂无执行引擎，P2 接入后生效）',
+        }
+      }
+      return {
+        state: current,
+        changed: false,
+        modechip: current === 'paused' ? pausedChip : current === 'stopped' ? stoppedChip : liveChip,
+        notice: '',
+      }
     }
 
     // ───────────────────────── 原生 Chat（面板「对话」tab 体）─────────────────────────
@@ -1057,7 +1113,7 @@ window.__ModuleLoader__.load({
      * 加了 `will-change:transform`：浏览器把图层按 100% 栅格化后整体 scale，文字必然发虚。
      * 这里改成**直接把原型 v0.4 的 stage 标记 + CSS + 画布脚本搬进 Shadow DOM**：
      *   - CSS：`docs/superpowers/mocks/orchestrator-ui.html` 的 `<style>` 原样拷贝，只做
-     *     `:root → :host`、`html[data-theme="dark"] → :host([data-theme="dark"])` 与 token 映射；
+     *     `:root → :host`、`html[data-theme="dark"] → :host([data-theme="dark"])`，色板用原型字面值；
      *     删除 DSH 外壳（`.app/.side/.main/...`）与右侧对话面板（`.chatpanel/.chatfab/.cp-*`，
      *     面板仍由 Task 5 的 React 层渲染）；**不含任何 will-change / translateZ**；
      *   - 标记：`#viewport/#world/#worldInside/#edges/#guides/#nodes` + project-card（含 ?）+
@@ -1070,36 +1126,22 @@ window.__ModuleLoader__.load({
      */
 
     const PROTOTYPE_CANVAS_CSS = `/* 原型 v0.4 画布 CSS（docs/superpowers/mocks/orchestrator-ui.html）原样搬入 shadow root：
-   :root → :host，html[data-theme="dark"] → :host([data-theme="dark"])，token 优先 --dsw-alias-*、
-   原型字面值兜底；已删除 DSH 外壳与右侧对话面板（面板由 Task 5 的 React 层渲染）。
+   :root → :host，html[data-theme="dark"] → :host([data-theme="dark"])；已删除 DSH 外壳与右侧
+   对话面板（面板由 Task 5 的 React 层渲染）。
    刻意不写 will-change:transform：原型没有，加了会让 #world 按 100% 栅格化后整体放大 → 文字模糊。 */
+/* 原型 v0.4 字面色板（docs/superpowers/mocks/orchestrator-ui.html 的 :root / html[data-theme="dark"]）：
+   画布 token 直接取原型字面值，**不再映射 --dsw-alias-***（DSH 主题的 brand/state 色与原型不同，
+   曾导致选中 outline 变琥珀、项目卡按钮/图例/卡片整体偏色）。宿主暗色只决定用哪一套。 */
 :host{
-  --bg:var(--dsw-alias-bg-base,#ffffff);
-  --bg-app:var(--dsw-alias-bg-base,#f6f6f4);
-  --bg-side:var(--dsw-alias-bg-layer-1,#f2f2ef);
-  --bg-canvas:color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 97%,var(--dsw-alias-label-primary,#1d1e20) 3%);
-  --card:var(--dsw-alias-bg-layer-1,#ffffff);
-  --card-hover:var(--dsw-alias-bg-layer-1,#ffffff);
-  --border:var(--dsw-alias-border-l1,#e7e7e2);
-  --border-strong:var(--dsw-alias-border-l2,#d9d9d3);
-  --text:var(--dsw-alias-label-primary,#1d1e20);
-  --text-2:var(--dsw-alias-label-secondary,#5f6368);
-  --text-3:var(--dsw-alias-label-tertiary,#6b7178);
-  --accent:var(--dsw-alias-brand-primary,#4d6bfe);
-  --accent-soft:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 12%,transparent);
-  --green:var(--dsw-alias-state-success-primary,#1f9d55);
-  --green-soft:color-mix(in srgb,var(--dsw-alias-state-success-primary,#1f9d55) 13%,transparent);
-  --amber:var(--dsw-alias-state-warn-primary,#8a4f08);
-  --amber-solid:var(--dsw-alias-state-warn-primary,#8a4f08);
-  --amber-soft:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#8a4f08) 14%,transparent);
-  --red:var(--dsw-alias-state-error-primary,#d64545);
-  --red-solid:var(--dsw-alias-state-error-primary,#d64545);
-  --red-soft:color-mix(in srgb,var(--dsw-alias-state-error-primary,#d64545) 12%,transparent);
-  --violet:var(--dsw-alias-state-business-primary,#7b61ff);
-  --violet-soft:color-mix(in srgb,var(--dsw-alias-state-business-primary,#7b61ff) 12%,transparent);
-  --slate:var(--dsw-alias-state-idle-primary,#64748b);
-  --slate-soft:color-mix(in srgb,var(--dsw-alias-state-idle-primary,#64748b) 14%,transparent);
-  --blue-soft:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 10%,transparent);
+  --bg:#ffffff; --bg-app:#f6f6f4; --bg-side:#f2f2ef; --bg-canvas:#fafaf8;
+  --card:#ffffff; --card-hover:#ffffff; --border:#e7e7e2; --border-strong:#d9d9d3;
+  --text:#1d1e20; --text-2:#5f6368; --text-3:#6b7178;
+  --accent:#4d6bfe; --accent-soft:#eef1ff;
+  --green:#1f9d55; --green-soft:#e9f7ef;
+  --amber:#8a4f08; --amber-solid:#a3630a; --amber-soft:#fdf3e2;
+  --red:#d64545; --red-solid:#cf3d3d; --red-soft:#fdecec;
+  --violet:#7b61ff; --violet-soft:#f1eeff;
+  --slate:#64748b; --slate-soft:#eef1f5; --blue-soft:#eaf0ff;
   --shadow-card:0 1px 2px rgba(16,24,40,.06), 0 6px 16px rgba(16,24,40,.06);
   --shadow-panel:0 8px 16px rgba(16,24,40,.06), 0 24px 48px rgba(16,24,40,.10);
   --shadow-float:0 2px 6px rgba(16,24,40,.06), 0 12px 28px rgba(16,24,40,.10);
@@ -1109,26 +1151,17 @@ window.__ModuleLoader__.load({
   color:var(--text);background:var(--bg-canvas);font-family:var(--font);font-size:16px;line-height:normal;
   -webkit-font-smoothing:antialiased;
 }
+/* 原型 html[data-theme="dark"] 深色块（宿主主题切换后由 engine 同步 data-theme）。 */
 :host([data-theme="dark"]){
-  --bg:var(--dsw-alias-bg-base,#141517);
-  --bg-app:var(--dsw-alias-bg-base,#141517);
-  --bg-side:var(--dsw-alias-bg-layer-1,#1a1c1f);
-  --bg-canvas:var(--dsw-alias-bg-base,#151619);
-  --card:var(--dsw-alias-bg-layer-1,#1f2125);
-  --card-hover:var(--dsw-alias-bg-layer-1,#23252a);
-  --border:var(--dsw-alias-border-l1,#2c2f35);
-  --border-strong:var(--dsw-alias-border-l2,#3a3e45);
-  --text:var(--dsw-alias-label-primary,#ececec);
-  --text-2:var(--dsw-alias-label-secondary,#a1a7ae);
-  --text-3:var(--dsw-alias-label-tertiary,#9aa1a8);
-  --accent:var(--dsw-alias-brand-primary,#7c92ff);
-  --green:var(--dsw-alias-state-success-primary,#59c98a);
-  --amber:var(--dsw-alias-state-warn-primary,#f0b873);
-  --amber-solid:var(--dsw-alias-state-warn-primary,#8f5a12);
-  --red:var(--dsw-alias-state-error-primary,#ef7d7d);
-  --red-solid:var(--dsw-alias-state-error-primary,#a93333);
-  --violet:var(--dsw-alias-state-business-primary,#a894ff);
-  --slate:var(--dsw-alias-state-idle-primary,#94a3b8);
+  --bg:#141517; --bg-app:#141517; --bg-side:#1a1c1f; --bg-canvas:#151619;
+  --card:#1f2125; --card-hover:#23252a; --border:#2c2f35; --border-strong:#3a3e45;
+  --text:#ececec; --text-2:#a1a7ae; --text-3:#9aa1a8;
+  --accent:#7c92ff; --accent-soft:#22283f;
+  --green:#59c98a; --green-soft:#1c2c24;
+  --amber:#f0b873; --amber-solid:#8f5a12; --amber-soft:#2e2519;
+  --red:#ef7d7d; --red-solid:#a93333; --red-soft:#2f1e1e;
+  --violet:#a894ff; --violet-soft:#262138;
+  --slate:#94a3b8; --slate-soft:#23272e; --blue-soft:#1d2438;
   --shadow-card:0 1px 2px rgba(0,0,0,.35), 0 6px 16px rgba(0,0,0,.3);
   --shadow-panel:0 8px 16px rgba(0,0,0,.4), 0 24px 48px rgba(0,0,0,.5);
   --shadow-float:0 2px 8px rgba(0,0,0,.4), 0 12px 28px rgba(0,0,0,.5);
@@ -1232,6 +1265,11 @@ svg{display:block;flex:none}
 .project-card .pname{font-size:13px;font-weight:650;color:var(--text)}
 .modechip{font-size:10px;padding:1px 7px;border-radius:20px;background:var(--accent-soft);color:var(--accent);font-weight:600;display:flex;align-items:center;gap:4px}
 .modechip .live{width:5px;height:5px;border-radius:50%;background:var(--accent);animation:pulse 1.8s infinite}
+/* Task 6d：暂停/停止的可见状态（原型没有这两个状态，扩自同一套状态色板）。 */
+.modechip.warn{background:var(--amber-soft);color:var(--amber)}
+.modechip.warn .live{background:var(--amber);animation:none}
+.modechip.danger{background:var(--red-soft);color:var(--red)}
+.modechip.danger .live{background:var(--red);animation:none}
 .project-card .line2{display:flex;align-items:center;gap:7px;font-size:10.5px;color:var(--text-2);flex-wrap:wrap}
 .project-card .line2 b{color:var(--text);font-weight:650;font-variant-numeric:tabular-nums}
 .project-card .line3{display:flex;gap:6px;flex-wrap:wrap}
@@ -1468,6 +1506,9 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
      * @param {() => void} [options.onDeselect] 点空白 → 父层 deselect
      * @param {() => void} [options.onCloseOverlay] 「返回对话」→ 父层关覆盖层
      * @param {() => void} [options.onRefresh] 「刷新」→ 父层重读数据
+     * @param {(text: string) => void} [options.onNotice] 画布内任何动作的可见提示 →
+     *   覆盖层 React 层的 light DOM toast（`data-orch-toast`）；shadow 内的 `#overlayNotice`
+     *   只作为没有宿主回调时的兜底（会被 light DOM 面板/层叠裁剪，不能依赖）。
      * @param {(diag: object) => void} [options.onDiag] 画布诊断快照（`__orchP1.canvas`）
      * @returns {object} 引擎 API（setData/setSelected/setPanelVisible/getPerfSnapshot/destroy…）
      */
@@ -1495,6 +1536,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const ctxMenuEl = q('#ctxMenu')
       const shortcutsEl = q('#shortcuts')
       const overlayNoticeEl = q('#overlayNotice')
+      const modeChipEl = q('#modeChip')
       // 快捷键浮层要盖住 light DOM 里的 React 面板（原型 z-index:95 > 面板 40）：
       // 打开时把整个画布宿主抬到面板之上，关闭后恢复（CSS 里 `.orch-canvas-host{z-index:0}`）。
       const hostElement = host
@@ -1516,6 +1558,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       let project = null
       let selected = null
       let panelVisible = true
+      /** 运行态（P1 占位）：live / paused / stopped，见 shared `canvas-run-state.js`。 */
+      let runState = 'live'
       let offsets = new Map()
       let collapsed = new Set()
       let filterMode = 'all'
@@ -1537,8 +1581,10 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       let frameId = null
       /** 是否已按数据里的 `collapsed` 播种过折叠态（只播种一次，避免数据刷新重置用户手动折叠）。 */
       let collapsedSeeded = false
-      /** 覆盖层提示（原型 `.overlay-notice`）的自动隐藏计时器。 */
+      /** shadow 内兜底提示（原型 `.overlay-notice`）的自动隐藏计时器。 */
       let noticeTimer = null
+      /** 最近一次 toast 文案（诊断快照用）。 */
+      let lastNotice = ''
       /** 当前右键菜单项（菜单 DOM 每次重建，回调用这个数组查）。 */
       let menuItems = []
 
@@ -1875,6 +1921,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             dependsEdges,
             tier: world.dataset.zoomTier === undefined ? 'normal' : world.dataset.zoomTier,
             cards: nodesEl.children.length,
+            runState,
+            lastNotice,
           })
         }
       }
@@ -2236,16 +2284,60 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       }
 
       // ── 覆盖层提示 / 右键菜单 / 快捷键浮层 / 工具栏动作（原型 v0.4 行为）──
-      /** 原型 `showOverlayNotice`：底部居中提示，3s 自动隐藏（暂停/停止/主题兜底都用到）。 */
+      /**
+       * 统一提示入口（Task 6d）：优先走 `opts.onNotice` → 覆盖层 React 的 light DOM toast
+       * （`data-orch-toast`，2.6s，z-index 高于面板，一定可见）；没有宿主回调时（harness /
+       * 无 React 层）才退回 shadow 内的原型 `.overlay-notice`，避免任何动作静默。
+       *
+       * @param {string} text 用户可读提示
+       */
       function showOverlayNotice(text) {
+        const message = String(text === null || text === undefined ? '' : text)
+        if (message === '') return
+        lastNotice = message
+        if (typeof opts.onNotice === 'function') {
+          try {
+            opts.onNotice(message)
+          } catch (error) {
+            pushDiagError('notice', error)
+          }
+          return
+        }
         if (overlayNoticeEl === null) return
-        overlayNoticeEl.textContent = String(text)
+        overlayNoticeEl.textContent = message
         overlayNoticeEl.classList.add('show')
         if (noticeTimer !== null) clearTimeout(noticeTimer)
         noticeTimer = setTimeout(() => {
           noticeTimer = null
           if (overlayNoticeEl !== null) overlayNoticeEl.classList.remove('show')
-        }, 3000)
+        }, 2600)
+      }
+
+      /** 把运行态同步到项目卡 modechip（文案 / 状态色 / tooltip）。 */
+      function renderModeChip() {
+        if (modeChipEl === null) return
+        const chip = nextCanvasRunState(runState, 'noop').modechip
+        modeChipEl.textContent = ''
+        const dot = document.createElement('span')
+        dot.className = 'live'
+        modeChipEl.appendChild(dot)
+        modeChipEl.appendChild(document.createTextNode(chip.label))
+        modeChipEl.classList.toggle('warn', chip.tone === 'warn')
+        modeChipEl.classList.toggle('danger', chip.tone === 'danger')
+        modeChipEl.title = chip.title
+        modeChipEl.dataset.runState = runState
+      }
+
+      /** 项目卡暂停/停止：切换 modechip + 可见 toast（P1 无执行引擎，再点恢复）。 */
+      function applyRunAction(action) {
+        const next = nextCanvasRunState(runState, action)
+        if (!next.changed) {
+          showOverlayNotice(next.notice || '当前状态没有变化')
+          return
+        }
+        runState = next.state
+        renderModeChip()
+        showOverlayNotice(next.notice)
       }
 
       function hideMenu() {
@@ -2271,18 +2363,18 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         return [
           { key: 'chat', label: '对话', icon: iconHtml('file'), run: () => select(id, 'chat') },
           { key: 'detail', label: '详情', icon: iconHtml('eye'), run: () => select(id, 'detail') },
-          { key: 'focus', label: '居中此节点', icon: iconHtml('layout'), run: () => { select(id); focusSelected() } },
+          { key: 'focus', label: '居中此节点', icon: iconHtml('layout'), run: () => { select(id); focusSelectedWithNotice() } },
           { sep: true },
-          { key: 'collapse', label: container ? (collapsed.has(id) ? '展开子树' : '折叠子树') : '没有子节点', icon: iconHtml('layers'), run: () => { if (container) toggleCollapse(id) } },
-          { key: 'reset', label: '重置位置', icon: iconHtml('grid'), run: () => { offsets.delete(id); render() } },
+          { key: 'collapse', label: container ? (collapsed.has(id) ? '展开子树' : '折叠子树') : '没有子节点', icon: iconHtml('layers'), run: () => { if (container) toggleCollapse(id); else showOverlayNotice('该节点没有子节点，无法折叠/展开') } },
+          { key: 'reset', label: '重置位置', icon: iconHtml('grid'), run: () => { offsets.delete(id); render(); showOverlayNotice('已重置该节点位置') } },
         ]
       }
 
       function canvasMenu() {
         return [
-          { key: 'fit', label: '适应画面', icon: iconHtml('layout'), run: fitAll },
-          { key: 'focus', label: '居中选中节点', icon: iconHtml('eye'), run: focusSelected },
-          { key: 'tidy', label: '整理布局', icon: iconHtml('grid'), run: () => { offsets.clear(); render() } },
+          { key: 'fit', label: '适应画面', icon: iconHtml('layout'), run: fitAllWithNotice },
+          { key: 'focus', label: '居中选中节点', icon: iconHtml('eye'), run: focusSelectedWithNotice },
+          { key: 'tidy', label: '整理布局', icon: iconHtml('grid'), run: tidyLayout },
           { sep: true },
           { key: 'deps', label: showDeps ? '隐藏关联线' : '显示关联线', icon: iconHtml('link'), run: toggleDeps },
           { key: 'grid', label: showGrid ? '隐藏网格' : '显示网格', icon: iconHtml('grid'), run: toggleGrid },
@@ -2316,11 +2408,46 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         return false
       }
 
+      /** 「适应画面」：真实重算视图 + toast（缩放到 180% 时视图变化容易被忽略）。 */
+      function fitAllWithNotice() {
+        if (fitAll() === false) {
+          showOverlayNotice('画布还没有可适应的节点')
+          return
+        }
+        showOverlayNotice(`已适应画面（${String(Math.round(view.k * 100))}%）`)
+      }
+
+      /** 「居中选中节点」：没有选中（或位置未知）时给出可见提示，而不是静默 no-op。 */
+      function focusSelectedWithNotice() {
+        if (selected === null) {
+          showOverlayNotice('先选中一个节点再居中')
+          return
+        }
+        if (pos.get(selected) === undefined) {
+          showOverlayNotice('选中节点不在当前视图，无法居中')
+          return
+        }
+        focusSelected()
+        showOverlayNotice('已居中选中节点')
+      }
+
+      /** 「整理布局」：清掉手拖偏移并重新适应画面（原型 tidyBtn 同款 = offsets.clear + fit）。 */
+      function tidyLayout() {
+        const moved = offsets.size
+        offsets.clear()
+        render()
+        fitAll()
+        showOverlayNotice(moved === 0
+          ? '已整理布局（没有手动拖动的节点）'
+          : `已整理布局（复位 ${String(moved)} 个手动拖动的节点）`)
+      }
+
       function toggleGrid() {
         showGrid = !showGrid
         const button = q('#gridBtn')
         if (button !== null) button.classList.toggle('on', showGrid)
         world.classList.toggle('no-grid', !showGrid)
+        showOverlayNotice(showGrid ? '已显示网格' : '已隐藏网格')
       }
 
       function toggleDeps() {
@@ -2328,21 +2455,33 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         const button = q('#depBtn')
         if (button !== null) button.classList.toggle('on', showDeps)
         render()
+        showOverlayNotice(showDeps ? '已显示关联线' : '已隐藏关联线')
       }
 
       function collapseAllNodes() {
-        for (const node of nodes) if (isContainer(node)) collapsed.add(node.id)
+        let count = 0
+        for (const node of nodes) {
+          if (!isContainer(node)) continue
+          count += 1
+          collapsed.add(node.id)
+        }
         render()
+        showOverlayNotice(count === 0 ? '没有可折叠的容器节点' : `已折叠全部 ${String(count)} 个容器`)
       }
 
       function expandAllNodes() {
         collapsed.clear()
         render()
+        showOverlayNotice('已展开全部节点')
       }
 
       function toggleTheme() {
         const result = toggleHostTheme()
-        if (result.source !== 'host') {
+        // 主题服务写入后立即同步 shadow 的 data-theme（视觉变化不等 async 主题广播）。
+        if (hostElement !== null && hostElement !== undefined) hostElement.setAttribute('data-theme', result.theme)
+        if (result.source === 'host') {
+          showOverlayNotice(`已切换为${result.theme === 'dark' ? '深色' : '浅色'}主题`)
+        } else {
           showOverlayNotice(`宿主主题服务未就绪：画布已切换为${result.theme === 'dark' ? '深色' : '浅色'}（仅本画布）`)
         }
         render()
@@ -2352,6 +2491,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         hideMenu()
         hideShortcuts()
         clearSelection()
+        showOverlayNotice('正在重新读取项目与节点…')
         if (typeof opts.onRefresh === 'function') opts.onRefresh()
       }
 
@@ -2456,7 +2596,10 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         const hits = nodes.filter((node) => (node.title || '').toLowerCase().includes(value)
           || node.id.includes(value)
           || (node.intent || '').toLowerCase().includes(value))
-        if (hits.length === 0) return
+        if (hits.length === 0) {
+          showOverlayNotice(`没有匹配「${value}」的节点`)
+          return
+        }
         const current = hits.findIndex((node) => node.id === selected)
         const hit = hits[(current + 1) % hits.length]
         expandAncestors(hit.id)
@@ -2511,22 +2654,16 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             if (typeof opts.onCloseOverlay === 'function') opts.onCloseOverlay()
             return
           }
-          if (action === 'pause') {
-            showOverlayNotice('暂停：P1 只读占位（暂无执行引擎，P2 接入后生效）')
-            return
-          }
-          if (action === 'stop') {
-            showOverlayNotice('停止：P1 只读占位（暂无执行引擎，P2 接入后生效）')
+          if (action === 'pause' || action === 'stop') {
+            applyRunAction(action)
             return
           }
           if (action === 'fit') {
-            fitAll()
+            fitAllWithNotice()
             return
           }
           if (action === 'tidy') {
-            offsets.clear()
-            render()
-            fitAll()
+            tidyLayout()
             return
           }
         }
@@ -2541,10 +2678,10 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             case 'refreshBtn': refreshAll(); return
             case 'zoomIn': zoomAt(1.15); return
             case 'zoomOut': zoomAt(1 / 1.15); return
-            case 'focusBtn': focusSelected(); return
+            case 'focusBtn': focusSelectedWithNotice(); return
             case 'fitBtn':
-            case 'fitBtn2': fitAll(); return
-            case 'tidyBtn': offsets.clear(); render(); fitAll(); return
+            case 'fitBtn2': fitAllWithNotice(); return
+            case 'tidyBtn': tidyLayout(); return
             case 'shortcutBtn': showShortcuts(); return
             case 'scClose': hideShortcuts(); return
             default: break
@@ -2603,13 +2740,26 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           showShortcuts()
           return
         }
-        if (event.key === '0') { fitAll(); return }
-        if (event.key === 'f' || event.key === 'F') { focusSelected(); return }
+        if (event.key === '0') { fitAllWithNotice(); return }
+        if (event.key === 'f' || event.key === 'F') { focusSelectedWithNotice(); return }
         if (event.key === '+' || event.key === '=') { zoomAt(1.15); return }
         if (event.key === '-') { zoomAt(1 / 1.15); return }
-        if (event.key === '/') { event.preventDefault(); if (searchEl !== null) searchEl.focus(); return }
+        if (event.key === '/') {
+          event.preventDefault()
+          if (searchEl !== null) searchEl.focus()
+          showOverlayNotice('搜索：输入关键词后按 ⏎ 定位节点')
+          return
+        }
         if (event.key === 'e' || event.key === 'E') {
-          if (selected !== null && byId[selected] !== undefined && isContainer(byId[selected])) toggleCollapse(selected)
+          if (selected === null || byId[selected] === undefined) {
+            showOverlayNotice('先选中一个容器节点再折叠/展开')
+            return
+          }
+          if (!isContainer(byId[selected])) {
+            showOverlayNotice('选中节点没有子节点，无法折叠/展开')
+            return
+          }
+          toggleCollapse(selected)
         }
       }
 
@@ -2741,6 +2891,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       }
 
       setData(opts.data)
+      renderModeChip()
       if (opts.selected !== undefined) setSelected(opts.selected)
       if (opts.panelVisible !== undefined) setPanelVisible(opts.panelVisible)
 
@@ -2757,6 +2908,10 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         zoomBy: (factor) => zoomAt(factor),
         getView: () => ({ ...view }),
         getSelected: () => selected,
+        /** 运行态（P1 占位）：live / paused / stopped；诊断与用户复测用。 */
+        getRunState: () => runState,
+        /** 最近一次 toast 文案（空字符串 = 还没有提示过）。 */
+        getLastNotice: () => lastNotice,
         /** 原型 `?` 快捷键浮层（light DOM 的 React 全局键盘也调这个）。 */
         showShortcuts,
         /** 原型 Esc 级联前两级（浮层/菜单）；React 的全局 Esc 先问画布是否消费。 */
@@ -2831,6 +2986,44 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
     }
 
     /**
+     * React hook：当前宿主主题（light/dark），画布的 `:host([data-theme])` 与 React toast 配色
+     * 都靠它跟随宿主。订阅 `theme/change`（theme 服务）+ DOM 兜底（`data-ds-dark-theme` /
+     * `data-theme` / class / 系统偏好），任一来源变化都会触发重渲染。
+     *
+     * @returns {'light'|'dark'}
+     */
+    function useHostTheme() {
+      const [theme, setTheme] = React.useState(() => detectHostTheme())
+      React.useEffect(() => {
+        const apply = () => {
+          const next = detectHostTheme()
+          setTheme(previous => (previous === next ? previous : next))
+        }
+        apply()
+        const unsubscribe = subscribeHostTheme(apply)
+        let observer = null
+        if (typeof MutationObserver === 'function') {
+          observer = new MutationObserver(apply)
+          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'data-ds-theme-source'] })
+          if (document.body !== null) {
+            observer.observe(document.body, { attributes: true, attributeFilter: ['data-theme', 'class', 'data-ds-dark-theme'] })
+          }
+        }
+        let media = null
+        if (typeof matchMedia === 'function') {
+          media = matchMedia('(prefers-color-scheme: dark)')
+          if (typeof media.addEventListener === 'function') media.addEventListener('change', apply)
+        }
+        return () => {
+          unsubscribe()
+          if (observer !== null) observer.disconnect()
+          if (media !== null && typeof media.removeEventListener === 'function') media.removeEventListener('change', apply)
+        }
+      }, [])
+      return theme
+    }
+
+    /**
      * 原型 `#themeBtn`：切换浅/深色。优先写宿主 `theme` 服务（全局主题，符合原型语义）；
      * 服务不可用/写失败时只切画布并返回 `source:'canvas'`，由引擎弹 overlay-notice 提示。
      *
@@ -2860,13 +3053,13 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
     function PrototypeCanvasSurface(props) {
       const {
         data, selectedNodeId, panelVisible, apiRef,
-        onSelect, onOpenChat, onOpenDetail, onDeselect, onCloseOverlay, onRefresh,
+        onSelect, onOpenChat, onOpenDetail, onDeselect, onCloseOverlay, onRefresh, onNotice,
       } = props
       const hostRef = React.useRef(null)
       const engineRef = React.useRef(null)
       const callbacksRef = React.useRef({})
-      callbacksRef.current = { onSelect, onOpenChat, onOpenDetail, onDeselect, onCloseOverlay, onRefresh }
-      const themeRef = React.useRef(detectHostTheme())
+      callbacksRef.current = { onSelect, onOpenChat, onOpenDetail, onDeselect, onCloseOverlay, onRefresh, onNotice }
+      const hostTheme = useHostTheme()
 
       React.useEffect(() => {
         const host = hostRef.current
@@ -2881,13 +3074,17 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           onDeselect: () => { const callback = callbacksRef.current.onDeselect; if (typeof callback === 'function') callback() },
           onCloseOverlay: () => { const callback = callbacksRef.current.onCloseOverlay; if (typeof callback === 'function') callback() },
           onRefresh: () => { const callback = callbacksRef.current.onRefresh; if (typeof callback === 'function') callback() },
+          // 画布内一切动作的可见反馈 → 覆盖层 light DOM toast（不依赖 shadow 层叠，一定可见）。
+          onNotice: (text) => { const callback = callbacksRef.current.onNotice; if (typeof callback === 'function') callback(text) },
           onDiag: (info) => { diag.canvas = info },
         })
         engineRef.current = engine
+        canvasEngine = engine
         if (apiRef !== null && apiRef !== undefined) apiRef.current = engine
-        host.setAttribute('data-theme', themeRef.current)
+        host.setAttribute('data-theme', hostTheme)
         return () => {
           engineRef.current = null
+          if (canvasEngine === engine) canvasEngine = null
           if (apiRef !== null && apiRef !== undefined) apiRef.current = null
           engine.destroy()
         }
@@ -2907,37 +3104,11 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         if (engineRef.current !== null) engineRef.current.setPanelVisible(panelVisible)
       }, [panelVisible])
 
-      // 主题跟随宿主：`theme/change`（theme 服务）+ DOM 兜底（data-ds-dark-theme / data-theme /
-      // class / 系统偏好）都汇到 subscribeHostTheme，同步 `:host([data-theme])`（只影响兜底 token 块）。
+      // 主题跟随宿主：同步 `:host([data-theme])`，决定画布用原型浅色还是深色字面色板。
       React.useEffect(() => {
         const host = hostRef.current
-        if (host === null) return undefined
-        const apply = () => {
-          const theme = detectHostTheme()
-          themeRef.current = theme
-          host.setAttribute('data-theme', theme)
-        }
-        apply()
-        const unsubscribe = subscribeHostTheme(apply)
-        let observer = null
-        if (typeof MutationObserver === 'function') {
-          observer = new MutationObserver(apply)
-          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'data-ds-theme-source'] })
-          if (document.body !== null) {
-            observer.observe(document.body, { attributes: true, attributeFilter: ['data-theme', 'class', 'data-ds-dark-theme'] })
-          }
-        }
-        let media = null
-        if (typeof matchMedia === 'function') {
-          media = matchMedia('(prefers-color-scheme: dark)')
-          if (typeof media.addEventListener === 'function') media.addEventListener('change', apply)
-        }
-        return () => {
-          unsubscribe()
-          if (observer !== null) observer.disconnect()
-          if (media !== null && typeof media.removeEventListener === 'function') media.removeEventListener('change', apply)
-        }
-      }, [])
+        if (host !== null) host.setAttribute('data-theme', hostTheme)
+      }, [hostTheme])
 
       return h('div', {
         ref: hostRef,
@@ -3105,6 +3276,11 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       /** nodeId → 打开会话的静态错误文本。 */
       const [chatErrors, setChatErrors] = React.useState({})
       const [reloadToken, setReloadToken] = React.useState(0)
+      /** light DOM toast（`data-orch-toast`）：画布 `onNotice` 推来的可见反馈，2.6s 自动消失。 */
+      const [toast, setToast] = React.useState(null)
+      const toastNonceRef = React.useRef(0)
+      /** 宿主题（toast 用原型色板的浅/深两套，和画布一致）。 */
+      const hostTheme = useHostTheme()
       /** 画布调试 fixture（`window.__orchP1.perf(count)`；null = 真实数据）。 */
       const [fixture, setFixture] = React.useState(null)
       /** 画布引擎（shadow root 内）暴露的 API：perf 采样 / 调试读快照用。 */
@@ -3300,6 +3476,25 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         setReloadToken(value => value + 1)
       }, [])
 
+      /**
+       * 画布可见反馈入口（Task 6d）：覆盖层 light DOM toast。重复文案用 nonce 重置计时，
+       * 保证连点同一个按钮也每次都能看到提示。
+       */
+      const showToast = React.useCallback((text) => {
+        const message = text === null || text === undefined ? '' : String(text).trim()
+        if (message === '') return
+        toastNonceRef.current += 1
+        diag.lastNotice = message
+        setToast({ text: message, nonce: toastNonceRef.current })
+      }, [])
+
+      // toast 自动消失（原型 `.overlay-notice` 类似；这里 2.6s，避免停留过久挡画布）。
+      React.useEffect(() => {
+        if (toast === null) return undefined
+        const timer = setTimeout(() => { setToast(null) }, 2600)
+        return () => clearTimeout(timer)
+      }, [toast])
+
       // ── 画布（Task 6b）：数据派生（host nodes/edges → 原型节点形状）/ 回调桥接 / 性能 fixture ──
       // fixture 只由 `window.__orchP1.perf(count)` 设置（调试用，不入库、不落盘）。
       const canvasProject = fixture === null ? data.project : fixture.project
@@ -3491,20 +3686,25 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             if (canvas !== null && typeof canvas.showShortcuts === 'function') {
               event.preventDefault()
               canvas.showShortcuts()
+            } else {
+              showToast('画布还没有就绪，快捷键浮层暂不可用')
             }
             return
           }
           if (event.metaKey === true || event.ctrlKey === true || event.altKey === true) return
           if (event.key === 'o' || event.key === 'O') {
             event.preventDefault()
-            if (state.selectedNodeId === null) return
+            if (state.selectedNodeId === null) {
+              showToast('先选中一个节点再切换对话面板')
+              return
+            }
             if (state.open && !state.collapsed) dispatchPanel({ type: 'collapse' })
             else dispatchPanel({ type: 'expand' })
           }
         }
         window.addEventListener('keydown', onKeyDown)
         return () => { window.removeEventListener('keydown', onKeyDown) }
-      }, [panel.overlayOpen])
+      }, [panel.overlayOpen, showToast])
 
       if (!panel.overlayOpen) return null
 
@@ -3549,6 +3749,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           onDeselect: () => { dispatchPanel({ type: 'deselect' }) },
           onCloseOverlay: () => { dispatchPanel({ type: 'close-overlay' }) },
           onRefresh: refresh,
+          onNotice: showToast,
         })
         : h(CanvasEmptyState, {
           phase: emptyPhase,
@@ -3577,7 +3778,19 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         onClose: () => dispatchPanel({ type: 'close-panel' }),
         onCollapse: () => dispatchPanel({ type: 'collapse' }),
         onOpenChat: () => { if (selectedNode !== null) openNodeChat(selectedNode) },
-      }))
+      }),
+      // 画布反馈 toast：light DOM + 固定底部居中 + z-index 高于面板（原型 `.overlay-notice` 同款
+      // 位置，但不再受 shadow 层叠/面板遮挡）。`role=status` 让读屏也能读到。
+      toast === null
+        ? null
+        : h('div', {
+          className: 'orch-toast',
+          'data-orch-toast': 'true',
+          'data-orch-toast-text': toast.text,
+          'data-theme': hostTheme,
+          role: 'status',
+          'aria-live': 'polite',
+        }, toast.text))
     }
 
     // ───────────────────────── 侧栏底部入口 ─────────────────────────
@@ -3718,7 +3931,17 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-fab:hover{box-shadow:0 18px 48px rgba(16,24,40,.2)}
 .orch-fab-dot{position:absolute;top:8px;right:9px;width:7px;height:7px;border-radius:50%;background:var(--orch-amber)}
 .orch-fab svg{width:20px;height:20px}
-@media (prefers-reduced-motion:reduce){.orch-panel{transition:none}}`
+/* Task 6d：画布反馈 toast（light DOM）。位置/圆角/阴影/配色取原型 .overlay-notice，
+   z-index:120 高于面板(40)/FAB(45)/快捷键浮层抬升的宿主(60)，且用原型字面色板两套。 */
+.orch-toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:120;
+  max-width:min(560px,calc(100% - 40px));padding:7px 13px;border-radius:9px;border:1px solid #d9d9d3;
+  background:#ffffff;box-shadow:0 8px 16px rgba(16,24,40,.06),0 24px 48px rgba(16,24,40,.10);
+  color:#5f6368;font-size:11.5px;line-height:1.5;text-align:center;pointer-events:none;white-space:normal;
+  animation:orch-toast-in .16s ease-out}
+.orch-toast[data-theme="dark"]{background:#1f2125;border-color:#3a3e45;color:#a1a7ae;
+  box-shadow:0 8px 16px rgba(0,0,0,.4),0 24px 48px rgba(0,0,0,.5)}
+@keyframes orch-toast-in{from{opacity:0;transform:translateX(-50%) translateY(6px)}to{opacity:1;transform:translateX(-50%) translateY(0)}}
+@media (prefers-reduced-motion:reduce){.orch-panel{transition:none}.orch-toast{animation:none}}`
 
     return {
       // 只依赖画布必需的服务；`uiSession` 可能晚就绪，用 ctx.inject 等它（官方 ui-subagent 同款）。
@@ -3787,10 +4010,20 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
               hasReference: diag.hasReference,
               permissionTriggersHidden: diag.permissionTriggersHidden,
               errorCount: diag.errors.length,
+              lastNotice: diag.lastNotice,
               canvas: diag.canvas,
             }
           },
-          canvas: () => ({ surface: 'canvas', ...diag.canvas }),
+          canvas: () => {
+            const api = canvasEngine
+            const runState = api !== null && api !== undefined && typeof api.getRunState === 'function'
+              ? api.getRunState()
+              : diag.canvas.runState
+            const lastNotice = api !== null && api !== undefined && typeof api.getLastNotice === 'function'
+              ? api.getLastNotice()
+              : diag.lastNotice
+            return { surface: 'canvas', ...diag.canvas, runState, lastNotice }
+          },
           panel: () => {
             const state = panelStore.state
             return {
