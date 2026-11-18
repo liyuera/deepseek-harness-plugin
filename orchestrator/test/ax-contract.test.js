@@ -1,0 +1,663 @@
+/**
+ * P1 Task 7：详情 tab / AX 树语义 / DX API / i18n 的契约测试。
+ *
+ * 覆盖四块（计划 Task 7 + spec §11.10 / §11.16 / §11.17）：
+ *   1. AX 纯函数（`src/shared/ax.js`）：roving focus 顺序、treeitem ARIA、依赖替代文本；
+ *   2. 详情模型（`src/shared/detail.js`）：概览/意图/验收/写范围/依赖/会话前缀/attempt 占位/审批占位；
+ *   3. i18n（`src/shared/i18n.js`）：zh/en key 集一致 + client 内联 JSON 字典与 shared 全等；
+ *   4. DX API（`src/shared/dx.js`）：0.4.0 形状 / select / getPanel / measure / theme；
+ *   5. client 源码守卫：树语义属性、roving tabindex、方向键、aria-live、详情渲染、
+ *      `window.orchestratorUI` 注册、shared ↔ client 内联副本防漂移。
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
+
+import { nextFocusId, ariaForNode, annotationFor } from '../src/shared/ax.js'
+import {
+  buildDetailModel,
+  dependencyEdgesOf,
+  sessionIdPrefixOf,
+} from '../src/shared/detail.js'
+import {
+  ORCH_DICT_EN,
+  ORCH_DICT_ZH,
+  ORCH_LOCALE_NS,
+} from '../src/shared/i18n.js'
+import {
+  ORCHESTRATOR_UI_VERSION,
+  createOrchestratorUI,
+} from '../src/shared/dx.js'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const ROOT = join(HERE, '..')
+const CLIENT_TEXT = readFileSync(join(ROOT, 'client.js'), 'utf8')
+const SHARED = {
+  ax: readFileSync(join(ROOT, 'src', 'shared', 'ax.js'), 'utf8'),
+  detail: readFileSync(join(ROOT, 'src', 'shared', 'detail.js'), 'utf8'),
+  dx: readFileSync(join(ROOT, 'src', 'shared', 'dx.js'), 'utf8'),
+}
+
+/** 从源码里截出 `function <name>(...) { ... }`（括号配对；这些函数体内没有模板字符串）。 */
+function extractFunction (text, name) {
+  const signature = `function ${name}(`
+  const start = text.indexOf(signature)
+  assert.notEqual(start, -1, `源码里找不到 ${signature}`)
+  const openParen = text.indexOf('(', start)
+  let depth = 0
+  let cursor = openParen
+  for (; cursor < text.length; cursor += 1) {
+    if (text[cursor] === '(') depth += 1
+    else if (text[cursor] === ')') {
+      depth -= 1
+      if (depth === 0) break
+    }
+  }
+  assert.equal(depth, 0, `${signature} 的参数括号没有配平`)
+  const openBrace = text.indexOf('{', cursor)
+  depth = 0
+  for (let index = openBrace; index < text.length; index += 1) {
+    if (text[index] === '{') depth += 1
+    else if (text[index] === '}') {
+      depth -= 1
+      if (depth === 0) return text.slice(start, index + 1)
+    }
+  }
+  assert.fail(`${signature} 的函数体括号没有配平`)
+}
+
+const normalize = (text) => text.replace(/\s+/g, ' ').trim()
+
+// ───────────────────────── 1. AX 纯函数（计划 Task 7 Step 1）─────────────────────────
+
+test('roving focus follows tree order and wraps (ArrowDown/Up/Home/End)', () => {
+  const order = ['p', 'a', 'b', 'a1']
+  assert.equal(nextFocusId('a', 'ArrowDown', order), 'b')
+  assert.equal(nextFocusId('a1', 'ArrowDown', order), 'p', '最后一个节点 ArrowDown 回到树首')
+  assert.equal(nextFocusId('p', 'ArrowUp', order), 'a1', '第一个节点 ArrowUp 回到树尾')
+  assert.equal(nextFocusId('a', 'Home', order), 'p')
+  assert.equal(nextFocusId('a', 'End', order), 'a1')
+  assert.equal(nextFocusId('missing', 'ArrowDown', order), 'p', '当前 id 不在可视树时从树首开始')
+  assert.equal(nextFocusId('a', 'ArrowLeft', order), 'a', 'ArrowLeft/Right 折叠逻辑在引擎内，纯函数保持原地')
+  assert.equal(nextFocusId('a', 'ArrowDown', []), undefined, '空树没有下一个焦点')
+})
+
+test('ariaForNode carries treeitem level, expanded and selection', () => {
+  const node = { id: 'a', kind: 'phase', collapsed: false, children: ['a1'] }
+  assert.deepEqual(ariaForNode(node, false), {
+    role: 'treeitem',
+    tabindex: -1,
+    'aria-level': 2,
+    'aria-expanded': true,
+    'aria-selected': false,
+  })
+  // 叶子不输出 aria-expanded（undefined 不是合法属性值）。
+  assert.equal(ariaForNode({ id: 'l', kind: 'feature', collapsed: false }, true)['aria-expanded'], undefined)
+  assert.equal(ariaForNode({ id: 'l', kind: 'feature' }, true)['aria-selected'], true)
+  assert.equal(ariaForNode({ id: 'l' }, false)['tabindex'], -1)
+  assert.equal(ariaForNode({ id: 'l' }, true)['tabindex'], 0, '选中节点是 roving 的 0')
+  assert.equal(ariaForNode({ id: 'l' }, false, 4)['aria-level'], 4, 'aria-level 从调用方传入（根=1）')
+  // 折叠容器 → aria-expanded=false。
+  assert.equal(ariaForNode({ id: 'c', children: ['x'], collapsed: true }, false)['aria-expanded'], false)
+})
+
+test('annotationFor gives an edge alternative text (and accepts a translator)', () => {
+  const edges = [{ from: 'a1', to: 'b1', type: 'depends' }]
+  assert.match(annotationFor({ id: 'a1' }, edges), /下游/)
+  assert.match(annotationFor({ id: 'b1' }, edges), /上游/)
+  assert.equal(annotationFor({ id: 'x' }, []), '无依赖')
+  assert.equal(annotationFor({ id: 'x' }, [{ from: 'x', to: 'y', type: 'parent' }]), '无依赖', '只认 depends 边')
+  // client 传 t()：走 i18n 字典。
+  const t = key => ORCH_DICT_EN[key]
+  assert.equal(annotationFor({ id: 'a1' }, edges, t), 'Has downstream dependencies')
+  assert.equal(annotationFor({ id: 'x' }, [], t), 'No dependencies')
+})
+
+// ───────────────────────── 2. 详情 tab 模型 ─────────────────────────
+
+const DETAIL_NODES = [
+  { id: 'p', name: '项目', kind: 'project', status: 'running', parentId: null, createdAt: 1700000000000 },
+  { id: 'a', name: '阶段 A', kind: 'phase', status: 'ready', parentId: 'p', system: true },
+  {
+    id: 'l',
+    name: '登录接口',
+    kind: 'api',
+    status: 'running',
+    parentId: 'a',
+    executor: 'worker',
+    intent: '实现登录接口',
+    acceptance: ['契约字段一致', '错误码覆盖'],
+    scope: ['src/server/auth.ts', 'test/auth.test.ts'],
+    createdAt: 1700000001000,
+    chatSessionId: '5f4dcc3b5aa765d61d8327deb882cf99',
+    chatParentSessionId: 'parent-session-1234567890',
+    chatSandboxPinned: true,
+  },
+]
+const DETAIL_EDGES = [
+  { from: 'l', to: 'b', type: 'depends' },
+  { from: 'd', to: 'l', type: 'depends' },
+  { from: 'l', to: 'b', type: 'parent' },
+]
+
+test('detail model：概览字段（name/kind/status/executor/level/system/createdAt）', () => {
+  const model = buildDetailModel(DETAIL_NODES[2], {
+    nodes: DETAIL_NODES,
+    edges: DETAIL_EDGES,
+    driverId: 'driver-session-abcdefghij',
+  })
+  assert.equal(model.name, '登录接口')
+  assert.equal(model.kind, 'api')
+  assert.equal(model.status, 'running')
+  assert.equal(model.executor, 'worker')
+  assert.equal(model.level, 3, '父链 project → phase → node = 3')
+  assert.equal(model.system, false)
+  assert.equal(model.createdAt, 1700000001000)
+  // 没有 executor 时不伪造 worker（P1 详情显示「未指定」由 UI 走字典）。
+  const noExecutor = buildDetailModel({ id: 'x', name: 'x', kind: 'api', status: 'draft' }, { nodes: [] })
+  assert.equal(noExecutor.executor, '')
+  assert.equal(noExecutor.level, 1)
+  assert.equal(noExecutor.system, false)
+  assert.equal(noExecutor.createdAt, null)
+})
+
+test('detail model：意图 / 验收标准 ✓— / 写范围 code 列表', () => {
+  const model = buildDetailModel(DETAIL_NODES[2], { nodes: DETAIL_NODES, edges: DETAIL_EDGES })
+  assert.equal(model.intent, '实现登录接口')
+  assert.deepEqual(model.acceptance, [
+    { text: '契约字段一致', done: false },
+    { text: '错误码覆盖', done: false },
+  ])
+  assert.deepEqual(model.scope, ['src/server/auth.ts', 'test/auth.test.ts'])
+  // 空列表给稳定形状（UI 显示空态文案）。
+  const empty = buildDetailModel({ id: 'n', name: 'n', kind: 'api', status: 'draft' }, { nodes: [] })
+  assert.deepEqual(empty.acceptance, [])
+  assert.deepEqual(empty.scope, [])
+  assert.equal(empty.intent, '')
+  assert.equal(buildDetailModel(null), null)
+})
+
+test('detail model：依赖 = depends 边的上游/下游（含 from/to，忽略其它类型）', () => {
+  const model = buildDetailModel(DETAIL_NODES[2], { nodes: DETAIL_NODES, edges: DETAIL_EDGES })
+  assert.deepEqual(model.dependencies.upstream, [{ id: 'd', name: 'd' }])
+  assert.deepEqual(model.dependencies.downstream, [{ id: 'b', name: 'b' }])
+  const direct = dependencyEdgesOf({ id: 'l' }, DETAIL_NODES, DETAIL_EDGES)
+  assert.equal(direct.upstream.length, 1)
+  assert.equal(direct.downstream.length, 1)
+  // 无依赖边 → 两个空列表（UI 显示「无上游/下游依赖」）。
+  const none = dependencyEdgesOf({ id: 'p' }, DETAIL_NODES, DETAIL_EDGES)
+  assert.deepEqual(none, { upstream: [], downstream: [] })
+})
+
+test('detail model：会话信息只暴露 id 前缀 + pinned sandbox，不泄漏完整 id', () => {
+  const model = buildDetailModel(DETAIL_NODES[2], {
+    nodes: DETAIL_NODES,
+    edges: DETAIL_EDGES,
+    driverId: 'driver-session-abcdefghij',
+  })
+  assert.equal(model.session.node, '5f4dcc3b5a…')
+  assert.equal(model.session.parent, 'parent-ses…')
+  assert.equal(model.session.driver, 'driver-ses…')
+  assert.equal(model.session.sandboxPinned, true)
+  assert.equal(model.session.hasSession, true)
+  // 完整 id 不出现在模型里（序列化后也不能有）。
+  const serialized = JSON.stringify(model)
+  assert.equal(serialized.includes('5f4dcc3b5aa765d61d8327deb882cf99'), false)
+  assert.equal(serialized.includes('parent-session-1234567890'), false)
+  assert.equal(sessionIdPrefixOf('short'), 'short')
+  assert.equal(sessionIdPrefixOf(''), null)
+  assert.equal(sessionIdPrefixOf(undefined), null)
+  // 没打开会话的节点。
+  const noSession = buildDetailModel({ id: 'n', name: 'n', kind: 'api', status: 'draft' }, { nodes: [] })
+  assert.equal(noSession.session.hasSession, false)
+  assert.equal(noSession.session.node, null)
+})
+
+test('detail model：最近执行/证据/审批都是 P1 占位（未来填真实数据不破坏形状）', () => {
+  const model = buildDetailModel(DETAIL_NODES[2], { nodes: DETAIL_NODES, edges: DETAIL_EDGES })
+  assert.deepEqual(model.attempts, { available: false, count: 0 })
+  assert.deepEqual(model.evidence, { available: false, count: 0 })
+  assert.deepEqual(model.approval, { placeholder: true, disabled: true })
+})
+
+// ───────────────────────── 3. i18n ─────────────────────────
+
+test('i18n：zh/en 字典 key 集完全一致，详情/AX 必需 key 都有', () => {
+  const zhKeys = Object.keys(ORCH_DICT_ZH).sort()
+  const enKeys = Object.keys(ORCH_DICT_EN).sort()
+  assert.deepEqual(enKeys, zhKeys, 'zh/en key 集必须一致（缺 key 会回退到 key 本身）')
+  for (const key of [
+    'ax.tree', 'ax.collapse', 'ax.expand', 'ax.selected', 'ax.cleared',
+    'ax.collapsed', 'ax.expanded', 'ax.relSummary',
+    'detail.overview', 'detail.name', 'detail.kind', 'detail.status', 'detail.executor',
+    'detail.level', 'detail.system', 'detail.createdAt',
+    'detail.intent', 'detail.acceptance', 'detail.scope', 'detail.dependencies',
+    'detail.upstream', 'detail.downstream', 'detail.session', 'detail.sessionPinned',
+    'detail.attempts', 'detail.attemptsEmpty', 'detail.evidence', 'detail.approval',
+    'detail.approvePlan',
+    'panel.tab.chat', 'panel.tab.detail', 'panel.region', 'panel.noSelectionTitle',
+  ]) {
+    assert.equal(typeof ORCH_DICT_ZH[key], 'string', `zh 字典缺少 ${key}`)
+    assert.equal(typeof ORCH_DICT_EN[key], 'string', `en 字典缺少 ${key}`)
+  }
+  assert.equal(ORCH_LOCALE_NS, 'orchestrator')
+  // 占位符在两语言里保留（t() 用 {name} 替换）。
+  assert.match(ORCH_DICT_ZH['ax.collapse'], /\{title\}/)
+  assert.match(ORCH_DICT_EN['ax.collapse'], /\{title\}/)
+})
+
+/** 解析 client.js 里标记块的内联字典（JSON 子集；{placeholder} 在字符串里不影响解析）。 */
+function inlineDictionaries () {
+  const beginMarker = '// ORCH_I18N_INLINE_BEGIN'
+  const endMarker = '// ORCH_I18N_INLINE_END'
+  const begin = CLIENT_TEXT.indexOf(beginMarker)
+  const end = CLIENT_TEXT.indexOf(endMarker)
+  assert.notEqual(begin, -1, 'client.js 缺少 ORCH_I18N_INLINE_BEGIN 标记')
+  assert.notEqual(end, -1, 'client.js 缺少 ORCH_I18N_INLINE_END 标记')
+  const block = CLIENT_TEXT.slice(begin, end)
+  const zhStart = block.indexOf('const ORCH_DICT_ZH = ')
+  const enStart = block.indexOf('const ORCH_DICT_EN = ')
+  assert.notEqual(zhStart, -1)
+  assert.notEqual(enStart, -1)
+  const zh = JSON.parse(block.slice(zhStart + 'const ORCH_DICT_ZH = '.length, enStart).trim())
+  const en = JSON.parse(block.slice(enStart + 'const ORCH_DICT_EN = '.length).trim())
+  return { zh, en }
+}
+
+test('i18n：client 内联字典与 shared i18n.js 全等（JSON 标记块，防只改一边）', () => {
+  const inline = inlineDictionaries()
+  assert.deepEqual(inline.zh, { ...ORCH_DICT_ZH })
+  assert.deepEqual(inline.en, { ...ORCH_DICT_EN })
+  assert.ok(CLIENT_TEXT.includes("const ORCH_LOCALE_NS = 'orchestrator'"), 'client 未内联 locale 命名空间')
+  assert.ok(CLIENT_TEXT.includes('localeService.register(ORCH_LOCALE_NS'), 'client 未注册 locale 字典')
+  assert.ok(CLIENT_TEXT.includes("ctx.inject(['locale']"), 'client 未等待宿主 locale 服务')
+})
+
+// ───────────────────────── 4. DX API（0.4.0）─────────────────────────
+
+test('DX API 形状：version 0.4.0 + 计划要求的成员齐全', () => {
+  const ui = createOrchestratorUI()
+  assert.equal(ui.version, ORCHESTRATOR_UI_VERSION)
+  assert.equal(ui.version, '0.4.0')
+  for (const method of [
+    'openPanel', 'backToConversation', 'getSurface', 'select', 'state', 'getPanel', 'theme', 'measure',
+    'minimizePanel', 'closeOverlay', 'clearSelection', 'getSelected', 'getView', 'getNodes', 'fit', 'focus',
+  ]) {
+    assert.equal(typeof ui[method], 'function', `DX API 缺少 ${method}()`)
+  }
+  assert.deepEqual(ui.states.slice(0, 3), ['draft', 'ready', 'running'])
+  assert.deepEqual(ui.axes.rel, ['self', 'up', 'down', 'sib', 'dim', ''])
+  // 服务缺席时动作返回稳定错误形状，不抛。
+  assert.deepEqual(ui.openPanel(), { ok: false, code: 'unavailable' })
+  assert.deepEqual(ui.backToConversation(), { ok: false, code: 'unavailable' })
+})
+
+test('DX API select：未知 id / 缺引擎返回 {ok:false}，成功带 tab', () => {
+  const ui = createOrchestratorUI({
+    select: (id, tab) => (id === 'n1' ? { ok: true, nodeId: id, tab } : { ok: false, code: 'not-found' }),
+  })
+  assert.deepEqual(ui.select(''), { ok: false, code: 'not-found' })
+  assert.deepEqual(ui.select('nope'), { ok: false, code: 'not-found' })
+  assert.deepEqual(ui.select('n1', 'detail'), { ok: true, nodeId: 'n1', tab: 'detail' })
+  assert.deepEqual(ui.select('n1', 'bogus'), { ok: true, nodeId: 'n1', tab: null })
+  assert.deepEqual(createOrchestratorUI().select('n1'), { ok: false, code: 'unavailable' })
+})
+
+test('DX API getPanel/getSurface/state：面板是原生 Chat + 审批占位，不暴露会话 id', () => {
+  const ui = createOrchestratorUI({
+    panel: () => ({ open: true, tab: 'detail', node: 'n1', surface: 'main.panel' }),
+    surface: () => ({ surface: 'main.panel', open: true, entry: 'sidebar.panellist', panelKey: 'orchestrator' }),
+    state: () => ({ selectedNodeId: 'n1', chatPhase: 'ready' }),
+  })
+  const panel = ui.getPanel()
+  assert.equal(panel.nativeChat, true)
+  assert.equal(panel.approval, 'placeholder')
+  assert.equal(panel.permission, 'pinned')
+  assert.equal(panel.tab, 'detail')
+  assert.equal(ui.getSurface().surface, 'main.panel')
+  assert.equal(ui.getSurface().open, true)
+  assert.equal(ui.getSurface().panelKey, 'orchestrator')
+  const state = ui.state()
+  assert.equal(state.version, '0.4.0')
+  assert.equal(state.selectedNodeId, 'n1')
+  // 默认（无依赖）也有稳定形状。
+  assert.equal(createOrchestratorUI().getPanel().nativeChat, true)
+  assert.equal(createOrchestratorUI().getSurface().surface, 'main.panel')
+})
+
+test('DX API measure/theme：卡片几何 x/y/w/h/counted + 主题三态校验', () => {
+  const ui = createOrchestratorUI({
+    measure: () => ({
+      counted: 2,
+      zoom: 0.85,
+      cards: [{ id: 'n1', x: 9000, y: 7000, w: 268, h: 136 }, { id: 'n2', x: 9352, y: 7100, w: 268, h: 136 }],
+      bounds: { x: 9000, y: 7000, w: 620, h: 236 },
+    }),
+    theme: mode => ({ ok: true, source: 'host', theme: mode }),
+  })
+  const measured = ui.measure()
+  assert.equal(measured.counted, 2)
+  assert.equal(measured.zoom, 0.85)
+  assert.deepEqual(measured.cards[0], { id: 'n1', x: 9000, y: 7000, w: 268, h: 136 })
+  assert.deepEqual(measured.bounds, { x: 9000, y: 7000, w: 620, h: 236 })
+  // 无画布时稳定空形状。
+  assert.deepEqual(createOrchestratorUI().measure(), { counted: 0, zoom: null, cards: [], bounds: null })
+  // 数组兼容（旧实现可能只回 cards）。
+  assert.equal(createOrchestratorUI({ measure: () => [{ id: 'a', x: 1, y: 2, w: 3, h: 4 }] }).measure().counted, 1)
+  assert.equal(ui.theme('dark').theme, 'dark')
+  assert.equal(ui.theme('auto').source, 'host')
+  assert.deepEqual(ui.theme('neon'), { ok: false, code: 'invalid-mode' })
+  assert.deepEqual(createOrchestratorUI().theme('dark'), { ok: false, code: 'unavailable' })
+})
+
+// ───────────────────────── 5. shared ↔ client 内联副本防漂移 ─────────────────────────
+
+const INLINE_COPIES = [
+  ['ax', ['nextFocusId', 'ariaForNode', 'annotationFor']],
+  ['detail', ['sessionIdPrefixOf', 'dependencyEdgesOf', 'buildDetailModel']],
+  ['dx', ['createOrchestratorUI']],
+]
+
+for (const [moduleName, functions] of INLINE_COPIES) {
+  test(`client inlined ${moduleName}.js functions match shared verbatim`, () => {
+    for (const name of functions) {
+      const shared = normalize(extractFunction(SHARED[moduleName], name).replace(/^export\s+/, ''))
+      const inline = normalize(extractFunction(CLIENT_TEXT, name))
+      assert.equal(inline, shared, `client.js 的 ${name} 与 src/shared/${moduleName}.js 已漂移；请以 shared 为准同步`)
+      const occurrences = CLIENT_TEXT.split(`function ${name}(`).length - 1
+      assert.equal(occurrences, 1, `client.js 里 ${name} 应恰好定义一次，实际 ${occurrences} 次`)
+    }
+  })
+}
+
+// ───────────────────────── 6. client 源码守卫：AX 树语义 / 键盘 / 详情 / DX ─────────────────────────
+
+test('画布树语义：role=tree/treeitem、aria-level/expanded/selected、roving tabindex、边 aria-hidden', () => {
+  assert.ok(CLIENT_TEXT.includes('id="nodes" role="tree"'), '缺少 role=tree 容器')
+  assert.ok(CLIENT_TEXT.includes('id="edges" aria-hidden="true"'), '边容器必须 aria-hidden')
+  assert.ok(CLIENT_TEXT.includes('id="guides" aria-hidden="true"'), '参考线容器必须 aria-hidden')
+  assert.ok(CLIENT_TEXT.includes("nodesEl.setAttribute('aria-label', translate('ax.tree'))"), '树 aria-label 必须走字典')
+  // nodeHTML 的 treeitem 属性。
+  for (const snippet of [
+    'role="${aria.role}"',
+    'aria-level="${String(aria[\'aria-level\'])}"',
+    'aria-setsize="',
+    'aria-posinset="',
+    'aria-label="${ariaLabel}"',
+    'tabindex="${tabindex}"',
+    'class="rel-text"',
+    'aria-expanded="${collapsedNow',
+    'tabindex="-1"',
+  ]) {
+    assert.ok(CLIENT_TEXT.includes(snippet), `nodeHTML 缺少 AX 片段：${snippet}`)
+  }
+  assert.equal(CLIENT_TEXT.includes("setAttribute('aria-pressed'"), false, 'treeitem 不再写 aria-pressed')
+  assert.equal(CLIENT_TEXT.includes('aria-pressed="'), false, 'treeitem 不再输出 aria-pressed')
+  assert.ok(CLIENT_TEXT.includes('applyRovingTabindex()'), '缺少 roving tabindex 刷新')
+})
+
+test('树键盘：ArrowDown/Up/Home/End 按可视顺序移动，Left/Right 折叠/父子，Enter/Space 选中', () => {
+  assert.ok(CLIENT_TEXT.includes("nextFocusId(id, event.key, visibleOrder())"), '方向键未走 nextFocusId(可视顺序)')
+  for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End', 'ArrowLeft', 'ArrowRight']) {
+    assert.ok(CLIENT_TEXT.includes(`event.key === '${key}'`), `树键盘缺少 ${key}`)
+  }
+  assert.ok(CLIENT_TEXT.includes('toggleCollapse(id)'), 'ArrowLeft/Right 未接折叠')
+  assert.ok(CLIENT_TEXT.includes("focusNodeById(next)"), '方向键未移动焦点')
+  assert.ok(CLIENT_TEXT.includes('focusNodeById(node.parent)'), 'ArrowLeft 未回父节点')
+  assert.ok(CLIENT_TEXT.includes('const child = childrenOf(id)[0]'), 'ArrowRight 未进首个子节点')
+  // 输入框内不触发：画布 keydown 先查 typing（搜索框）。
+  assert.ok(CLIENT_TEXT.includes("origin.tagName === 'INPUT'"), '画布键盘未排除输入框')
+})
+
+test('aria-live 播报器：选中/折叠/搜索/操作提示同一份文案，与 React toast 同源', () => {
+  assert.ok(CLIENT_TEXT.includes('id="orchAnnouncer" role="status" aria-live="polite"'), '缺少画布 shadow 内播报器')
+  assert.ok(CLIENT_TEXT.includes('function announce(text)'), '缺少 announce()')
+  assert.ok(CLIENT_TEXT.includes('announceSelection(id)'), '选中变化未播报')
+  assert.ok(CLIENT_TEXT.includes("announce(wasCollapsed"), '折叠/展开未播报')
+  assert.ok(CLIENT_TEXT.includes("announce(translate('ax.cleared'))"), '取消选中未播报')
+  assert.ok(CLIENT_TEXT.includes('announce(message)'), '操作 toast 未同步进播报器')
+  // React toast 仍保留 role=status（Task 6d 行为不回归）。
+  assert.ok(CLIENT_TEXT.includes("'data-orch-toast': 'true'"))
+  assert.ok(CLIENT_TEXT.includes("role: 'status'"))
+})
+
+test('详情 tab：完整只读区块 + 唯一审批面占位（data-orch-detail / data-approval）', () => {
+  assert.ok(CLIENT_TEXT.includes("'data-orch-detail': 'full'"), '详情根必须是完整详情（不是 placeholder）')
+  assert.ok(CLIENT_TEXT.includes('data-orch-detail-section'), '详情区块缺少稳定标记')
+  for (const sectionKey of [
+    'detail.overview', 'detail.intent', 'detail.acceptance', 'detail.scope',
+    'detail.dependencies', 'detail.session', 'detail.attempts', 'detail.evidence', 'detail.approval',
+  ]) {
+    assert.ok(CLIENT_TEXT.includes(`section('${sectionKey}'`), `详情缺少区块 ${sectionKey}`)
+  }
+  assert.ok(CLIENT_TEXT.includes("'data-approval': 'placeholder'"), '审批按钮必须 data-approval=placeholder')
+  assert.ok(CLIENT_TEXT.includes("'data-orch-approval': 'placeholder'"), '审批区块缺少占位标记')
+  assert.ok(CLIENT_TEXT.includes('disabled: true'), '审批按钮 P1 必须禁用')
+  assert.ok(CLIENT_TEXT.includes('buildDetailModel(node, { nodes, edges, driverId })'), '详情未用 shared 详情模型')
+  assert.ok(CLIENT_TEXT.includes('h(NodeDetail, { node: selectedNode, nodes, edges, driverId })'), '面板未把 edges/driverId 传给详情')
+})
+
+test('面板 tabs：tablist/tab/tabpanel + aria-selected/controls + 方向键切换', () => {
+  assert.ok(CLIENT_TEXT.includes("role: 'tablist'"), '缺少 tablist')
+  assert.ok(CLIENT_TEXT.includes("role: 'tab'"), '缺少 role=tab')
+  assert.ok(CLIENT_TEXT.includes("'aria-controls': `orch-tabpanel-${tab}`"), 'tab 缺少 aria-controls')
+  assert.ok(CLIENT_TEXT.includes("role: 'tabpanel'"), '缺少 tabpanel')
+  assert.ok(CLIENT_TEXT.includes("'aria-labelledby': 'orch-tab-chat'"), 'chat tabpanel 缺少 aria-labelledby')
+  assert.ok(CLIENT_TEXT.includes("'aria-labelledby': 'orch-tab-detail'"), 'detail tabpanel 缺少 aria-labelledby')
+  assert.ok(CLIENT_TEXT.includes('tabIndex: panel.tab === tab ? 0 : -1'), 'tab 缺少 roving tabindex')
+  assert.ok(CLIENT_TEXT.includes('onKeyDown: onTabsKeyDown'), 'tablist 缺少方向键处理')
+  // FAB 焦点/AX（Task 5/6 行为保留）。
+  assert.ok(CLIENT_TEXT.includes("'aria-controls': 'orch-chat-panel'"))
+  assert.ok(CLIENT_TEXT.includes("'aria-expanded': expanded ? 'true' : 'false'"))
+})
+
+test('DX API 注册：window.orchestratorUI 0.4.0，__orchP1 保留为内部别名', () => {
+  assert.ok(CLIENT_TEXT.includes('window.orchestratorUI = orchestratorUI'), '缺少 window.orchestratorUI')
+  assert.ok(CLIENT_TEXT.includes('window.__orchP1.orchestratorUI = orchestratorUI'), '__orchP1 未保留 DX 别名')
+  for (const member of [
+    'state: () => panelDiagnosticState()',
+    'panel: () => panelDiagnosticSnapshot()',
+    'measure: () => measureCanvasCards()',
+    'theme: (mode) => setHostThemeMode(mode)',
+    'backToConversation: () => exitToConversation()',
+    "entry: 'sidebar.panellist'",
+  ]) {
+    assert.ok(CLIENT_TEXT.includes(member), `DX 接线缺少：${member}`)
+  }
+  // 旧调试入口仍在（Task 8 才清理）。
+  assert.ok(CLIENT_TEXT.includes('window.__orchP1 = {'))
+  assert.ok(CLIENT_TEXT.includes('perf: (count) =>'))
+})
+
+// ───────────────────────── 7. stub 冒烟：真跑 client.js apply() 的 DX/i18n 注册 ─────────────────────────
+
+/**
+ * 在 Node VM 里加载 client.js（stub 浏览器模块加载器 / react / DOM / 宿主服务），
+ * 真跑 `apply(ctx)`，用于断言 DX API 与 locale 注册的**运行时形状**（不是源码字符串）。
+ *
+ * @param {{layout?: boolean, locale?: boolean}} [options] 是否提供 layout / locale 服务
+ * @returns {{window: object, registrations: Array, layoutCalls: Array, registerCalls: Array}}
+ */
+function loadClientStub (options = {}) {
+  const withLayout = options.layout !== false
+  const withLocale = options.locale !== false
+  const registrations = []
+  const layoutCalls = []
+  const registerCalls = []
+  const layout = withLayout ? { selectPanel: (id) => { layoutCalls.push(id) } } : null
+  const locale = withLocale
+    ? {
+        register: (ns, dicts) => { registerCalls.push({ ns, dicts }); return () => {} },
+        bind: () => (key, params) => (params === undefined ? key : key),
+        getSnapshot: () => ({ active: 'zh', locales: [{ id: 'zh' }, { id: 'en' }], revision: 1 }),
+      }
+    : null
+  const reactStub = {
+    Component: class Component {
+      constructor (props) { this.props = props; this.state = {} }
+      setState () {}
+    },
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    Fragment: 'Fragment',
+    useCallback: (fn) => fn,
+    useEffect: () => {},
+    useLayoutEffect: () => {},
+    useMemo: (factory) => factory(),
+    useRef: (initial) => ({ current: initial }),
+    useState: (initial) => [initial, () => {}],
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+  }
+  const documentStub = {
+    body: { appendChild () {}, removeChild () {}, contains: () => false },
+    documentElement: { dataset: {}, hasAttribute: () => false, addEventListener () {}, removeEventListener () {}, setAttribute () {} },
+    createElement: () => ({
+      style: {}, dataset: {}, classList: { add () {}, remove () {}, contains: () => false },
+      setAttribute () {}, appendChild () {}, addEventListener () {}, removeEventListener () {},
+    }),
+    createTextNode: (text) => ({ textContent: text }),
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener () {},
+    removeEventListener () {},
+  }
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    queueMicrotask,
+    AbortController: class AbortController {
+      constructor () { this.signal = { aborted: false } }
+      abort () { this.signal.aborted = true }
+    },
+    Element: class Element {},
+    HTMLElement: class HTMLElement {},
+    ResizeObserver: class ResizeObserver { observe () {} disconnect () {} unobserve () {} },
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame: () => {},
+    matchMedia: () => ({ matches: false, addEventListener () {}, removeEventListener () {} }),
+    fetch: async () => { throw new Error('stub: no network') },
+    document: documentStub,
+    navigator: { userAgent: 'node' },
+  }
+  sandbox.window = sandbox
+  sandbox.self = sandbox
+  sandbox.window.addEventListener = () => {}
+  sandbox.window.removeEventListener = () => {}
+  let module = null
+  sandbox.__ModuleLoader__ = {
+    load (definition) {
+      assert.equal(definition.id, '@liyuera/dsh-orchestrator')
+      module = definition.factory((name) => {
+        if (name === 'react') return reactStub
+        throw new Error(`stub: unexpected require('${name}')`)
+      })
+    },
+  }
+  vm.createContext(sandbox)
+  vm.runInContext(CLIENT_TEXT, sandbox, { filename: 'orchestrator/client.js' })
+  assert.notEqual(module, null, 'client.js 没有通过 window.__ModuleLoader__ 导出模块')
+
+  const ctx = {
+    get: (name) => (name === 'sessions' ? { retain () {} } : undefined),
+    inject (deps, callback) {
+      if (deps.includes('layout') && layout === null) return () => {}
+      if (deps.includes('locale') && locale === null) return () => {}
+      const scope = {
+        effect: (fn) => fn(),
+        on: () => () => {},
+      }
+      if (deps.includes('layout')) scope.layout = layout
+      if (deps.includes('locale')) scope.locale = locale
+      if (deps.includes('uiSession')) scope.uiSession = undefined
+      if (deps.includes('theme')) scope.theme = undefined
+      const dispose = callback(scope)
+      return () => { if (typeof dispose === 'function') dispose() }
+    },
+    effect: (fn) => fn(),
+    on: () => () => {},
+    slots: {
+      inject: (_name, callback) => { callback(); return () => {} },
+      register: (registrationOptions, component) => {
+        registrations.push({ name: registrationOptions.name, options: registrationOptions, component })
+        return () => {}
+      },
+      entries: () => [],
+      entriesOfSlot: () => [],
+      subscribe: () => () => {},
+      provideRoot: () => () => {},
+    },
+  }
+  module.apply(ctx)
+  return { window: sandbox.window, registrations, layoutCalls, registerCalls }
+}
+
+test('stub smoke：window.orchestratorUI 运行时形状（0.4.0）+ __orchP1 别名保留', () => {
+  const { window, layoutCalls } = loadClientStub()
+  const ui = window.orchestratorUI
+  assert.notEqual(ui, undefined, 'apply() 后没有 window.orchestratorUI')
+  assert.equal(ui.version, '0.4.0')
+  for (const method of [
+    'openPanel', 'backToConversation', 'getSurface', 'select', 'state', 'getPanel', 'theme', 'measure',
+  ]) {
+    assert.equal(typeof ui[method], 'function', `DX API 运行时缺少 ${method}()`)
+  }
+  // 未挂载画布：measure 稳定空形状，select 报 unavailable（不抛）。
+  // 跨 VM realm 的对象原型不同，比较前先 JSON 往返（值相同即可）。
+  const plain = value => JSON.parse(JSON.stringify(value))
+  assert.deepEqual(plain(ui.measure()), { counted: 0, zoom: null, cards: [], bounds: null })
+  assert.deepEqual(plain(ui.select('n1')), { ok: false, code: 'unavailable' })
+  assert.deepEqual(plain(ui.theme('neon')), { ok: false, code: 'invalid-mode' })
+  // 面板/表面快照：Task 6g 主面板 + 原生 Chat + 审批占位。
+  const panel = ui.getPanel()
+  assert.equal(panel.surface, 'main.panel')
+  assert.equal(panel.nativeChat, true)
+  assert.equal(panel.approval, 'placeholder')
+  assert.equal(panel.permission, 'pinned')
+  const surface = ui.getSurface()
+  assert.equal(surface.surface, 'main.panel')
+  assert.equal(surface.panelKey, 'orchestrator')
+  assert.equal(surface.open, false)
+  assert.equal(ui.state().surface, 'main.panel')
+  assert.equal(ui.state().version, '0.4.0')
+  // 「返回对话」走真实退出路径：layout.selectPanel(null)。
+  assert.equal(ui.backToConversation().ok, true)
+  assert.deepEqual(layoutCalls, [null])
+  // 旧的内部诊断入口仍在，并挂同一份 DX 对象（Task 8 才整体清理）。
+  assert.equal(typeof window.__orchP1.perf, 'function')
+  assert.equal(typeof window.__orchP1.canvas, 'function')
+  assert.equal(window.__orchP1.orchestratorUI, ui)
+})
+
+test('stub smoke：ctx.locale.register(orchestrator,{zh,en}) 真调用 + 缺 locale 服务不抛', () => {
+  const { registerCalls } = loadClientStub()
+  assert.equal(registerCalls.length, 1, '应注册一次 orchestrator 命名空间')
+  assert.equal(registerCalls[0].ns, 'orchestrator')
+  const dicts = registerCalls[0].dicts
+  assert.deepEqual(Object.keys(dicts).sort(), ['en', 'zh'])
+  const plain = value => JSON.parse(JSON.stringify(value))
+  assert.deepEqual(plain(dicts.zh), { ...ORCH_DICT_ZH })
+  assert.deepEqual(plain(dicts.en), { ...ORCH_DICT_EN })
+  // locale 服务缺席（宿主未注入）：apply 仍成功，DX API 照常存在（内联字典兜底）。
+  const withoutLocale = loadClientStub({ locale: false })
+  assert.equal(withoutLocale.registerCalls.length, 0)
+  assert.equal(withoutLocale.window.orchestratorUI.version, '0.4.0')
+  // layout 缺席：backToConversation 不抛，返回 ok:false（与 __orchP1 的 false 语义一致）。
+  const noLayout = loadClientStub({ layout: false })
+  assert.equal(noLayout.window.orchestratorUI.backToConversation().ok, false)
+})
+
+test('画布引擎：measure 卡几何 + locale 切换 refresh + 静态 AX 标签走字典', () => {
+  assert.ok(CLIENT_TEXT.includes('function getCardGeometry()'), '引擎缺少卡片几何')
+  assert.ok(CLIENT_TEXT.includes('counted: cards.length'), 'measure 必须返回 counted')
+  assert.ok(CLIENT_TEXT.includes('getCardGeometry,'), '引擎未暴露 getCardGeometry')
+  assert.ok(CLIENT_TEXT.includes('translate: (key, params) => t(key, params)'), '画布引擎未接 i18n')
+  assert.ok(CLIENT_TEXT.includes("translate('ax.tree')"), '树 aria-label 未走字典')
+  assert.ok(CLIENT_TEXT.includes("translate('ax.collapse'"), '折叠 aria-label 未走字典')
+  assert.ok(CLIENT_TEXT.includes('engineRef.current.refresh()'), '语言切换未 refresh 画布')
+})
