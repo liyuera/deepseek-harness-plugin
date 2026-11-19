@@ -1,6 +1,6 @@
 # 编排台 P3 开发任务：自动执行引擎
 
-> 状态：**进行中**。P2.5（全局项目总览）已交付并自动验收；P3A/P3B/P3C 与 P3D-13/14 已交付，P3-15（端到端验收）起未开始。
+> 状态：**P3 完成（离线端到端验收通过；真机待执行）**。P3-01–P3-15 全部实现，验收报告见 `2026-11-19-orchestrator-p3-acceptance-report.md`。
 > 契约：`docs/superpowers/specs/2026-11-17-orchestrator-design.md` §8 / §8.10 / §10 / §13；本文只拆任务，冲突以 spec 为准。
 > 入口条件：项目 `status=running` 且 `approvedPlanVersion` 存在；叶子 `ready`；驱动会话 live 或可恢复。
 
@@ -46,6 +46,7 @@
 > **P3-12 ✅ 已实现（2026-11-19）**：新增 `src/host/engine/notifications.js`（`notify` 按 dedupeKey 写/更新不重复建行；`flush` 每项目每分钟 ≤2 次 followup，超出留 pending 下窗口投）与 `src/host/engine/recovery.js`（重启对账：会话活着重连、已死 attempt `interrupted` + 节点 `blocked(interrupted)`（默认不自动重试，`autoRetryOnLoad` 可开）、孤儿 attempt → 门禁通知、重复对账幂等且不碰预算、**不判 failed**）。验收：`test/engine-recovery.test.js` **7/7**（dedupe、2/min 限流、interrupted 不 failed、会话活着重连、幂等/不重复扣预算、孤儿门禁、autoRetryOnLoad），`npm test` **336/336**。
 > **P3-13 ✅ 已实现（2026-11-19）**：`src/host/engine/controller.js`（start/pause/resume/stop/step/continue + snapshot；授权 `not-driver`；start 先重启对账；2s tick 单飞；stop abort 不销毁会话 + 节点 `blocked(stopped)` + 项目 `paused(stopped)`）；`turn-port.js`（`subagents.sendMessage` + 轮询 `attempt.claimedAt` 等 claim，超时/中止带 code）；`host-engine.js`（openSession/agents/subagents/ensureDriver → schedulerOf/runWithRetry/governor/watchdog/notifications/recovery 装配）；routes 增 `GET /snapshot`、`POST /engine` 并接 index.js（十 routes）。验收：`test/engine-controller.test.js` **9/9**、`test/engine-turn-port.test.js` **5/5**、`test/routes-engine.test.js` **3/3**（not-driver→403、未装配 503、非法 action 400、异常静态 500），`npm test` **353/353**。UI 暂停/停止/继续按钮与运行时展示留给 P3-14。
 > **P3-14 ✅ 已实现（2026-11-19）**：`state` 路由返回 `execution`（engine/attempts 摘要/预算）；client 画布项目卡暂停/停止/继续接 `POST /engine`（失败可见 toast，`setRunState` 由宿主快照回写），画布 2s / 隐藏 ~10s 轮询执行面；详情 tab 渲染最近 attempt（序号/stopReason/失败/continuation）、证据（改动/删除/范围外/checks）与预算行；运行态 modechip 文案改为真实引擎语义（运行中/已暂停/已停止）。验收：`npm test` **354/354**（新增 detail model execution 用例；更新 run-state/AX 守卫），`node --check client.js`。
+> **P3-15 ✅ 离线端到端验收通过（2026-11-19）**：新增 `test/engine-e2e.test.js`（真实 store/scheduler/executor/controller/governor/recovery + 脚本化 sendTurn）覆盖 3 波跑完、continuation、崩溃 4 attempt failed、越界拦截、预算暂停、重载恢复，**6/6**；`npm test` **362/362**。验收中发现并修复两个真实缺陷：批准后容器仍 draft 挡住叶子就绪（approvePlan 统一置 ready）；越界写只记录不阻断（新增 violations/foreignChanges 归属，越界 → `blocked(scope-violation)`）。真机（真实模型 turn）清单见验收报告 §3，待执行。
 
 ### P3B 最小自动执行（一个 task 跑通）
 

@@ -335,6 +335,47 @@ test('sendTurn 抛错：blocked(session-error)，attempt stopReason=error', asyn
   assert.equal(store.getAttempt('p1', 't1', 1).stopReason, 'error')
 })
 
+test('越界写：scope 外改动 → blocked(scope-violation)，立即停派发', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd, scope: ['src/**'] })
+  const { executor } = executorFor(store, {
+    sendTurn: async () => {
+      await mkdir(join(cwd, 'docs'), { recursive: true })
+      await writeFile(join(cwd, 'docs', 'x.md'), 'x\n')
+      return { claim: { status: 'done', summary: '完成' }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'scope-violation')
+  assert.equal(store.getNode('p1', 't1').status, 'blocked')
+  assert.equal(store.getNode('p1', 't1').blockedReason.code, 'scope-violation')
+  const attempt = store.getAttempt('p1', 't1', 1)
+  assert.equal(attempt.failure.code, 'scope-violation')
+  assert.deepEqual(attempt.evidence.violations, ['docs/x.md'])
+})
+
+test('并发 worker：scope 外但属于其它在途节点 → foreignChange 不阻断', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd, scope: ['src/**'] })
+  await store.putNode({
+    id: 't2', projectId: 'p1', parentId: 'root', kind: 'task', cat: 'doc', name: '文档',
+    status: 'running', scope: ['docs/**'],
+  })
+  const { executor } = executorFor(store, {
+    sendTurn: async () => {
+      await mkdir(join(cwd, 'docs'), { recursive: true })
+      await writeFile(join(cwd, 'docs', 'x.md'), 'x\n')
+      return { claim: { status: 'done', summary: '完成' }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, true)
+  const attempt = store.getAttempt('p1', 't1', 1)
+  assert.deepEqual(attempt.evidence.foreignChanges, ['docs/x.md'])
+  assert.deepEqual(attempt.evidence.violations, [])
+})
+
 test('节点会话复用：重试后 attemptNo 递增且沿用同一 sessionId', async () => {
   const cwd = await workspace()
   const { store } = await seeded({ cwd })

@@ -26,6 +26,7 @@
 import { randomUUID } from 'node:crypto'
 import { acceptanceMessage, claimMismatch, evaluateAcceptance, DEFAULT_THRESHOLD } from './acceptance.js'
 import { baseline, compare } from './baseline.js'
+import { compileScope } from './glob.js'
 import { runChecks } from './checks.js'
 import { validateClaim } from './claim.js'
 import { buildAttemptPrompt, buildContinuationPrompt } from './prompt.js'
@@ -212,6 +213,22 @@ export function createAttemptExecutor({
 
     while (true) {
       const evidence = await collectEvidence({ project, node, snapshot, compareSnapshot })
+      // 归属：别的在途节点 scope 内的改动算 foreignChange（只提示）；其余越界 = violation
+      // （明确归属本节点 → blocked(scope-violation)，立即停派发，不进入 continuation）。
+      const attribution = attributeOutOfScope({ store, project, nodeId, outOfScope: evidence.outOfScope })
+      evidence.violations = attribution.violations
+      evidence.foreignChanges = attribution.foreign
+      if (attribution.violations.length > 0) {
+        return finishBlocked({
+          project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
+          code: 'scope-violation', stopReason: 'completed',
+          reason: {
+            code: 'scope-violation',
+            message: `越界写入：${attribution.violations.slice(0, 3).join(', ')}${attribution.violations.length > 3 ? ' 等' : ''}`,
+          },
+          turn: currentTurn, result: currentClaim, evidence, event: 'fail',
+        })
+      }
       const checkResult = await runNodeChecks(checkList, {
         cwd: project.cwd,
         changedFiles: evidence.files,
@@ -519,6 +536,32 @@ function normalizeChecks(node, project) {
   if (nodeChecks.length > 0) return nodeChecks
   const settings = isRecord(project.settings) ? project.settings : {}
   return Array.isArray(settings.checks) ? settings.checks.filter((check) => isRecord(check)) : []
+}
+
+/**
+ * 归属三分（P3-06 收尾）：基线 diff 里 scope 之外的改动，落在**其它在途节点** scope 内的
+ * 记为 foreignChange（并发 worker，只提示）；其余视为本节点越界（violation）。
+ */
+function attributeOutOfScope({ store, project, nodeId, outOfScope }) {
+  const list = Array.isArray(outOfScope) ? outOfScope.filter((path) => typeof path === 'string' && path !== '') : []
+  if (list.length === 0) return { violations: [], foreign: [] }
+  let otherScopes = []
+  try {
+    otherScopes = store.listNodes(project.id)
+      .filter((node) => node.id !== nodeId && ['queued', 'running', 'verifying'].includes(node.status))
+      .flatMap((node) => (Array.isArray(node.scope) ? node.scope : []))
+      .filter((scope) => typeof scope === 'string' && scope !== '')
+  } catch {
+    otherScopes = []
+  }
+  const inOther = compileScope(otherScopes)
+  const violations = []
+  const foreign = []
+  for (const path of list) {
+    if (inOther(path)) foreign.push(path)
+    else violations.push(path)
+  }
+  return { violations, foreign }
 }
 
 async function collectEvidence({ project, node, snapshot, compareSnapshot }) {

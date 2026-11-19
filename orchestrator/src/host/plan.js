@@ -271,17 +271,13 @@ export function createPlanService({ store } = {}) {
     const gate = store.getNode(projectId, gateId)
     if (gate === undefined) return fail('unknown-gate', '审批门禁节点不存在')
     const nodes = listPlanNodes(projectId)
-    const childCount = new Map()
-    for (const node of nodes) {
-      if (node.parentId === null || node.parentId === undefined) continue
-      childCount.set(node.parentId, (childCount.get(node.parentId) ?? 0) + 1)
-    }
+    // 批准后整张已批准树的 draft 都置 ready：容器也必须是 ready，否则 §8.1 的
+    // 「祖先链没有 draft」会挡住全部叶子（引擎只对叶子派发，容器 ready 不派发）。
     for (const node of nodes) {
       if (node.system === true) continue
       if (node.status !== 'draft') continue
-      if ((childCount.get(node.id) ?? 0) > 0) continue
       const written = await store.putNode({ ...node, status: 'ready' })
-      if (!written.ok) return fail('storage-failed', `叶子置 ready 失败：${node.id}`)
+      if (!written.ok) return fail('storage-failed', `节点置 ready 失败：${node.id}`)
     }
     const gateDone = await store.putNode({ ...gate, status: 'done', waitFor: '', updatedAt: Date.now() })
     if (!gateDone.ok) return fail('storage-failed', '审批门禁落库失败')

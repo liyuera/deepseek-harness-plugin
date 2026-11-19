@@ -109,8 +109,8 @@ test('approvePlan: gate done, leaves ready, project running, approvedPlanVersion
   for (const id of ['contract', 'api-profile', 'test-profile']) {
     assert.equal(store.getNode(project.id, id).status, 'ready', `${id} should be ready`)
   }
-  // 阶段/根仍是 draft 容器，不参与「叶子 ready」。
-  assert.equal(store.getNode(project.id, 'phase-1').status, 'draft')
+  // P3-15：批准后容器也 ready（否则 §8.1 的「祖先链没有 draft」会挡住叶子派发）。
+  assert.equal(store.getNode(project.id, 'phase-1').status, 'ready')
   // 陈旧版本被拒绝。
   const stale = await service.approvePlan({ projectId: project.id, expectedVersion: 0 })
   assert.equal(stale.code, 'not-awaiting-approval')
