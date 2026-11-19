@@ -1,0 +1,148 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createStore } from '../src/host/store.js'
+import { createSessionTurnPort } from '../src/host/engine/turn-port.js'
+
+// ---------------------------------------------------------------------------
+// P3-13 宿主 turn 端口：subagents.sendMessage + claim（attempt.claim/claimedAt）
+// 作为一轮 turn 的完成信号；超时/中止折成带 code 的异常。
+// ---------------------------------------------------------------------------
+
+function fakeDomain() {
+  const tables = new Map()
+  const table = (name) => {
+    if (!tables.has(name)) tables.set(name, new Map())
+    const data = tables.get(name)
+    const mutate = (apply) => new Promise((resolve) => {
+      setTimeout(() => {
+        apply()
+        resolve()
+      }, 0)
+    })
+    return {
+      get: key => data.get(key),
+      put: (key, value) => mutate(() => data.set(key, value)),
+      delete: key => mutate(() => data.delete(key)),
+      entries: () => data.entries(),
+      keys: () => data.keys(),
+    }
+  }
+  return { table, _tables: tables }
+}
+
+async function seeded({ sessionId = 's-1' } = {}) {
+  const store = createStore(fakeDomain())
+  await store.openProject({
+    id: 'p1', name: '演示', cwd: '/tmp/demo', status: 'running', planVersion: 1, approvedPlanVersion: 1, settings: {},
+  })
+  await store.putNode({ id: 'root', projectId: 'p1', parentId: null, kind: 'project', name: '演示' })
+  await store.putNode({
+    id: 't1', projectId: 'p1', parentId: 'root', kind: 'task', cat: 'api', name: '登录', status: 'running',
+  })
+  await store.putAttempt({
+    attemptId: 'attempt-1', projectId: 'p1', nodeId: 't1', attemptNo: 1,
+    trigger: 'initial', sessionId, startedAt: 1000,
+  })
+  return store
+}
+
+const driverAgent = { id: 'driver-1' }
+const content = [{ type: 'text', text: '做一个登录' }]
+
+function harness(store, { sleep, nowRef } = {}) {
+  const sent = []
+  const interrupted = []
+  let clock = 1000
+  const now = nowRef ?? (() => clock)
+  const port = createSessionTurnPort({
+    store,
+    agents: {
+      get: (sessionId) => (sessionId === 'driver-1' ? driverAgent : undefined),
+    },
+    subagents: {
+      async sendMessage(sender, target, body, options) {
+        sent.push({ sender, target, body, options })
+      },
+      async interrupt(target, options) {
+        interrupted.push({ target, options })
+      },
+    },
+    now,
+    pollIntervalMs: 50,
+    timeoutMs: 100,
+    sleep: sleep ?? (async (ms) => { clock += ms }),
+  })
+  return { port, sent, interrupted, advance: (ms) => { clock += ms } }
+}
+
+test('sendTurn：投递后轮询 claim，claimedAt 前进即返回', async () => {
+  const store = await seeded()
+  const { port, sent } = harness(store, {
+    sleep: async () => {
+      await store.setAttemptClaim('p1', 't1', 1, { status: 'done', summary: '完成' })
+    },
+  })
+  const result = await port.sendTurn({
+    sessionId: 's-1', driverSessionId: 'driver-1', content, attempt: { attemptId: 'attempt-1', attemptNo: 1 },
+  })
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].sender, driverAgent)
+  assert.equal(sent[0].target, 's-1')
+  assert.deepEqual(sent[0].body, content)
+  assert.equal(result.claim.summary, '完成')
+  assert.ok(Number.isFinite(result.turnStart))
+})
+
+test('sendTurn：无 claim → timeout', async () => {
+  const store = await seeded()
+  const { port } = harness(store)
+  await assert.rejects(
+    port.sendTurn({ sessionId: 's-1', driverSessionId: 'driver-1', content, attempt: { attemptId: 'attempt-1' } }),
+    (error) => {
+      assert.equal(error.code, 'timeout')
+      return true
+    },
+  )
+})
+
+test('sendTurn：signal 中止 → AbortError', async () => {
+  const store = await seeded()
+  const controller = new AbortController()
+  const { port } = harness(store, {
+    sleep: async () => { controller.abort() },
+  })
+  await assert.rejects(
+    port.sendTurn({
+      sessionId: 's-1', driverSessionId: 'driver-1', content, signal: controller.signal,
+      attempt: { attemptId: 'attempt-1' },
+    }),
+    (error) => {
+      assert.equal(error.name, 'AbortError')
+      return true
+    },
+  )
+})
+
+test('sendTurn：驱动离线 / 无进行中 attempt 拒绝', async () => {
+  const store = await seeded()
+  const { port, sent } = harness(store)
+  await assert.rejects(
+    port.sendTurn({ sessionId: 's-1', driverSessionId: 'offline', content }),
+    (error) => error.code === 'driver-offline',
+  )
+  assert.equal(sent.length, 0)
+  await assert.rejects(
+    port.sendTurn({ sessionId: 'other', driverSessionId: 'driver-1', content }),
+    (error) => error.code === 'no-active-attempt',
+  )
+})
+
+test('abort：走 subagents.interrupt（ancestor 授权）', async () => {
+  const store = await seeded()
+  const { port, interrupted } = harness(store)
+  await port.abort({ sessionId: 's-1', driverSessionId: 'driver-1' })
+  assert.equal(interrupted.length, 1)
+  assert.equal(interrupted[0].target, 's-1')
+  assert.equal(interrupted[0].options.kind, 'ancestor')
+  assert.equal(interrupted[0].options.agent, driverAgent)
+})

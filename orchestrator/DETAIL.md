@@ -10,7 +10,7 @@
 
 | 模块 | 职责 | 关键约束 |
 | --- | --- | --- |
-| `index.js` | 装配：`inject ['tools','connection','agents','subagents']` → `storageDomain`+`agents` 子注入 → 开域 → store → 六个工具 → **八条** `connection.fetch` 路由 → 节点会话服务 → `session/open` / `session/ensure` | 可选服务缺席只降级（warn）不拖挂 `apply`；卸载先摘路由再关域；`ensureDriver` 用 `workspaceRegistry` + `sessionController` 为无会话的项目工作区准备普通 driver |
+| `index.js` | 装配：`inject ['tools','connection','agents','subagents']` → `storageDomain`+`agents` 子注入 → 开域 → store → 六个工具 → **十条** `connection.fetch` 路由 → 节点会话服务 → `session/open` / `session/ensure` | 可选服务缺席只降级（warn）不拖挂 `apply`；卸载先摘路由再关域；`ensureDriver` 用 `workspaceRegistry` + `sessionController` 为无会话的项目工作区准备普通 driver |
 | `src/host/domain.js` | 类型/状态/边类型常量、`PROJECT/NODE/EDGE/ATTEMPT/NOTIFICATION_SCHEMA.parse`、`validateGraph`（唯一根、父子环、跨项目、依赖环）、`stripHostManagedFields` | 纯逻辑，不 import `@deepseek-ai/*`；P3 字段（`statusReason/budgetUsed/activeSessionId/lastAttemptId/estimate/retryPolicy/expectedDuration`）在这里归一化默认值 |
 | `src/host/domain-schema.js` | storageDomain 的 zod 声明：`orchestrator` v2（`compatibleVersions:[1]`），表 `projects/nodes/edges/attempts/notifications/meta` | 用 `z.looseObject` 让持久值原样返回；v1 记录缺新字段/new 表时仍可打开；不静态 import zod（Electron-as-node 校验用注入） |
 | `src/host/domain-open.js` | 域生命周期：单飞打开、`already-open` 10×100ms 重试、per-fiber 缓存、幂等关闭 | 重载竞争时旧 fiber 关闭 vs 新 fiber 打开 |
@@ -31,6 +31,9 @@
 | `src/host/engine/governance.js` | 项目治理（P3-11）：`reserveAttempt`（预算不足 → 项目 `paused(budget-exhausted)`，**不 failed**）、`settleAttempt`、`recordResult`（连续失败达阈值 → `paused(breaker)` + 通知）、`heartbeat`/`authorize` 租约 | 接 store 的 `getProject/updateProject`；通知 outbox 由 P3-12/宿主注入 |
 | `src/host/engine/notifications.js` | 通知 outbox（P3-12）：`notify` 按 dedupeKey 写/更新（不重复建行）；`flush` 每项目每分钟最多 2 次 followup，超出留 pending 下个窗口投递 | `followup` 注入（P3-13 接 `agent.followup`/`subagents.sendMessage`） |
 | `src/host/engine/recovery.js` | 重载/重启对账（P3-12）：会话还活着 → 重连；已死 → attempt `interrupted` + 节点 `blocked(interrupted)`（默认不自动重试，`autoRetryOnLoad` 可开）；孤儿 attempt → 门禁通知；重复对账幂等、**不判 failed** | `sessionAlive`/`notify` 注入；不碰预算 |
+| `src/host/engine/controller.js` | 引擎控制面（P3-13）：`start/pause/resume/stop/step/continue` + `snapshot`；授权（not-driver）、start 时重启对账、2s tick 单飞、按节点派发 `runNode`、stop abort 不销毁会话、节点 blocked(stopped)、项目 paused(stopped) | 依赖注入（schedulerOf/runNode/abortNode/reconcile/authorize/onTick） |
+| `src/host/engine/turn-port.js` | 宿主 turn 端口（P3-13）：`subagents.sendMessage` 投递 + 轮询 `attempt.claimedAt` 等 claim；超时/中止折成带 code 异常；abort 走 `subagents.interrupt`（ancestor） | 无会话事件时的最小可靠闭环 |
+| `src/host/engine/host-engine.js` | 宿主装配（P3-13）：把 openSession/agents/subagents/ensureDriver 接成 controller 的端口（schedulerOf、runWithRetry、governor 预算/熔断、watchdog、notifications、recovery） | index.js 在服务齐备时装配；缺服务时 engine 路由 503 |
 | `src/host/tools.js` | `orch_project` / `orch_node` / `orch_status` / `orch_scan` / `orch_plan` / `orch_submit_result` 定义与纯 handler | 工作区来自 `exec.agent.session.header.cwd`；未知参数/字段自行拒绝（宿主普通注册不预校验）；`chat*` 与 `activeSessionId/lastAttemptId` 从节点写入口剥离；`orch_node` 拒绝终态（`done/failed/cancelled`），`orch_submit_result` 按「当前会话的进行中 attempt」绑定 claim |
 | `src/host/plan.js` | P2 计划服务：工作区画像、v0.5 计划校验/落库、planVersion、`sys:plan-approval-v*` 门禁、approve/reject 状态机 | 审批动作 human-only；校验失败零写入；merge 模式 |
 | `src/host/routes.js` | `makeRouteHandlers`（纯 handler）+ `registerChannelRoutes`（官方 `/api` exact 路由） | JSON object only、≤64KiB；静态错误文本；P2.5 起项目/节点/审批全局可读写，只有 `session/open` 做 driver→workspace 校验 |
@@ -149,16 +152,17 @@ spec §11.16 的 `orchestrator:selection/panel/theme` CustomEvent **P1 未实现
 | `POST /api/orchestrator/session/open` | `{sessionId,projectId,nodeId}` | `{parentSessionId,childSessionId,mode,created,sandboxPinned}` |
 | `POST /api/orchestrator/session/ensure` | `{projectId}` | `{driverSessionId}` |
 | `POST /api/orchestrator/plan/draft` | `{projectId, requirement}` | `{driverSessionId}`；host 确保 cwd-only 项目主控 Session（workspace-write pin）并排队规划提示词 |
+| `GET /api/orchestrator/snapshot` | `?projectId=` | `{project,nodes,edges,engine:{running,ticking,dispatching,lastTick},stats}` |
+| `POST /api/orchestrator/engine` | `{action:'start'|'pause'|'resume'|'stop'|'step'|'continue',projectId,sessionId}` | 动作结果 + engine 状态；非 driver → 403 `not-driver`，未装配 → 503 |
 
 ## 6. P3 接入点（P2 之后）
 
 > 完整任务拆分：`docs/superpowers/plans/2026-11-19-orchestrator-p3-execution-engine-plan.md`。
 
-P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 与详情审批动作。P2.5 已完成：全局项目总览、跨工作区项目列表、无会话新建/进入项目、`session/ensure` 驱动的普通 Conversation 节点对话。P3-01–P3-12 已完成（P3A/P3B/P3C 全部）：存储 v2（attempt/通知表 + 有界保留、节点/项目执行字段）、确定性状态机（迁移表 + 三键 CAS + 迟到/幂等）、基线证据（纯 Node 快照/比对，不调 git）、checks runner（cmd/glob/file + env 净化 + 超时 + 输出截断）、调度骨架（就绪/波次/容量/scope 冲突/租约门禁 + 单飞 tick，只写 queued）、attempt 执行器（会话/prompt/claim/验收/证据三绑定，端口注入可离线测）、claim 工具（`orch_submit_result` 会话绑定 + `orch_node` 终态拒绝）、验收/continuation（加权阈值 + 同会话 ≤5 轮 + 耗尽 awaiting-human + 谎报拆穿）、崩溃重试（失败码分类、初次+3、同会话优先/retry-new-session、耗尽 failed(crash)）、停滞看门狗（20min stalled 派生 + ping/升级 + 永不 failed）、预算/熔断/租约（三层预算 + reserve/settle + paused(budget-exhausted)、连续失败熔断 + paused(breaker)、30s/90s 驱动租约 + not-driver）、通知/恢复（outbox dedupe + 2/min 限流、重启对账 interrupted + 幂等恢复 + 孤儿门禁）。剩余：
+P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 与详情审批动作。P2.5 已完成：全局项目总览、跨工作区项目列表、无会话新建/进入项目、`session/ensure` 驱动的普通 Conversation 节点对话。P3-01–P3-13 已完成（P3A/P3B/P3C + P3D 控制面）：存储 v2（attempt/通知表 + 有界保留、节点/项目执行字段）、确定性状态机（迁移表 + 三键 CAS + 迟到/幂等）、基线证据（纯 Node 快照/比对，不调 git）、checks runner（cmd/glob/file + env 净化 + 超时 + 输出截断）、调度骨架（就绪/波次/容量/scope 冲突/租约门禁 + 单飞 tick，只写 queued）、attempt 执行器（会话/prompt/claim/验收/证据三绑定，端口注入可离线测）、claim 工具（`orch_submit_result` 会话绑定 + `orch_node` 终态拒绝）、验收/continuation（加权阈值 + 同会话 ≤5 轮 + 耗尽 awaiting-human + 谎报拆穿）、崩溃重试（失败码分类、初次+3、同会话优先/retry-new-session、耗尽 failed(crash)）、停滞看门狗（20min stalled 派生 + ping/升级 + 永不 failed）、预算/熔断/租约（三层预算 + reserve/settle + paused(budget-exhausted)、连续失败熔断 + paused(breaker)、30s/90s 驱动租约 + not-driver）、通知/恢复（outbox dedupe + 2/min 限流、重启对账 interrupted + 幂等恢复 + 孤儿门禁）、引擎控制面（start/pause/resume/stop/step/continue + snapshot 路由，驱动租约授权，2s tick 单飞，stop abort 不销毁会话）。剩余：
 
-1. **执行引擎**：dispatcher/lease/attempt/evidence；批准后叶子 `ready` 由调度器按依赖/契约/预算/租约门控派发；节点状态由引擎推进（模型只能 claim，spec §8.10）。
-2. **验收与重试**：引擎执行 checks、完成率 continuation（5 轮）、崩溃重试（初次+3）、停滞 20min、awaiting-human 强提醒。
-3. **快照/轮询**：`GET /api/orchestrator/snapshot`、`/node`、`/session`、`/scan`、`/health`；client 现为「进入面板读一次 + 手动刷新」，P3 加可见 2s/不可见 10s 轮询与断连细条。
+1. **UI 执行面（P3-14）**：项目卡/画布运行时状态、attempt 序号/最近失败、`stalled`/`awaiting-human` 强提醒、详情 attempt/证据/checks、预算条；client 暂停/停止/继续按钮接 `POST /engine` 真实现；快照轮询（可见 2s/不可见 10s）。
+2. **端到端验收（P3-15）**：真实 demo 项目按 spec §15.3 跑 3 波（通过、失败 continuation、crash、stall、预算暂停、reload 恢复）。
 4. **事件**：host `agent/created`/`session/event`/`agent/disposed` 注册节点会话与线程/attempt 绑定；`systemPrompt.section/context` 注入驱动会话 playbook 与节点上下文；`subagents.sendMessage` 唤醒；`tokenMeter.measure` 结算预算。
 5. **UI 写动作**：项目卡「暂停/停止」真实 action、门禁/契约审批、影响卡/提议（P4）。
 6. **preset/守卫**：`orchestrator-manager/worker/verifier/gate` preset、工具白名单、env 白名单、git ref 审计（spec §6.4/§13.5）。

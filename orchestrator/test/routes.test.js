@@ -172,19 +172,21 @@ function fakeConnection() {
   }
 }
 
-test('channel registers eight exact routes and enforces the JSON body contract', async () => {
+test('channel registers ten exact routes and enforces the JSON body contract', async () => {
   const connection = fakeConnection()
   const warnings = []
   const dispose = registerChannelRoutes(connection, routes, { log: (message) => warnings.push(message) })
-  assert.equal(connection.registered.size, 8)
+  assert.equal(connection.registered.size, 10)
   assert.deepEqual([...connection.registered.keys()].sort(), [
     '/api/orchestrator/action',
+    '/api/orchestrator/engine',
     '/api/orchestrator/node',
     '/api/orchestrator/plan/draft',
     '/api/orchestrator/project',
     '/api/orchestrator/projects',
     '/api/orchestrator/session/ensure',
     '/api/orchestrator/session/open',
+    '/api/orchestrator/snapshot',
     '/api/orchestrator/state',
   ])
   assert.deepEqual(connection.registered.get('/api/orchestrator/projects').methods, ['GET'])

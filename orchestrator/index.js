@@ -13,7 +13,7 @@
  *   5. 装配每项目主控 Session 服务（`src/host/project-agent.js`）：
  *      project 持久化 `plannerSessionId`，cwd=项目目录，创建/恢复后 pin
  *      `workspace-write`；规划按钮和后续 P3 调度都以它为主控 agent；
- *   6. 注册官方 `connection.fetch` 八条 exact 路由
+ *   6. 注册官方 `connection.fetch` 十条 exact 路由
  *      （`src/host/routes.js`：GET projects / GET state / POST project /
  *      POST node / POST action / POST session/open / POST session/ensure /
  *      POST plan/draft）。
@@ -36,6 +36,7 @@ import { createNodeSessionService } from './src/host/sessions.js'
 import { createStore } from './src/host/store.js'
 import { createDriverEnsurer } from './src/host/driver.js'
 import { createProjectAgentService } from './src/host/project-agent.js'
+import { createHostEngine } from './src/host/engine/host-engine.js'
 import { makeToolDefinitions } from './src/host/tools.js'
 
 export const name = 'orchestrator'
@@ -47,7 +48,7 @@ export function apply(ctx) {
   // ── 正式 host 面：storage domain + agent 工具 + 官方写/读通道 ──
   //
   // storageDomain 不可用时只记一条 warn（不影响 apply）；打开 domain →
-  // createStore → 注册三个工具 → 注册 connection.fetch 四条 exact 路由；
+  // createStore → 注册工具 → 注册 connection.fetch 十条 exact 路由；
   // 卸载时先摘路由、再关 domain。
   let disposed = false
   ctx.effect(() => () => { disposed = true }, 'orchestrator: disposed flag')
@@ -191,6 +192,26 @@ export function apply(ctx) {
           ctx.logger?.warn?.('[orchestrator] session/open 未装配：agents/subagents 服务不可用')
         }
 
+        // 执行引擎（P3-13）：需要 live 驱动判定（agents）、turn 投递（subagents）
+        // 与节点会话创建（openSession）。任一缺失时引擎路由降级为
+        // `engine-unavailable` 静态 503，其余面照常。
+        let engineService
+        let disposeEngine
+        if (agents !== undefined && subagents !== undefined
+          && typeof openSession === 'function'
+          && typeof subagents.sendMessage === 'function') {
+          try {
+            const hostEngine = createHostEngine({ store, agents, subagents, openSession, ensureDriver })
+            engineService = hostEngine.engineService
+            disposeEngine = hostEngine.dispose
+          } catch (error) {
+            warn(ctx, '执行引擎装配失败', error)
+          }
+        }
+        if (engineService === undefined) {
+          ctx.logger?.warn?.('[orchestrator] engine 路由降级：agents/subagents/节点会话服务不可用')
+        }
+
         const planService = createPlanService({ store })
         const definitions = makeToolDefinitions({ store, workspaceOf, planService })
         for (const definition of definitions) {
@@ -211,6 +232,7 @@ export function apply(ctx) {
           ensureDriver,
           ensurePlanner,
           promptSession,
+          engineService,
         })
         const connection = readService(storageCtx, 'connection')
         let disposeRoutes
@@ -228,6 +250,12 @@ export function apply(ctx) {
         storageCtx.effect(
           () => () => { try { disposeRoutes?.() } catch { /* fiber 卸载不因摘路由失败而中断 */ } },
           'orchestrator: connection.fetch routes',
+        )
+
+        // 引擎计时器/在途 abort 随 fiber 卸载一起收尾（先摘路由，再停引擎）。
+        storageCtx.effect(
+          () => () => { try { disposeEngine?.() } catch { /* fiber 卸载不因停引擎失败而中断 */ } },
+          'orchestrator: engine runtime',
         )
 
         ctx.logger?.info?.(`[orchestrator] host ready: domain 'orchestrator' opened at ${handle.openedAt}, tools=${definitions.length}`)

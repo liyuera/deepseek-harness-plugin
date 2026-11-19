@@ -30,6 +30,8 @@
  *   POST /api/orchestrator/session/open            body { sessionId, projectId, nodeId }
  *   POST /api/orchestrator/session/ensure          body { projectId } -> { driverSessionId }
  *   POST /api/orchestrator/plan/draft              body { projectId, requirement } -> { driverSessionId }
+ *   GET  /api/orchestrator/snapshot?projectId=<id>  -> { project,nodes,edges,engine,stats }
+ *   POST /api/orchestrator/engine                  body { action, projectId, sessionId }
  *
  * `plan/draft` uses the injected `ensurePlanner` (a persisted project Session,
  * cwd=project directory, pinned workspace-write) and `promptSession`; it never
@@ -124,6 +126,7 @@ export function makeRouteHandlers({
   ensureDriver,
   ensurePlanner,
   promptSession,
+  engineService,
 } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeRouteHandlers({ store }) requires the opened project store')
@@ -380,6 +383,61 @@ export function makeRouteHandlers({
       })
     },
 
+    /**
+     * 执行引擎快照（P3-13）：项目 + 节点/边 + 执行态 + 统计，P3-14 的轮询入口。
+     *
+     * @param {{url?: URL}} input
+     */
+    async snapshot({ url } = {}) {
+      const projectId = url?.searchParams?.get('projectId') ?? ''
+      const project = globalProject(projectId)
+      if (project.error !== undefined) return project.error
+      if (engineService === undefined || typeof engineService.snapshot !== 'function') {
+        return staticError(503, 'engine-unavailable', '执行引擎未装配')
+      }
+      const result = engineService.snapshot({ projectId: project.project.id })
+      if (result === null || result === undefined || result.ok !== true) {
+        return staticError(500, 'snapshot-failed', '执行引擎快照失败')
+      }
+      return ok(result.data)
+    },
+
+    /**
+     * 执行引擎控制（P3-13）：start/pause/resume/stop/step/continue。
+     * 人工动作必须来自驱动租约持有者，引擎层返回 `not-driver` 时映射为 403。
+     *
+     * @param {{sessionId?: string, body?: object}} input
+     */
+    async engine({ body } = {}) {
+      const payload = isPlainObject(body) ? body : {}
+      const project = globalProject(payload.projectId)
+      if (project.error !== undefined) return project.error
+      if (engineService === undefined || typeof engineService.start !== 'function') {
+        return staticError(503, 'engine-unavailable', '执行引擎未装配')
+      }
+      const actions = Object.freeze(['start', 'pause', 'resume', 'stop', 'step', 'continue'])
+      const action = payload.action
+      if (!actions.includes(action) || typeof engineService[action] !== 'function') {
+        return staticError(400, 'invalid-action', '未知 engine action')
+      }
+      const sessionId = nonEmptyString(payload.sessionId) ? payload.sessionId : undefined
+      let result
+      try {
+        result = await engineService[action]({ projectId: project.project.id, sessionId })
+      } catch {
+        return staticError(500, 'internal-error', '执行引擎内部错误')
+      }
+      if (result === null || result === undefined || result.ok !== true) {
+        const code = typeof result?.code === 'string' ? result.code : 'engine-action-failed'
+        if (code === 'not-driver') return staticError(403, code, '人工动作只能由驱动会话发起')
+        if (code === 'project-not-running') return staticError(409, code, '项目不在运行态')
+        if (code === 'not-ready') return staticError(409, code, '项目计划尚未批准，不能启动引擎')
+        return staticError(500, code, '执行引擎动作失败')
+      }
+      const { ok: _ok, ...data } = result
+      return ok({ projectId: project.project.id, action, ...data })
+    },
+
     /** @param {{sessionId?: string, body?: object}} input */
     async node({ body } = {}) {
       const payload = isPlainObject(body) ? body : {}
@@ -557,7 +615,7 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
       path,
       methods,
       requestBody: 'buffered',
-      fetch: (request) => dispatch(handler, request, { withBody: handlerName !== 'state' && handlerName !== 'projects' }),
+      fetch: (request) => dispatch(handler, request, { withBody: handlerName !== 'state' && handlerName !== 'projects' && handlerName !== 'snapshot' }),
     }
     try {
       disposers.push(register(route))
@@ -577,6 +635,8 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
     ['/api/orchestrator/session/ensure', ['POST'], 'sessionEnsure'],
     ['/api/orchestrator/plan/draft', ['POST'], 'planDraft'],
     ['/api/orchestrator/action', ['POST'], 'action'],
+    ['/api/orchestrator/snapshot', ['GET'], 'snapshot'],
+    ['/api/orchestrator/engine', ['POST'], 'engine'],
   ]
   const registered = routeSpecs
     .filter(([path, methods, handlerName]) => registerRoute(path, methods, handlerName))
