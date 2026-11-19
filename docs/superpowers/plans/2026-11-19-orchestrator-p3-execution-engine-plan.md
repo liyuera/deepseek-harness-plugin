@@ -1,6 +1,6 @@
 # 编排台 P3 开发任务：自动执行引擎
 
-> 状态：**进行中**。P2.5（全局项目总览）已交付并自动验收；P3A（P3-01–P3-05）、P3B（P3-06–P3-08）与 P3C（P3-09–P3-11）已交付，P3-12（通知/唤醒/恢复）起未开始。
+> 状态：**进行中**。P2.5（全局项目总览）已交付并自动验收；P3A（P3-01–P3-05）、P3B（P3-06–P3-08）、P3C（P3-09–P3-12）已全部交付，P3D（P3-13 engine 路由/控制）起未开始。
 > 契约：`docs/superpowers/specs/2026-11-17-orchestrator-design.md` §8 / §8.10 / §10 / §13；本文只拆任务，冲突以 spec 为准。
 > 入口条件：项目 `status=running` 且 `approvedPlanVersion` 存在；叶子 `ready`；驱动会话 live 或可恢复。
 
@@ -43,6 +43,7 @@
 > **P3-09 ✅ 已实现（2026-11-19）**：新增 `src/host/engine/retry.js`（失败码 `FAILURE_POLICIES` auto/manual/none + `consumesAttempt`；`decideRetry` 初次+3、同会话优先、2 次后 `retry-new-session`、耗尽 `failed(crash)`）；`attempt.runWithRetry` 失败后 `blocked→ready→queued` 重跑（`setNodeChat` 清旧会话 + `ensureSession({forceNewSession})`），耗尽 `blocked--give-up-->failed`；状态机补 `give-up` 并修正「新 attempt 接管 lastAttemptId 不算迟到」。验收：`test/engine-retry.test.js` **7/7**（分类、决策阈值、timeout 后重试成功、4 次崩溃 failed、retry-new-session 清会话、user-abort/会话不可用不重试、give-up 迁移），`npm test` **314/314**。
 > **P3-10 ✅ 已实现（2026-11-19）**：新增 `src/host/engine/watchdog.js`（`lastActivityAt` 汇总 attempt/turn/progress/checkpoint/文件 mtime；`stallWindowFor` 让 `expectedDuration` 覆盖默认 20min；`evaluateStall` 只在 running 上派生 `stalled`；`createWatchdog().tick()` 单飞，先自检 ping、再一个窗口无活动升级通知，活动刷新自动解除；**永不自动 failed**）；store 增 `setNodeStalled`（健康标志落库供画布显示）。验收：`test/engine-watchdog.test.js` **6/6**（心跳来源、窗口覆盖、stalled 判定、ping→升级、活动刷新重 ping、单飞、不 failed），`npm test` **320/320**。
 > **P3-11 ✅ 已实现（2026-11-19）**：新增 `src/host/engine/budget.js`（三层预算 attempts/tokens/activeHours + dayTokens，`reserveBudget` 占名额+预留 token、`settleBudget` 结算，`breakerThreshold/Tripped`）、`lease.js`（30s 心跳 / 90s 过期、`driverAuthorization` 非 holder → `not-driver`）、`governance.js`（`reserveAttempt` 预算不足 → 项目 `paused(budget-exhausted)` **不 failed**；`settleAttempt`；`recordResult` 连续失败达阈值 → `paused(breaker)` + 通知；`heartbeat/authorize`）；project 增 `driverLease/consecutiveFailures`（v1 兼容）。验收：`test/engine-governance.test.js` **9/9**（租约 30/90s、not-driver、预算限额与覆盖、reserve/settle 计数、日 token/attempts 超限、熔断阈值、暂停不 failed、连续失败 3 次 paused+通知、心跳续租），`npm test` **329/329**；schema verifier **16/16**。
+> **P3-12 ✅ 已实现（2026-11-19）**：新增 `src/host/engine/notifications.js`（`notify` 按 dedupeKey 写/更新不重复建行；`flush` 每项目每分钟 ≤2 次 followup，超出留 pending 下窗口投）与 `src/host/engine/recovery.js`（重启对账：会话活着重连、已死 attempt `interrupted` + 节点 `blocked(interrupted)`（默认不自动重试，`autoRetryOnLoad` 可开）、孤儿 attempt → 门禁通知、重复对账幂等且不碰预算、**不判 failed**）。验收：`test/engine-recovery.test.js` **7/7**（dedupe、2/min 限流、interrupted 不 failed、会话活着重连、幂等/不重复扣预算、孤儿门禁、autoRetryOnLoad），`npm test` **336/336**。
 
 ### P3B 最小自动执行（一个 task 跑通）
 
