@@ -32,6 +32,8 @@
  *   POST /api/orchestrator/plan/draft              body { projectId, requirement } -> { driverSessionId }
  *   GET  /api/orchestrator/snapshot?projectId=<id>  -> { project,nodes,edges,engine,stats }
  *   POST /api/orchestrator/engine                  body { action, projectId, sessionId }
+ *   GET  /api/orchestrator/impact?projectId=&nodeId=[&changeClass=] 影响面预览 + 待确认提议
+ *   POST /api/orchestrator/proposal                body { action:'approve'|'reject'|'snooze', proposalId, ... }
  *
  * `plan/draft` uses the injected `ensurePlanner` (a persisted project Session,
  * cwd=project directory, pinned workspace-write) and `promptSession`; it never
@@ -44,6 +46,7 @@
  */
 
 import { stripHostManagedFields } from './domain.js'
+import { CHANGE_CLASSES, computeImpact, decidePropagation } from './engine/impact.js'
 
 import { buildPlanDraftPrompt } from './plan-prompt.js'
 
@@ -193,6 +196,7 @@ export function makeRouteHandlers({
   ensurePlanner,
   promptSession,
   engineService,
+  proposalService,
 } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeRouteHandlers({ store }) requires the opened project store')
@@ -452,6 +456,108 @@ export function makeRouteHandlers({
     },
 
     /**
+     * 影响面预览 + 待确认提议（P4-03）：影响卡的只读数据面，不落库。
+     *
+     * @param {{url?: URL}} input
+     */
+    async impact({ url } = {}) {
+      const projectId = url?.searchParams?.get('projectId') ?? ''
+      const project = globalProject(projectId)
+      if (project.error !== undefined) return project.error
+      const nodeId = url?.searchParams?.get('nodeId') ?? ''
+      if (!nonEmptyString(nodeId)) return staticError(400, 'invalid-arguments', 'nodeId 必填')
+      const node = store.getNode(project.project.id, nodeId)
+      if (node === undefined) return staticError(404, 'unknown-node', '节点不存在')
+      const requestedClass = url?.searchParams?.get('changeClass') ?? ''
+      const changeClass = CHANGE_CLASSES.includes(requestedClass) ? requestedClass : 'spec'
+      const impact = computeImpact({
+        nodes: store.listNodes(project.project.id),
+        edges: store.listEdges(project.project.id),
+        changedNodeId: nodeId,
+        changeClass,
+      })
+      const runningAffected = impact.all.some((item) => {
+        const target = store.getNode(project.project.id, item.nodeId)
+        return target !== undefined && (target.status === 'running' || target.status === 'verifying')
+      })
+      const decision = decidePropagation({
+        impact,
+        settings: isPlainObject(project.project.settings) ? project.project.settings : {},
+        changeClass,
+        runningAffected,
+      })
+      let pending = { count: 0, items: [] }
+      if (proposalService !== undefined && typeof proposalService.summarize === 'function') {
+        const summary = proposalService.summarize({ projectId: project.project.id, nodeId })
+        if (summary !== null && summary !== undefined && summary.ok === true) pending = { count: summary.count, items: summary.items }
+      }
+      return ok({
+        nodeId,
+        changeClass,
+        impactCount: impact.impactCount,
+        affectedCount: impact.all.length,
+        samePhaseSubtree: impact.samePhaseSubtree,
+        mode: decision.mode,
+        reasons: decision.reasons,
+        downstream: impact.downstream.slice(0, 100),
+        upstream: impact.upstream.slice(0, 100),
+        siblings: impact.siblings.slice(0, 100),
+        nodes: impact.all.slice(0, 100).map((item) => {
+          const target = store.getNode(project.project.id, item.nodeId)
+          return {
+            nodeId: item.nodeId,
+            name: target !== undefined ? target.name : item.nodeId,
+            status: target !== undefined ? target.status : null,
+            distance: item.distance,
+            reasons: item.reasons,
+          }
+        }),
+        pending,
+      })
+    },
+
+    /**
+     * 提议决策（P4-03）：approve/reject/snooze。批准后的传播执行属 P4-04。
+     *
+     * @param {{body?: object}} input
+     */
+    async proposal({ body } = {}) {
+      const payload = isPlainObject(body) ? body : {}
+      if (proposalService === undefined) return staticError(503, 'proposal-service-unavailable', '提议服务不可用')
+      const proposalId = nonEmptyString(payload.proposalId) ? payload.proposalId : ''
+      if (proposalId === '') return staticError(400, 'invalid-arguments', 'proposalId 必填')
+      const action = payload.action
+      let result
+      if (action === 'approve' || action === 'reject') {
+        if (typeof proposalService.decide !== 'function') return staticError(503, 'proposal-service-unavailable', '提议服务不可用')
+        result = await proposalService.decide({
+          proposalId,
+          action,
+          by: nonEmptyString(payload.by) ? payload.by : 'user',
+          reason: typeof payload.reason === 'string' ? payload.reason : '',
+          ...(Number.isInteger(payload.expectedVersion) ? { expectedVersion: payload.expectedVersion } : {}),
+        })
+      } else if (action === 'snooze') {
+        if (typeof proposalService.snooze !== 'function') return staticError(503, 'proposal-service-unavailable', '提议服务不可用')
+        result = await proposalService.snooze({
+          proposalId,
+          by: nonEmptyString(payload.by) ? payload.by : 'user',
+          ...(Number.isFinite(payload.until) ? { until: payload.until } : {}),
+        })
+      } else {
+        return staticError(400, 'invalid-action', '未知 proposal action')
+      }
+      if (result === null || result === undefined || result.ok !== true) {
+        const code = typeof result?.code === 'string' ? result.code : 'proposal-action-failed'
+        if (code === 'unknown-proposal') return staticError(404, code, '提议不存在')
+        if (code === 'stale-view') return staticError(409, code, '快照已过期，请刷新后重试')
+        if (code === 'invalid-status') return staticError(409, code, '提议状态已变化，请刷新')
+        return staticError(500, code, '提议动作失败')
+      }
+      return ok({ proposal: result.proposal })
+    },
+
+    /**
      * 执行引擎快照（P3-13）：项目 + 节点/边 + 执行态 + 统计，P3-14 的轮询入口。
      *
      * @param {{url?: URL}} input
@@ -683,7 +789,7 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
       path,
       methods,
       requestBody: 'buffered',
-      fetch: (request) => dispatch(handler, request, { withBody: handlerName !== 'state' && handlerName !== 'projects' && handlerName !== 'snapshot' }),
+      fetch: (request) => dispatch(handler, request, { withBody: handlerName !== 'state' && handlerName !== 'projects' && handlerName !== 'snapshot' && handlerName !== 'impact' }),
     }
     try {
       disposers.push(register(route))
@@ -705,6 +811,8 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
     ['/api/orchestrator/action', ['POST'], 'action'],
     ['/api/orchestrator/snapshot', ['GET'], 'snapshot'],
     ['/api/orchestrator/engine', ['POST'], 'engine'],
+    ['/api/orchestrator/impact', ['GET'], 'impact'],
+    ['/api/orchestrator/proposal', ['POST'], 'proposal'],
   ]
   const registered = routeSpecs
     .filter(([path, methods, handlerName]) => registerRoute(path, methods, handlerName))

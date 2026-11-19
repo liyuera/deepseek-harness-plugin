@@ -7,7 +7,7 @@
  *   2. `storageDomain` + `agents` 可用时打开 `orchestrator` 存储域
  *      （`src/host/domain-open.js`：单飞 + `already-open` 重试 + 卸载关闭）；
  *   3. 建唯一 writer `createStore(domain)`（`src/host/store.js`）；
- *   4. 注册 agent 工具 `orch_project` / `orch_node` / `orch_status` / `orch_scan` / `orch_plan` / `orch_submit_result`
+ *   4. 注册 agent 工具 `orch_project` / `orch_node` / `orch_status` / `orch_scan` / `orch_plan` / `orch_submit_result` / `orch_impact` / `orch_propose`
  *      （`src/host/tools.js`；工作区从 `exec.agent.session.header.cwd` 现取，
  *      不信任工具参数）；
  *   5. 装配每项目主控 Session 服务（`src/host/project-agent.js`）：
@@ -37,6 +37,7 @@ import { createStore } from './src/host/store.js'
 import { createDriverEnsurer } from './src/host/driver.js'
 import { createProjectAgentService } from './src/host/project-agent.js'
 import { createHostEngine } from './src/host/engine/host-engine.js'
+import { createProposalService } from './src/host/engine/proposals.js'
 import { makeToolDefinitions } from './src/host/tools.js'
 
 export const name = 'orchestrator'
@@ -213,7 +214,9 @@ export function apply(ctx) {
         }
 
         const planService = createPlanService({ store })
-        const definitions = makeToolDefinitions({ store, workspaceOf, planService })
+        // P4-03：提议服务同时供工具（orch_propose）与路由（影响卡决策）使用。
+        const proposalService = createProposalService({ store })
+        const definitions = makeToolDefinitions({ store, workspaceOf, planService, proposalService })
         for (const definition of definitions) {
           try {
             storageCtx.tools.register(definition)
@@ -233,6 +236,7 @@ export function apply(ctx) {
           ensurePlanner,
           promptSession,
           engineService,
+          proposalService,
         })
         const connection = readService(storageCtx, 'connection')
         let disposeRoutes

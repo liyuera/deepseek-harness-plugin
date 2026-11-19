@@ -27,11 +27,17 @@
  */
 import { NODE_KINDS, NODE_STATUSES, stripHostManagedFields } from './domain.js'
 import { validateClaim } from './engine/claim.js'
+import { CHANGE_CLASSES, classifyChange, computeImpact, decidePropagation } from './engine/impact.js'
 import { createPlanService, scanWorkspace } from './plan.js'
 import path from 'node:path'
 
 const NODE_KIND_NAMES = [...NODE_KINDS]
 const NODE_STATUS_NAMES = [...NODE_STATUSES]
+/** 既有节点上只能走 orch_propose + 人工审批的字段（spec §9.4 / V20）。 */
+const HUMAN_ONLY_FIELDS = Object.freeze(['parentId', 'kind', 'scope', 'executor', 'system'])
+/** proposal.patch 的大小上限（有界入库）。 */
+const PATCH_MAX_BYTES = 16 * 1024
+
 /** 引擎独占的终态：agent 工具不能直接写（spec §8.10.1；模型只能 claim）。 */
 const ENGINE_TERMINAL_STATUSES = new Set(['done', 'failed', 'cancelled'])
 
@@ -143,6 +149,23 @@ export const TOOL_PARAMETERS = Object.freeze({
   scan: objectSchema({
     path: { type: 'string', description: '可选：工作区内的相对目录（默认当前工作区根）' },
   }),
+  impact: objectSchema({
+    projectId: { type: 'string', description: '所属项目 id' },
+    nodeId: { type: 'string', description: '变更节点 id' },
+    change: objectSchema({
+      class: { type: 'string', enum: [...CHANGE_CLASSES], description: '变更类别（省略则由 fields/patch 推断）' },
+      fields: { type: 'array', items: { type: 'string' }, description: '变更字段名（用于推断类别）' },
+      patch: { type: 'object', description: '拟变更的 patch（用于推断类别）' },
+    }),
+  }, ['projectId', 'nodeId']),
+  propose: objectSchema({
+    projectId: { type: 'string', description: '所属项目 id' },
+    nodeId: { type: 'string', description: '变更节点 id' },
+    changeClass: { type: 'string', enum: [...CHANGE_CLASSES], description: '变更类别' },
+    patch: { type: 'object', description: '拟变更内容（有界）' },
+    rationale: { type: 'string', description: '变更理由（≤2000 字）' },
+    baseNodeVersion: { type: 'number', description: '快照的节点版本（可选，缺省取当前值）' },
+  }, ['projectId', 'nodeId', 'changeClass', 'patch']),
   submitResult: objectSchema({
     status: { type: 'string', enum: ['done', 'blocked'], description: 'done 完成 / blocked 受阻' },
     summary: { type: 'string', description: '做了什么（≤500 字）' },
@@ -171,6 +194,8 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   status: '编排台项目状态：返回项目、节点、边与统计（total/done/running）。',
   scan: '编排台工作区勘察：返回技术栈/包管理器/目录/测试/README/git 分支等有界画像（不跑子进程、不读凭据）。',
   plan: '编排台计划提交：v0.5 计划校验（V1–V21 子集）→ merge 落库 → planVersion+1 → 生成 sys:plan-approval-vN 人工审批门禁；校验失败不写任何节点。',
+  impact: '编排台影响面预演（只读）：给出变更类别、受影响节点（下游/上游/兄弟+原因）、首跳计数与自动/人工传播判定；不落库。',
+  propose: '编排台变更提议：把既有节点的 spec/contract/structure/scope 变更写入 proposals（同 node+类别合并）、返回影响面；人工批准后由宿主执行传播，不直接改节点。',
   submitResult: '编排台节点执行结果：在 task/review 节点会话里提交 claim（status/summary/changedFiles…）。claim 只触达验收流程，不直接写 done；终态由引擎写。',
 })
 
@@ -180,7 +205,7 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
  * @param {{store: object}} deps the Task 2 store (`createStore(domain)`)
  * @returns {{project: Function, node: Function, status: Function}}
  */
-export function makeToolHandlers({ store, planService: providedPlanService } = {}) {
+export function makeToolHandlers({ store, planService: providedPlanService, proposalService } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeToolHandlers({ store }) requires the opened project store')
   }
@@ -202,6 +227,44 @@ export function makeToolHandlers({ store, planService: providedPlanService } = {
     // `unknown-project` so cross-workspace ids are not distinguishable.
     if (project.cwd !== workspace.cwd) return fail('unknown-project', '项目不属于当前工作区')
     return { ok: true, project }
+  }
+
+  /** 影响面 + 自动/人工判定 + 受影响节点摘要（工具与路由共用）。 */
+  const impactPreview = (project, nodeId, changeClass) => {
+    const nodes = store.listNodes(project.id)
+    const edges = store.listEdges(project.id)
+    const impact = computeImpact({ nodes, edges, changedNodeId: nodeId, changeClass })
+    const runningAffected = impact.all.some((item) => {
+      const node = store.getNode(project.id, item.nodeId)
+      return node !== undefined && (node.status === 'running' || node.status === 'verifying')
+    })
+    const decision = decidePropagation({
+      impact,
+      settings: isPlainObject(project.settings) ? project.settings : {},
+      changeClass,
+      runningAffected,
+    })
+    return {
+      changeClass,
+      impactCount: impact.impactCount,
+      affectedCount: impact.all.length,
+      samePhaseSubtree: impact.samePhaseSubtree,
+      mode: decision.mode,
+      reasons: decision.reasons,
+      downstream: impact.downstream.slice(0, 100),
+      upstream: impact.upstream.slice(0, 100),
+      siblings: impact.siblings.slice(0, 100),
+      nodes: impact.all.slice(0, 100).map((item) => {
+        const node = store.getNode(project.id, item.nodeId)
+        return {
+          nodeId: item.nodeId,
+          name: node !== undefined ? node.name : item.nodeId,
+          status: node !== undefined ? node.status : null,
+          distance: item.distance,
+          reasons: item.reasons,
+        }
+      }),
+    }
   }
 
   return {
@@ -272,6 +335,12 @@ export function makeToolHandlers({ store, planService: providedPlanService } = {
           if (!nonEmptyString(body.id)) return fail('invalid-arguments', 'update 需要 node.id')
           const existing = store.getNode(projectId, body.id)
           if (existing === undefined) return fail('unknown-node', `节点不存在：${body.id}`)
+          // P4-03：既有节点的结构/契约/范围/human-only 字段只能 orch_propose + 人工审批。
+          for (const field of HUMAN_ONLY_FIELDS) {
+            if (body[field] === undefined) continue
+            if (JSON.stringify(body[field]) === JSON.stringify(existing[field])) continue
+            return fail('needs-human', `既有节点的 ${field} 变更只能通过 orch_propose 提议并人工审批`)
+          }
           const result = await store.putNode({ ...existing, ...body, projectId })
           return result.ok ? { ok: true, data: { node: result.node } } : result
         }
@@ -372,6 +441,82 @@ export function makeToolHandlers({ store, planService: providedPlanService } = {
     },
 
     /**
+     * 影响面预演（P4-03，只读）：不写库，不创建 proposal。
+     *
+     * @param {{projectId?: string, nodeId?: string, change?: {class?: string, fields?: string[], patch?: object}}} args
+     * @param {{cwd: string, sessionId?: string}} workspace
+     */
+    async impact(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const input = isPlainObject(args) ? args : {}
+      const guard = assertProject(input.projectId, current)
+      if (!guard.ok) return guard
+      if (!nonEmptyString(input.nodeId)) return fail('invalid-arguments', 'nodeId 必填')
+      const node = store.getNode(guard.project.id, input.nodeId)
+      if (node === undefined) return fail('unknown-node', `节点不存在：${input.nodeId}`)
+      const change = isPlainObject(input.change) ? input.change : {}
+      const fields = Array.isArray(change.fields)
+        ? change.fields
+        : (isPlainObject(change.patch) ? Object.keys(change.patch) : [])
+      const changeClass = classifyChange({ changeClass: change.class, fields })
+      if (changeClass === null) return fail('invalid-change', '无法识别变更类别；请传 change.class 或 change.fields')
+      const preview = impactPreview(guard.project, node.id, changeClass)
+      return { ok: true, data: preview }
+    },
+
+    /**
+     * 变更提议（P4-03）：只写 proposals，不直接改节点。
+     *
+     * @param {{projectId?: string, nodeId?: string, changeClass?: string, patch?: object, rationale?: string, baseNodeVersion?: number}} args
+     * @param {{cwd: string, sessionId?: string}} workspace
+     */
+    async propose(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const input = isPlainObject(args) ? args : {}
+      const guard = assertProject(input.projectId, current)
+      if (!guard.ok) return guard
+      if (!nonEmptyString(input.nodeId)) return fail('invalid-arguments', 'nodeId 必填')
+      if (!CHANGE_CLASSES.includes(input.changeClass)) return fail('invalid-change', `未知 changeClass：${String(input.changeClass)}`)
+      if (!isPlainObject(input.patch)) return fail('invalid-patch', 'patch 必须是对象')
+      if (Buffer.byteLength(JSON.stringify(input.patch), 'utf8') > PATCH_MAX_BYTES) {
+        return fail('invalid-patch', 'patch 过大（上限 16KiB）')
+      }
+      const node = store.getNode(guard.project.id, input.nodeId)
+      if (node === undefined) return fail('unknown-node', `节点不存在：${input.nodeId}`)
+      if (proposalService === undefined || typeof proposalService.submit !== 'function') {
+        return fail('proposal-service-unavailable', '提议服务不可用')
+      }
+      const created = await proposalService.submit({
+        projectId: guard.project.id,
+        nodeId: node.id,
+        changeClass: input.changeClass,
+        patch: input.patch,
+        rationale: typeof input.rationale === 'string' ? input.rationale : '',
+        ...(Number.isInteger(input.baseNodeVersion) ? { baseNodeVersion: input.baseNodeVersion } : {}),
+        origin: 'node',
+      })
+      if (created.ok !== true) return created
+      const preview = impactPreview(guard.project, node.id, input.changeClass)
+      return {
+        ok: true,
+        data: {
+          proposal: created.proposal,
+          merged: created.merged === true,
+          changeClass: input.changeClass,
+          blastRadius: {
+            nodeCount: preview.nodes.length,
+            impactCount: preview.impactCount,
+            mode: preview.mode,
+            reasons: preview.reasons,
+            nodes: preview.nodes,
+          },
+        },
+      }
+    },
+
+    /**
      * @param {{projectId?: string, mode?: string, project?: object, nodes?: Array<object>, edges?: Array<object>}} args
      * @param {{cwd: string, sessionId?: string}} workspace
      */
@@ -410,11 +555,11 @@ const unknownArgument = (parameters, args) => {
  *   (`exec.agent.session.header.cwd` / `exec.agent.id`); `index.js` supplies it.
  * @returns {object[]} three tool definitions
  */
-export function makeToolDefinitions({ store, workspaceOf, planService } = {}) {
+export function makeToolDefinitions({ store, workspaceOf, planService, proposalService } = {}) {
   if (typeof workspaceOf !== 'function') {
     throw new TypeError('makeToolDefinitions({ workspaceOf }) requires a workspace resolver')
   }
-  const handlers = makeToolHandlers({ store, planService })
+  const handlers = makeToolHandlers({ store, planService, proposalService })
 
   const define = (name, description, parameters, invoke) => ({
     name,
@@ -460,5 +605,9 @@ export function makeToolDefinitions({ store, workspaceOf, planService } = {}) {
       (args, workspace) => handlers.plan(args, workspace)),
     define('orch_submit_result', TOOL_DESCRIPTIONS.submitResult, TOOL_PARAMETERS.submitResult,
       (args, workspace) => handlers.submitResult(args, workspace)),
+    define('orch_impact', TOOL_DESCRIPTIONS.impact, TOOL_PARAMETERS.impact,
+      (args, workspace) => handlers.impact(args, workspace)),
+    define('orch_propose', TOOL_DESCRIPTIONS.propose, TOOL_PARAMETERS.propose,
+      (args, workspace) => handlers.propose(args, workspace)),
   ]
 }

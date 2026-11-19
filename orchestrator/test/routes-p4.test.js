@@ -1,0 +1,117 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { makeRouteHandlers } from '../src/host/routes.js'
+import { createStore } from '../src/host/store.js'
+import { createProposalService } from '../src/host/engine/proposals.js'
+
+// ---------------------------------------------------------------------------
+// P4-03：GET /impact（影响卡数据面）与 POST /proposal（approve/reject/snooze）。
+// ---------------------------------------------------------------------------
+
+function fakeDomain() {
+  const tables = new Map()
+  return {
+    table: (name) => {
+      if (!tables.has(name)) tables.set(name, new Map())
+      const data = tables.get(name)
+      return {
+        get: key => data.get(key),
+        put: (key, value) => data.set(key, value),
+        delete: key => data.delete(key),
+        entries: () => [...data.entries()],
+        keys: () => [...data.keys()],
+      }
+    },
+  }
+}
+
+const readJson = async (response) => response.json()
+
+async function seeded() {
+  const store = createStore(fakeDomain())
+  await store.openProject({
+    id: 'p1', name: '演示', cwd: '/tmp/demo', status: 'running', planVersion: 1, approvedPlanVersion: 1, settings: {},
+  })
+  await store.putNode({ id: 'root', projectId: 'p1', parentId: null, kind: 'project', name: '演示', status: 'ready' })
+  await store.putNode({ id: 'ph', projectId: 'p1', parentId: 'root', kind: 'phase', name: '阶段', status: 'ready' })
+  await store.putNode({
+    id: 't1', projectId: 'p1', parentId: 'ph', kind: 'task', cat: 'contract', name: '契约',
+    status: 'done', scope: ['src/**'], acceptance: ['ok'], version: 2,
+  })
+  await store.putNode({
+    id: 't2', projectId: 'p1', parentId: 'ph', kind: 'task', cat: 'integration', name: '集成',
+    status: 'ready', scope: ['src/integration/**'], acceptance: ['ok'],
+  })
+  await store.putEdge({ id: 'e:t2>t1', projectId: 'p1', from: 't2', to: 't1', type: 'consumes' })
+  const proposalService = createProposalService({ store, now: () => 1_000_000 })
+  return { store, proposalService }
+}
+
+test('GET /impact：影响面 + 待确认提议；缺参/未知节点静态错误', async () => {
+  const { store, proposalService } = await seeded()
+  const handlers = makeRouteHandlers({ store, proposalService })
+  const response = await handlers.impact({
+    url: new URL('http://local/api/orchestrator/impact?projectId=p1&nodeId=t1&changeClass=contract'),
+  })
+  assert.equal(response.status, 200)
+  const body = await readJson(response)
+  assert.equal(body.ok, true)
+  assert.equal(body.data.changeClass, 'contract')
+  assert.equal(body.data.impactCount, 1)
+  assert.equal(body.data.nodes.some((item) => item.nodeId === 't2'), true)
+  assert.equal(body.data.mode, 'human')
+  assert.equal(body.data.pending.count, 0)
+
+  const missing = await handlers.impact({ url: new URL('http://local/api/orchestrator/impact?projectId=p1') })
+  assert.equal(missing.status, 400)
+  const unknown = await handlers.impact({ url: new URL('http://local/api/orchestrator/impact?projectId=p1&nodeId=nope') })
+  assert.equal(unknown.status, 404)
+})
+
+test('POST /proposal：approve/reject/snooze + stale-view/unknown/invalid 静态映射', async () => {
+  const { store, proposalService } = await seeded()
+  const handlers = makeRouteHandlers({ store, proposalService })
+  const created = await proposalService.submit({
+    projectId: 'p1', nodeId: 't1', changeClass: 'contract', patch: { freezeState: 'pending' }, rationale: '加字段',
+  })
+  const proposalId = created.proposal.proposalId
+
+  const stale = await handlers.proposal({
+    body: { action: 'approve', proposalId, expectedVersion: 1 },
+  })
+  assert.equal(stale.status, 409)
+  assert.equal((await readJson(stale)).code, 'stale-view')
+
+  const approved = await handlers.proposal({
+    body: { action: 'approve', proposalId, expectedVersion: 2 },
+  })
+  assert.equal(approved.status, 200)
+  assert.equal((await readJson(approved)).data.proposal.status, 'approved')
+
+  const again = await handlers.proposal({ body: { action: 'approve', proposalId } })
+  assert.equal(again.status, 409)
+
+  const missing = await handlers.proposal({ body: { action: 'approve', proposalId: 'nope' } })
+  assert.equal(missing.status, 404)
+  const badAction = await handlers.proposal({ body: { action: 'explode', proposalId } })
+  assert.equal(badAction.status, 400)
+  const noService = makeRouteHandlers({ store })
+  const unavailable = await noService.proposal({ body: { action: 'approve', proposalId } })
+  assert.equal(unavailable.status, 503)
+})
+
+test('POST /proposal：reject 保留理由；snooze 可带 until', async () => {
+  const { store, proposalService } = await seeded()
+  const handlers = makeRouteHandlers({ store, proposalService })
+  const a = await proposalService.submit({ projectId: 'p1', nodeId: 't1', changeClass: 'spec', patch: { intent: 'x' } })
+  const rejected = await handlers.proposal({ body: { action: 'reject', proposalId: a.proposal.proposalId, reason: '不需要' } })
+  assert.equal(rejected.status, 200)
+  const rejectedBody = await readJson(rejected)
+  assert.equal(rejectedBody.data.proposal.status, 'rejected')
+  assert.equal(rejectedBody.data.proposal.decisionNote, '不需要')
+
+  const b = await proposalService.submit({ projectId: 'p1', nodeId: 't1', changeClass: 'scope', patch: { scope: ['src/**'] } })
+  const snoozed = await handlers.proposal({ body: { action: 'snooze', proposalId: b.proposal.proposalId, until: 2_000_000 } })
+  assert.equal(snoozed.status, 200)
+  assert.equal((await readJson(snoozed)).data.proposal.snoozedUntil, 2_000_000)
+})
