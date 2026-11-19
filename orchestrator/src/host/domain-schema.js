@@ -24,6 +24,7 @@
  *   edges         key = `${projectId}/${edgeId}`     value = EDGE_SCHEMA.parse().value
  *   attempts      key = `${projectId}/${nodeId}/${attemptNo}` value = ATTEMPT_SCHEMA.parse().value
  *   notifications key = `${projectId}/${dedupeKey}`  value = NOTIFICATION_SCHEMA.parse().value
+ *   proposals     key = proposalId                   value = PROPOSAL_SCHEMA.parse().value
  *   meta          key = 'write:seq'                  value = a bare number (see below)
  *
  * `store.js` only knows the four tables through `domain.table(name)`; the
@@ -34,13 +35,13 @@
 import { NODE_KINDS, NODE_STATUSES } from './domain.js'
 
 export const DOMAIN_NAME = 'orchestrator'
-/** P3-01：v2 = P3 执行引擎的持久字段与 attempts/notifications 表。 */
-export const DOMAIN_VERSION = 2
-/** v1 记录（没有 P3 字段、没有新表）必须仍可打开；新表由 backend 初始化为空。 */
-export const COMPATIBLE_VERSIONS = Object.freeze([1])
+/** P4-02：v3 = 影响传播的 proposals 表（P3-01 的 v2 已含 attempts/notifications）。 */
+export const DOMAIN_VERSION = 3
+/** v1/v2 记录必须仍可打开；新表由 backend 初始化为空。 */
+export const COMPATIBLE_VERSIONS = Object.freeze([1, 2])
 
 /** Declared table names, in declaration order. */
-export const TABLE_NAMES = Object.freeze(['projects', 'nodes', 'edges', 'attempts', 'notifications', 'meta'])
+export const TABLE_NAMES = Object.freeze(['projects', 'nodes', 'edges', 'attempts', 'notifications', 'proposals', 'meta'])
 
 const EDGE_TYPES = Object.freeze(['depends', 'informs', 'blocks', 'verifies', 'consumes'])
 const NODE_KIND_NAMES = Object.freeze([...NODE_KINDS])
@@ -58,7 +59,7 @@ const NODE_STATUS_NAMES = Object.freeze([...NODE_STATUSES])
  * rather than serving a half record.
  *
  * @param {{z: object}} deps the host zod namespace (`import { z } from 'zod'`)
- * @returns {{projectValueSchema: object, nodeValueSchema: object, edgeValueSchema: object, attemptValueSchema: object, notificationValueSchema: object, metaValueSchema: object}}
+ * @returns {{projectValueSchema: object, nodeValueSchema: object, edgeValueSchema: object, attemptValueSchema: object, notificationValueSchema: object, proposalValueSchema: object, metaValueSchema: object}}
  */
 export function buildValueSchemas({ z } = {}) {
   if (z === null || typeof z !== 'object' || typeof z.looseObject !== 'function') {
@@ -188,6 +189,16 @@ export function buildValueSchemas({ z } = {}) {
       message: z.string(),
       createdAt: z.number(),
     }),
+    // P4-02：影响传播提议（spec §9.5），键 proposalId。状态/类别用 string 容忍未来取值。
+    proposalValueSchema: z.looseObject({
+      proposalId: z.string().min(1),
+      projectId: z.string().min(1),
+      nodeId: z.string().min(1),
+      changeClass: z.string().min(1),
+      status: z.string().min(1),
+      createdAt: z.number(),
+      updatedAt: z.number(),
+    }),
     // `store.js` records the write sequence as a BARE NUMBER
     // (`meta.put('write:seq', n + 1)`). The brief sketched `{ seq: z.number() }`;
     // declaring only that object would make the domain unopenable
@@ -228,6 +239,7 @@ export function buildDomainSpec({ z, defineDomain, schemas } = {}) {
       edges: { valueSchema: built.edgeValueSchema },
       attempts: { valueSchema: built.attemptValueSchema },
       notifications: { valueSchema: built.notificationValueSchema },
+      proposals: { valueSchema: built.proposalValueSchema },
       meta: { valueSchema: built.metaValueSchema },
     },
   })

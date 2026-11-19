@@ -229,6 +229,54 @@ export const NODE_SCHEMA = {
   },
 }
 
+/** 提议状态（spec §9.5）。snoozed 仍属于「未决」，过期清理不淘汰。 */
+export const PROPOSAL_STATUSES = Object.freeze(['pending', 'approved', 'rejected', 'expired', 'snoozed', 'superseded'])
+/** 提议可表达的变更类别（spec §9.1）。 */
+export const PROPOSAL_CHANGE_CLASSES = Object.freeze(['spec', 'contract', 'structure', 'scope', 'impl', 'evidence'])
+/** 提议默认有效期：24h（spec §9.4）。 */
+export const PROPOSAL_TTL_MS = 24 * 60 * 60 * 1000
+
+/**
+ * 提议记录（spec §9.5）。`pending/snoozed` 不淘汰；终态每项目有界保留。
+ * patch 大小上限由工具层（P4-03）限制，这里只保证形状。
+ */
+export const PROPOSAL_SCHEMA = {
+  parse(value) {
+    if (!isObject(value)) return fail('invalid-proposal', 'proposal 必须是对象')
+    if (!nonEmpty(value.proposalId)) return fail('invalid-proposal', 'proposal.proposalId 必填')
+    if (!nonEmpty(value.projectId)) return fail('invalid-proposal', 'proposal.projectId 必填')
+    if (!nonEmpty(value.nodeId)) return fail('invalid-proposal', 'proposal.nodeId 必填')
+    if (!PROPOSAL_CHANGE_CLASSES.includes(value.changeClass)) {
+      return fail('invalid-proposal', `未知 changeClass：${String(value.changeClass)}`)
+    }
+    const status = value.status === undefined ? 'pending' : value.status
+    if (!PROPOSAL_STATUSES.includes(status)) return fail('invalid-proposal', `未知 proposal.status：${String(status)}`)
+    const createdAt = Number.isFinite(value.createdAt) ? value.createdAt : Date.now()
+    return {
+      ok: true,
+      value: {
+        proposalId: value.proposalId,
+        projectId: value.projectId,
+        nodeId: value.nodeId,
+        changeClass: value.changeClass,
+        patch: isObject(value.patch) ? value.patch : null,
+        rationale: typeof value.rationale === 'string' ? value.rationale.slice(0, 2000) : '',
+        baseNodeVersion: Number.isInteger(value.baseNodeVersion) && value.baseNodeVersion > 0 ? value.baseNodeVersion : null,
+        basePlanVersion: Number.isInteger(value.basePlanVersion) && value.basePlanVersion > 0 ? value.basePlanVersion : null,
+        origin: typeof value.origin === 'string' ? value.origin.slice(0, 40) : 'agent',
+        status,
+        snoozedUntil: Number.isFinite(value.snoozedUntil) ? value.snoozedUntil : null,
+        decidedBy: nonEmpty(value.decidedBy) ? value.decidedBy : null,
+        decidedAt: Number.isFinite(value.decidedAt) ? value.decidedAt : null,
+        decisionNote: typeof value.decisionNote === 'string' ? value.decisionNote.slice(0, 2000) : '',
+        expiresAt: Number.isFinite(value.expiresAt) ? value.expiresAt : createdAt + PROPOSAL_TTL_MS,
+        createdAt,
+        updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : createdAt,
+      },
+    }
+  },
+}
+
 export const EDGE_SCHEMA = {
   parse(value) {
     if (!isObject(value)) return fail('invalid-edge', 'edge 必须是对象')

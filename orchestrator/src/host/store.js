@@ -4,6 +4,7 @@ import {
   EDGE_SCHEMA,
   NODE_SCHEMA,
   NOTIFICATION_SCHEMA,
+  PROPOSAL_SCHEMA,
   PROJECT_SCHEMA,
   validateGraph,
 } from './domain.js'
@@ -13,6 +14,8 @@ import { evaluateTransition, transitionNode } from './engine/state.js'
 export const ATTEMPT_FULL_KEEP = 5
 /** 每项目保留的通知条数（spec §12.1）。 */
 export const NOTIFICATION_LIMIT = 2000
+/** 每项目保留的终态提议条数（spec §12.1；pending/snoozed 不淘汰）。 */
+export const PROPOSAL_TERMINAL_KEEP = 500
 /** 摘要化后 result.summary 的最大字符数（spec §5.5：结果摘要 ≤4000 字）。 */
 export const RESULT_SUMMARY_MAX = 4000
 /** 摘要化后 result.changedFiles 的最大条数（有界保留，避免摘要仍无界）。 */
@@ -40,6 +43,9 @@ export function createStore(domain, options = {}) {
   const notificationLimit = Number.isInteger(options?.notificationLimit) && options.notificationLimit > 0
     ? options.notificationLimit
     : NOTIFICATION_LIMIT
+  const proposalTerminalKeep = Number.isInteger(options?.proposalTerminalKeep) && options.proposalTerminalKeep > 0
+    ? options.proposalTerminalKeep
+    : PROPOSAL_TERMINAL_KEEP
 
   // 真实 storageDomain 契约（dsh-storage-domain@0.2.2-rc.2）：
   //  - get/entries/keys 同步，但 entries() 返回「单次迭代器」（消费一次即尽，不是数组）；
@@ -60,6 +66,7 @@ export function createStore(domain, options = {}) {
   // P3-01：v2 新表。v1 文件打开时 backend 已把它们初始化为空表。
   const attempts = domain.table('attempts')
   const notifications = domain.table('notifications')
+  const proposals = domain.table('proposals')
   // meta 表在真实 storageDomain 里可能尚未注册（table('meta') 会 throw）。
   // write:seq 只是观测用序号：meta 不可用则整体跳过，store 其余功能不受影响。
   let meta = null
@@ -102,6 +109,13 @@ export function createStore(domain, options = {}) {
     .filter(notice => notice.projectId === projectId)
     .sort((a, b) => a.createdAt - b.createdAt || a.dedupeKey.localeCompare(b.dedupeKey))
   const getNotification = (projectId, dedupeKey) => notifications.get(notificationKey(projectId, dedupeKey))
+  // P4-02：proposals 读路径（pending/snoozed 与终态同一表；按 createdAt 稳定排序）。
+  const listProposals = (projectId, filter = {}) => rows(proposals)
+    .map(([, value]) => value)
+    .filter((proposal) => proposal.projectId === projectId
+      && (filter?.status === undefined || proposal.status === filter.status))
+    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.proposalId.localeCompare(b.proposalId))
+  const getProposal = (proposalId) => proposals.get(proposalId)
 
   const bumpWriteSeq = async () => {
     if (meta === null) return
@@ -397,6 +411,59 @@ export function createStore(domain, options = {}) {
   }
 
   // -------------------------------------------------------------------------
+  // P4-02：proposals（pending/snoozed 不淘汰；终态每项目有界保留）
+  // -------------------------------------------------------------------------
+
+  /** 终态提议按 decidedAt/updatedAt 新→旧保留 N 条，pening/snoozed 永不淘汰。 */
+  const retainProposals = async (projectId) => {
+    const terminal = listProposals(projectId)
+      .filter((proposal) => proposal.status !== 'pending' && proposal.status !== 'snoozed')
+      .sort((a, b) => (b.decidedAt ?? b.updatedAt ?? b.createdAt ?? 0) - (a.decidedAt ?? a.updatedAt ?? a.createdAt ?? 0)
+        || b.proposalId.localeCompare(a.proposalId))
+    let evicted = 0
+    for (const proposal of terminal.slice(proposalTerminalKeep)) {
+      await proposals.delete(proposal.proposalId)
+      evicted += 1
+    }
+    return evicted
+  }
+
+  /**
+   * 写/更新一条提议（P4-02）。同 proposalId 更新保留 createdAt；未知项目/节点拒绝。
+   */
+  async function putProposal(input) {
+    const parsed = PROPOSAL_SCHEMA.parse(input)
+    if (!parsed.ok) return parsed
+    return withWrite(async () => {
+      if (getProject(parsed.value.projectId) === undefined) {
+        return fail('unknown-project', `项目不存在：${parsed.value.projectId}`)
+      }
+      if (getNode(parsed.value.projectId, parsed.value.nodeId) === undefined) {
+        return fail('unknown-node', `节点不存在：${parsed.value.nodeId}`)
+      }
+      const existing = getProposal(parsed.value.proposalId)
+      const next = {
+        ...parsed.value,
+        createdAt: existing === undefined ? parsed.value.createdAt : existing.createdAt,
+        updatedAt: Date.now(),
+      }
+      try {
+        await proposals.put(next.proposalId, next)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      let evicted = 0
+      try {
+        evicted = await retainProposals(next.projectId)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, proposal: next, evicted }
+    })
+  }
+
+  // -------------------------------------------------------------------------
   // P3-01：notifications outbox（同 dedupeKey 去重；每项目有界保留）
   // -------------------------------------------------------------------------
 
@@ -533,6 +600,7 @@ export function createStore(domain, options = {}) {
     putEdge, listEdges, setNodeCollapsed, setNodeChat, setNodeActiveSession, setNodeStalled,
     putAttempt, getAttempt, listAttempts, getActiveAttemptBySession, setAttemptClaim,
     putNotification, getNotification, listNotifications, ackNotification,
+    putProposal, getProposal, listProposals,
     transition,
     health: () => ({
       openedAt,
@@ -540,6 +608,7 @@ export function createStore(domain, options = {}) {
       nodes: rows(nodes).length,
       attempts: rows(attempts).length,
       notifications: rows(notifications).length,
+      proposals: rows(proposals).length,
     }),
   }
 }

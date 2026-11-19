@@ -34,6 +34,7 @@
 | `src/host/engine/controller.js` | 引擎控制面（P3-13）：`start/pause/resume/stop/step/continue` + `snapshot`；授权（not-driver）、start 时重启对账、2s tick 单飞、按节点派发 `runNode`、stop abort 不销毁会话、节点 blocked(stopped)、项目 paused(stopped) | 依赖注入（schedulerOf/runNode/abortNode/reconcile/authorize/onTick） |
 | `src/host/engine/turn-port.js` | 宿主 turn 端口（P3-13）：`subagents.sendMessage` 投递 + 轮询 `attempt.claimedAt` 等 claim；超时/中止折成带 code 异常；abort 走 `subagents.interrupt`（ancestor） | 无会话事件时的最小可靠闭环 |
 | `src/host/engine/host-engine.js` | 宿主装配（P3-13）：把 openSession/agents/subagents/ensureDriver 接成 controller 的端口（schedulerOf、runWithRetry、governor 预算/熔断、watchdog、notifications、recovery） | index.js 在服务齐备时装配；缺服务时 engine 路由 503 |
+| `src/host/engine/proposals.js` | 提议生命周期（P4-02）：`submit`（同 node+changeClass 的 pending/snoozed 合并）、`decide`（approve/reject + `expectedVersion` → `stale-view`）、`snooze`(2h)/`wakeSnoozed`、`expire`(24h)、`summarize`（节点未决摘要） | 只落 proposals 状态，不改节点；批准后的传播执行属 P4-04 |
 | `src/host/engine/impact.js` | 影响面计算（P4-01）：`classifyChange`（spec/contract/structure/scope/impl/evidence）、`computeImpact`（下游 depends/consumes/verifies 反向 + 子孙；上游祖先+提供方；兄弟同父/同契约；距离去重 + via 原因；首跳 `impactCount`；phase 子树判定）、`decidePropagation`（auto/human/none：契约/跨 phase/running/阈值/结构删减/origin=propagation） | 纯计算不写库；convention 边待 P5 存储升级，兄弟暂以「同契约消费者」近似 |
 | `src/host/tools.js` | `orch_project` / `orch_node` / `orch_status` / `orch_scan` / `orch_plan` / `orch_submit_result` 定义与纯 handler | 工作区来自 `exec.agent.session.header.cwd`；未知参数/字段自行拒绝（宿主普通注册不预校验）；`chat*` 与 `activeSessionId/lastAttemptId` 从节点写入口剥离；`orch_node` 拒绝终态（`done/failed/cancelled`），`orch_submit_result` 按「当前会话的进行中 attempt」绑定 claim |
 | `src/host/plan.js` | P2 计划服务：工作区画像、v0.5 计划校验/落库、planVersion、`sys:plan-approval-v*` 门禁、approve/reject 状态机 | 审批动作 human-only；校验失败零写入；merge 模式 |
@@ -91,7 +92,7 @@ GET /api/orchestrator/state?projectId=[&sessionId]
 
 ## 3. 存储域
 
-- 域：`storageDomain` 名 `orchestrator`，**version `2`**（`compatibleVersions:[1]`，v1 文件直接打开；首次写入后文件头升为 2）；存储介质由宿主 `storageDomain` 管理（desktop 下为 `~/.dsh/storages/orchestrator.json`；域数据目录权限由宿主保证，不在插件内另建文件）。
+- 域：`storageDomain` 名 `orchestrator`，**version `3`**（`compatibleVersions:[1,2]`，v1/v2 文件直接打开；首次写入后文件头升为 3）；存储介质由宿主 `storageDomain` 管理（desktop 下为 `~/.dsh/storages/orchestrator.json`；域数据目录权限由宿主保证，不在插件内另建文件）。
 - 表（key → value）：
 
 | 表 | key | value |
@@ -101,6 +102,7 @@ GET /api/orchestrator/state?projectId=[&sessionId]
 | `edges` | `${projectId}/${edgeId}` | `{id,projectId,from,to,type}`，`type ∈ depends/informs/blocks/verifies/consumes` |
 | `attempts` | `${projectId}/${nodeId}/${attemptNo}` | attempt 记录（spec §5.5）；每节点最近 5 次保留完整证据，更早的 `retention:'summary'`（证据只剩 `baselineId`、result 摘要 ≤4000 字/≤200 文件） |
 | `notifications` | `${projectId}/${dedupeKey}` | 通知 outbox（`deliveredAt/ackedAt`）；同 dedupeKey upsert，每项目 2000 条上限，超限先淘汰已 ack → 已投递 → 最旧 pending |
+| `proposals` | `proposalId` | 影响提议（P4-02，spec §9.5）：pending/snoozed 不淘汰，终态每项目 500 条有界保留 |
 | `meta` | `write:seq` | 裸数字（观测用；表可能未注册，缺失不影响业务） |
 
 - 写路径：`store.js` 是所有写入的唯一入口；每个写操作在 `withWrite` 队列内「读当前图 → 合并待写 → `validateGraph` → `put`」，避免并发写各自基于旧快照通过校验。attempt 同 `(nodeId,attemptNo)` 只允许同 `attemptId` 更新（开始/结束两次写），换 id 返回 `attempt-conflict`。
@@ -161,7 +163,7 @@ spec §11.16 的 `orchestrator:selection/panel/theme` CustomEvent **P1 未实现
 
 > 完整任务拆分：`docs/superpowers/plans/2026-11-19-orchestrator-p3-execution-engine-plan.md`。
 
-P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 与详情审批动作。P2.5 已完成：全局项目总览、跨工作区项目列表、无会话新建/进入项目、`session/ensure` 驱动的普通 Conversation 节点对话。P3-01–P3-15 已完成（P3A/P3B/P3C + P3D；离线端到端验收通过，真机清单见 P3 验收报告）。P4 已开始（P4-01 影响面计算）：存储 v2（attempt/通知表 + 有界保留、节点/项目执行字段）、确定性状态机（迁移表 + 三键 CAS + 迟到/幂等）、基线证据（纯 Node 快照/比对，不调 git）、checks runner（cmd/glob/file + env 净化 + 超时 + 输出截断）、调度骨架（就绪/波次/容量/scope 冲突/租约门禁 + 单飞 tick，只写 queued）、attempt 执行器（会话/prompt/claim/验收/证据三绑定，端口注入可离线测）、claim 工具（`orch_submit_result` 会话绑定 + `orch_node` 终态拒绝）、验收/continuation（加权阈值 + 同会话 ≤5 轮 + 耗尽 awaiting-human + 谎报拆穿）、崩溃重试（失败码分类、初次+3、同会话优先/retry-new-session、耗尽 failed(crash)）、停滞看门狗（20min stalled 派生 + ping/升级 + 永不 failed）、预算/熔断/租约（三层预算 + reserve/settle + paused(budget-exhausted)、连续失败熔断 + paused(breaker)、30s/90s 驱动租约 + not-driver）、通知/恢复（outbox dedupe + 2/min 限流、重启对账 interrupted + 幂等恢复 + 孤儿门禁）、引擎控制面（start/pause/resume/stop/step/continue + snapshot 路由，驱动租约授权，2s tick 单飞，stop abort 不销毁会话）、UI 执行面（画布 2s/10s 轮询、暂停/停止/继续接真实引擎、详情 attempt/证据/预算、运行态 modechip）、离线端到端验收（3 波/continuation/crash/越界/预算/重载；修复批准后容器 draft、越界未阻断两个真实缺陷）。剩余：
+P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 与详情审批动作。P2.5 已完成：全局项目总览、跨工作区项目列表、无会话新建/进入项目、`session/ensure` 驱动的普通 Conversation 节点对话。P3-01–P3-15 已完成（P3A/P3B/P3C + P3D；离线端到端验收通过，真机清单见 P3 验收报告）。P4 已开始（P4-01 影响面、P4-02 proposals 存储/生命周期）：存储 v2（attempt/通知表 + 有界保留、节点/项目执行字段）、确定性状态机（迁移表 + 三键 CAS + 迟到/幂等）、基线证据（纯 Node 快照/比对，不调 git）、checks runner（cmd/glob/file + env 净化 + 超时 + 输出截断）、调度骨架（就绪/波次/容量/scope 冲突/租约门禁 + 单飞 tick，只写 queued）、attempt 执行器（会话/prompt/claim/验收/证据三绑定，端口注入可离线测）、claim 工具（`orch_submit_result` 会话绑定 + `orch_node` 终态拒绝）、验收/continuation（加权阈值 + 同会话 ≤5 轮 + 耗尽 awaiting-human + 谎报拆穿）、崩溃重试（失败码分类、初次+3、同会话优先/retry-new-session、耗尽 failed(crash)）、停滞看门狗（20min stalled 派生 + ping/升级 + 永不 failed）、预算/熔断/租约（三层预算 + reserve/settle + paused(budget-exhausted)、连续失败熔断 + paused(breaker)、30s/90s 驱动租约 + not-driver）、通知/恢复（outbox dedupe + 2/min 限流、重启对账 interrupted + 幂等恢复 + 孤儿门禁）、引擎控制面（start/pause/resume/stop/step/continue + snapshot 路由，驱动租约授权，2s tick 单飞，stop abort 不销毁会话）、UI 执行面（画布 2s/10s 轮询、暂停/停止/继续接真实引擎、详情 attempt/证据/预算、运行态 modechip）、离线端到端验收（3 波/continuation/crash/越界/预算/重载；修复批准后容器 draft、越界未阻断两个真实缺陷）。剩余：
 
 1. **真机验收（P3-15 剩余）**：按 `docs/superpowers/plans/2026-11-19-orchestrator-p3-acceptance-report.md` §3 清单跑真实模型 turn（需重载插件）。
 4. **事件**：host `agent/created`/`session/event`/`agent/disposed` 注册节点会话与线程/attempt 绑定；`systemPrompt.section/context` 注入驱动会话 playbook 与节点上下文；`subagents.sendMessage` 唤醒；`tokenMeter.measure` 结算预算。

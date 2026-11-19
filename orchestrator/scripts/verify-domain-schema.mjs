@@ -172,6 +172,19 @@ const attemptRecord = {
   retention: 'full',
 }
 
+/** P4-02：影响提议记录（键 proposalId）。 */
+const proposalRecord = {
+  proposalId: 'prop-1',
+  projectId: 'proj-ab12-1',
+  nodeId: 'root',
+  changeClass: 'contract',
+  patch: { freezeState: 'pending' },
+  rationale: '接口加字段',
+  status: 'pending',
+  createdAt: 1793994000000,
+  updatedAt: 1793994000000,
+}
+
 /** P3-01：通知 outbox 记录（键 `${projectId}/${dedupeKey}`）。 */
 const notificationRecord = {
   dedupeKey: 'awaiting:root:gate',
@@ -197,15 +210,15 @@ const spec = buildDomainSpec({ z, defineDomain, schemas })
 
 check('domain spec: name/version/tables', () => {
   assert.equal(spec.name, 'orchestrator')
-  assert.equal(spec.version, 2)
-  assert.deepEqual(Object.keys(spec.tables).sort(), ['attempts', 'edges', 'meta', 'nodes', 'notifications', 'projects'])
+  assert.equal(spec.version, 3)
+  assert.deepEqual(Object.keys(spec.tables).sort(), ['attempts', 'edges', 'meta', 'nodes', 'notifications', 'projects', 'proposals'])
   for (const name of Object.keys(spec.tables)) {
     assert.equal(typeof spec.tables[name].valueSchema?.parse, 'function', `${name}.valueSchema.parse must exist`)
   }
 })
 
-check('domain spec accepts v1 files (compatibleVersions)', () => {
-  assert.deepEqual([...(spec.compatibleVersions ?? [])], [1])
+check('domain spec accepts v1/v2 files (compatibleVersions)', () => {
+  assert.deepEqual([...(spec.compatibleVersions ?? [])], [1, 2])
 })
 
 check('defineDomain accepts the spec', () => {
@@ -325,6 +338,17 @@ check('notification record parses and rejects a broken key', () => {
   void dedupeKey
   expectRejected(notification, withoutKey, 'notification without dedupeKey')
   expectRejected(notification, { ...notificationRecord, kind: '' }, 'empty notification kind')
+})
+
+check('proposal record parses and rejects a broken shape', () => {
+  const proposal = spec.tables.proposals.valueSchema
+  assert.deepEqual(proposal.parse(proposalRecord), proposalRecord)
+  const { proposalId, ...withoutId } = proposalRecord
+  void proposalId
+  expectRejected(proposal, withoutId, 'proposal without proposalId')
+  expectRejected(proposal, { ...proposalRecord, changeClass: '' }, 'empty changeClass')
+  expectRejected(proposal, { ...proposalRecord, status: '' }, 'empty status')
+  assert.equal(proposal.parse({ ...proposalRecord, status: 'snoozed' }).status, 'snoozed')
 })
 
 check('meta schema accepts the store write sequence', () => {
