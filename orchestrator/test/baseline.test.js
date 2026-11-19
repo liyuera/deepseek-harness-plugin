@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { baseline, compare } from '../scripts/baseline-probe.mjs'
+import { baseline, compare } from '../src/host/engine/baseline.js'
 
 const created = []
 
@@ -206,4 +206,49 @@ test('baselineId 是排序清单 sha256，且不写 index / 不改变仓库状�
   await writeFile(join(dir, 'b.txt'), 'b\n')
   const b3 = await baseline({ cwd: dir })
   assert.notEqual(b3.baselineId, b1.baselineId)
+})
+
+test('未改动时返回空 diff', async () => {
+  const dir = await repo()
+  const b = await baseline({ cwd: dir })
+  const d = await compare({ cwd: dir, baseline: b, scope: ['**'] })
+  assert.deepEqual(d.files, [])
+  assert.deepEqual(d.deleted, [])
+  assert.deepEqual(d.outOfScope, [])
+  assert.deepEqual(d.diffStat, { added: 0, modified: 0, deleted: 0 })
+  assert.equal(d.gitConfigChanged, false)
+})
+
+test('删除 scope 内文件归到 deleted，不算写入 files', async () => {
+  const dir = await repo()
+  const b = await baseline({ cwd: dir })
+  await rm(join(dir, 'a.txt'))
+  const d = await compare({ cwd: dir, baseline: b, scope: ['a.txt'] })
+  assert.deepEqual(d.files, [])
+  assert.deepEqual(d.deleted, ['a.txt'])
+  assert.deepEqual(d.outOfScope, [])
+  assert.deepEqual(d.diffStat, { added: 0, modified: 0, deleted: 1 })
+})
+
+test('范围外删除进 outOfScope，diffStat 仍记 deleted', async () => {
+  const dir = await repo()
+  const b = await baseline({ cwd: dir })
+  await writeFile(join(dir, 'other.txt'), 'o\n')
+  await rm(join(dir, 'a.txt'))
+  const d = await compare({ cwd: dir, baseline: b, scope: ['other.txt'] })
+  assert.deepEqual(d.files, ['other.txt'])
+  assert.deepEqual(d.deleted, [])
+  assert.deepEqual(d.outOfScope, ['a.txt'])
+  assert.deepEqual(d.diffStat, { added: 1, modified: 0, deleted: 1 })
+})
+
+test('scope 支持 ? 单字符通配', async () => {
+  const dir = await repo()
+  const b = await baseline({ cwd: dir })
+  await writeFile(join(dir, 'a1.txt'), '1\n')
+  await writeFile(join(dir, 'a10.txt'), '10\n')
+  await writeFile(join(dir, 'b1.txt'), 'b\n')
+  const d = await compare({ cwd: dir, baseline: b, scope: ['a?.txt'] })
+  assert.deepEqual(d.files, ['a1.txt'])
+  assert.deepEqual(d.outOfScope, ['a10.txt', 'b1.txt'])
 })

@@ -94,7 +94,7 @@ cd orchestrator
 npm test                      # node --test test/*.test.js（纯逻辑 + client stub + 源码守卫）
 node --check index.js         # host 语法
 node --check client.js        # client 语法
-npm run baseline              # P0 基线证据冒烟（scripts/baseline-probe.mjs）
+npm run baseline              # 基线证据模块可加载性冒烟（实现已迁到 src/host/engine/baseline.js）
 ```
 
 `node scripts/verify-domain-schema.mjs` 是 Electron-as-node 的 domain schema 校验器（用运行中 app.asar 的 zod/defineDomain 重建 spec），发布前可跑。
@@ -102,7 +102,7 @@ npm run baseline              # P0 基线证据冒烟（scripts/baseline-probe.m
 ## 限制（P1 已知边界）
 
 - **全局入口的边界**：项目按 workspace cwd 绑定；新建项目只能选 host 已注册的工作区（不提供任意目录输入）。节点「对话」在没有同工作区 on-screen 会话时会自动创建一个普通驱动会话（可能在侧栏出现一条会话记录），这是为了不让节点对话重新耦合回「先开会话」。
-- **无执行引擎**：P3-01/P3-02 已落存储 v2（attempt/通知表、有界保留）与确定性状态机（迁移表 + 三键 CAS），但**仍不派发、不调度、不跑验收命令**；状态迁移目前只有内部 API（还没有 engine 路由/UI 动作），详情里的「最近执行/证据」仍是稳定占位。
+- **无执行引擎**：P3-01/P3-02/P3-03 已落存储 v2（attempt/通知表、有界保留）、确定性状态机（迁移表 + 三键 CAS）与基线证据（纯 Node 快照/比对，不调 git），但**仍不派发、不调度、不跑验收命令**；状态迁移/证据采集目前只有内部模块（还没有 engine 路由/UI 动作），详情里的「最近执行/证据」仍是稳定占位。
 - **审批（P2 已接）**：详情审批面走 `POST /api/orchestrator/action`（approve-plan / reject-plan，带 `expectedVersion=planVersion`），成功后刷新 state；计划/门禁之外的暂停/停止项目按钮仍是占位反馈。
 - **选中不持久化**：选中节点只在内存；刷新/关闭主面板后重新选节点继续聊。折叠/拖拽位置也不入库。
 - **原型拷贝需同步**：画布 stage 模板/CSS 与 `docs/superpowers/mocks/orchestrator-ui.html`（v0.4 冻结）同源，改原型需同步 `client.js`；`src/shared/*` 在 `client.js` 里是逐字内联副本，改 shared 忘记同步会让 `test/client-drift.test.js` / `test/ax-contract.test.js` 变红。
