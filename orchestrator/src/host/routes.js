@@ -335,7 +335,8 @@ export function makeRouteHandlers({
         return staticError(500, 'internal-error', '编排台服务内部错误')
       }
       if (prompted === null || prompted === undefined || prompted.ok !== true) {
-        return staticError(503, 'prompt-failed', '规划会话暂时不可用')
+        const detail = typeof prompted?.detail === 'string' && prompted.detail !== '' ? prompted.detail : ''
+        return staticError(503, 'prompt-failed', detail === '' ? '规划会话暂时不可用' : `规划会话暂时不可用（${detail}）`)
       }
       return ok({ driverSessionId: ensured.sessionId })
     },

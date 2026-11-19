@@ -5199,11 +5199,24 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
     /** 项目总览：按工作区分组；卡片显示节点/完成/待人工统计与更新时间。 */
     function ProjectHub({ data, creating, createBusy, createError, onStartCreate, onCancelCreate, onCreate, onOpenProject, onRefresh }) {
       const groups = groupProjects(data.projects, data.workspaces)
+      // 注册表暂时为空时，至少用已有项目 cwd 作为可选工作区，避免表单直接不可用。
+      const workspaceOptions = React.useMemo(() => {
+        if (Array.isArray(data.workspaces) && data.workspaces.length > 0) return data.workspaces
+        const seen = new Set()
+        const options = []
+        for (const project of Array.isArray(data.projects) ? data.projects : []) {
+          if (project === null || typeof project !== 'object' || typeof project.cwd !== 'string' || project.cwd === '') continue
+          if (seen.has(project.cwd)) continue
+          seen.add(project.cwd)
+          options.push({ id: project.cwd, path: project.cwd, title: project.cwd.split('/').filter(Boolean).pop() ?? project.cwd })
+        }
+        return options
+      }, [data.projects, data.workspaces])
       const loading = data.phase === 'loading'
       const error = data.phase === 'error' ? data.error : null
       return h('div', { className: 'orch-hub', 'data-orch-surface': 'hub' },
         creating ? h(NewProjectForm, {
-          workspaces: data.workspaces,
+          workspaces: workspaceOptions,
           busy: createBusy,
           error: createError,
           onSubmit: onCreate,
@@ -5617,6 +5630,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const startCreateProject = React.useCallback(() => {
         setCreatingProject(true)
         setCreateError(null)
+        // 工作区注册表可能晚到/暂时为空，打开表单时重读一次。
+        setReloadToken(value => value + 1)
       }, [])
 
       const cancelCreateProject = React.useCallback(() => {

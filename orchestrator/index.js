@@ -92,8 +92,33 @@ export function apply(ctx) {
               content: [{ type: 'text', text }],
             }, new AbortController().signal)
             return { ok: true }
-          } catch {
-            return { ok: false, code: 'prompt-failed' }
+          } catch (error) {
+            const detail = typeof error?.code === 'string' && error.code !== ''
+              ? error.code
+              : (typeof error?.name === 'string' ? error.name : 'unknown')
+            // Direct host-side Remote admission can be unavailable in some
+            // profiles; fall back to the live Agent's public followup with the
+            // same durable user message shape.
+            let agent
+            try {
+              agent = agents?.get?.(sessionId)
+            } catch {
+              agent = undefined
+            }
+            if (agent?.session !== undefined && typeof agent.followup === 'function') {
+              try {
+                agent.followup({
+                  id: randomUUID(),
+                  role: 'user',
+                  content: [{ type: 'text', text }],
+                  source: { kind: 'user', rpcId: randomUUID() },
+                })
+                return { ok: true, fallback: 'followup' }
+              } catch {
+                /* fall through to the original static error */
+              }
+            }
+            return { ok: false, code: 'prompt-failed', detail }
           }
         }
 
