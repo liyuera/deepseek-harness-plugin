@@ -214,3 +214,31 @@ test('runChecks 汇总逐项结果（简单 all-pass）', async () => {
   assert.equal(mixed.ok, false)
   assert.deepEqual(mixed.results.map((result) => result.ok), [true, false])
 })
+
+test('check kind 兼容：kind:"command" / kind:"cmd" / type:"cmd" 都能执行', async () => {
+  const { mkdtemp } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const cwd = await mkdtemp(join(tmpdir(), 'orch-checks-kind-'))
+  for (const check of [
+    { id: 'a', kind: 'command', command: 'node -e "process.exit(0)"' },
+    { id: 'b', kind: 'cmd', cmd: 'node -e "process.exit(0)"' },
+    { id: 'c', type: 'cmd', cmd: 'node -e "process.exit(0)"' },
+    { id: 'd', kind: 'command', cmd: 'node -e "process.exit(1)"', expectExit: 0 },
+  ]) {
+    const result = await runCheck(check, { cwd })
+    assert.equal(result.id, check.id)
+    assert.equal(result.ok, check.id !== 'd', `${check.id} ok`)
+  }
+})
+
+test('domain 归一化：kind:"command" 的 checks 写入后带 type:"cmd"', async () => {
+  const { NODE_SCHEMA } = await import('../src/host/domain.js')
+  const parsed = NODE_SCHEMA.parse({
+    id: 'n1', projectId: 'p1', kind: 'task', name: 'n',
+    checks: [{ id: 'c1', kind: 'command', command: 'true' }, { id: 'c2', type: 'file', path: 'x' }],
+  })
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.value.checks[0].type, 'cmd')
+  assert.equal(parsed.value.checks[1].type, 'file')
+})

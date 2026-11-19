@@ -106,17 +106,24 @@ export async function runCheck(check, options = {}) {
   }
 
   if (!isRecord(check)) return { ...base, message: 'invalid-check' }
+  // 容忍两种写法：`type`（spec 规范）与 `kind`（计划工具/模型常写 kind:'command'）。
+  const declared = typeof source.type === 'string'
+    ? source.type
+    : (typeof source.kind === 'string' ? source.kind : null)
+  const normalized = declared === 'command' ? 'cmd' : declared
   let result
-  if (source.type === 'cmd') result = await runCmdCheck(source, opts)
-  else if (source.type === 'glob') result = runGlobCheck(source, opts)
-  else if (source.type === 'file') result = await runFileCheck(source, opts)
+  if (normalized === 'cmd') result = await runCmdCheck(source, opts)
+  else if (normalized === 'glob') result = runGlobCheck(source, opts)
+  else if (normalized === 'file') result = await runFileCheck(source, opts)
   else result = { ok: false, message: 'unknown-check-type' }
 
   return { ...base, ...result, ms: Date.now() - started }
 }
 
 async function runCmdCheck(check, options) {
-  if (typeof check.cmd !== 'string' || check.cmd.trim() === '') return { ok: false, message: 'invalid-cmd' }
+  // 兼容 plan 工具/模型写的 `command` 字段。
+  const cmd = typeof check.cmd === 'string' ? check.cmd : (typeof check.command === 'string' ? check.command : '')
+  if (cmd.trim() === '') return { ok: false, message: 'invalid-cmd' }
   const cwd = typeof options.cwd === 'string' && options.cwd !== '' ? options.cwd : process.cwd()
   const env = sanitizeEnv(options.env ?? process.env)
   const timeoutMs = positiveInt(check.timeoutMs)
@@ -124,7 +131,7 @@ async function runCmdCheck(check, options) {
     : positiveInt(options.timeoutMs)
       ? options.timeoutMs
       : DEFAULT_TIMEOUT_MS
-  const outcome = await runCommand(check.cmd, { cwd, env, timeoutMs })
+  const outcome = await runCommand(cmd, { cwd, env, timeoutMs })
   const expectExit = Number.isInteger(check.expectExit) ? check.expectExit : 0
   const ok = outcome.spawnError === undefined
     && outcome.timedOut !== true

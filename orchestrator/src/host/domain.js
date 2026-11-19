@@ -195,7 +195,14 @@ export const NODE_SCHEMA = {
         // v0.5：task 的交付物类别；其它 kind 保持 null（旧 kind 数据也为 null）。
         cat: nonEmpty(value.cat) && TASK_CATS.includes(value.cat) ? value.cat : null,
         readOnly: value.readOnly === true,
-        checks: Array.isArray(value.checks) ? value.checks.filter(isObject) : [],
+        checks: Array.isArray(value.checks)
+          ? value.checks.filter(isObject).map((check) => {
+            if (typeof check.type === 'string' && check.type !== '') return check
+            const kind = typeof check.kind === 'string' ? check.kind : ''
+            const type = kind === 'command' ? 'cmd' : kind
+            return type === '' ? check : { ...check, type }
+          })
+          : [],
         targetNodeId: nonEmpty(value.targetNodeId) ? value.targetNodeId : null,
         waitFor: typeof value.waitFor === 'string' ? value.waitFor : '',
         estimateFiles: Number.isFinite(value.estimateFiles) && value.estimateFiles >= 0 ? value.estimateFiles : null,
