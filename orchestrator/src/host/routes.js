@@ -31,6 +31,10 @@
  *   POST /api/orchestrator/session/ensure          body { projectId } -> { driverSessionId }
  *   POST /api/orchestrator/plan/draft              body { projectId, requirement } -> { driverSessionId }
  *
+ * `plan/draft` uses the injected `ensurePlanner` (a persisted project Session,
+ * cwd=project directory, pinned workspace-write) and `promptSession`; it never
+ * borrows the user's on-screen conversation.
+ *
  * `session/open` delegates creation to the injected `openSession` (Task 4
  * `createNodeSessionService(...).openForNode`); `session/ensure` delegates to
  * `ensureDriver` (index.js: live conversation in the project cwd, or create
@@ -118,6 +122,7 @@ export function makeRouteHandlers({
   planService,
   listWorkspaces = () => [],
   ensureDriver,
+  ensurePlanner,
   promptSession,
 } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
@@ -300,20 +305,25 @@ export function makeRouteHandlers({
       if (found.error !== undefined) return found.error
       const requirement = nonEmptyString(payload.requirement) ? payload.requirement.trim().slice(0, 4000) : ''
       if (requirement === '') return staticError(400, 'invalid-requirement', 'requirement 必填')
-      if (typeof ensureDriver !== 'function') {
-        return staticError(500, 'driver-service-unavailable', '驱动会话服务不可用')
+      if (typeof ensurePlanner !== 'function') {
+        return staticError(500, 'planner-service-unavailable', '项目主控会话服务不可用')
       }
       if (typeof promptSession !== 'function') {
         return staticError(500, 'prompt-service-unavailable', '规划会话服务不可用')
       }
       let ensured
       try {
-        ensured = await ensureDriver(found.project.cwd)
+        ensured = await ensurePlanner(found.project.id)
       } catch {
         return staticError(500, 'internal-error', '编排台服务内部错误')
       }
       if (ensured === null || ensured === undefined || ensured.ok !== true) {
-        return staticError(503, 'driver-unavailable', '项目工作区暂时没有可用会话')
+        const code = typeof ensured?.code === 'string' ? ensured.code : 'planner-unavailable'
+        if (code === 'planner-sandbox-unpinned') {
+          return staticError(503, code, '项目主控会话无法固定 workspace-write')
+        }
+        if (code === 'storage-failed') return staticError(500, code, '项目主控会话写入失败')
+        return staticError(503, 'planner-unavailable', '项目主控会话暂时不可用')
       }
       let prompted
       try {

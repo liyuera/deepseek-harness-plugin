@@ -49,6 +49,10 @@ export const PROJECT_SCHEMA = {
           ? value.approvedPlanVersion
           : null,
         planApprovals: Array.isArray(value.planApprovals) ? value.planApprovals.filter(isObject) : [],
+        plannerSessionId: typeof value.plannerSessionId === 'string' && value.plannerSessionId !== ''
+          ? value.plannerSessionId
+          : null,
+        plannerSandboxPinned: typeof value.plannerSandboxPinned === 'boolean' ? value.plannerSandboxPinned : null,
         settings: isObject(value.settings) ? value.settings : {},
         createdAt: Number.isFinite(value.createdAt) ? value.createdAt : Date.now(),
         updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : Date.now(),

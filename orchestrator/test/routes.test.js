@@ -606,7 +606,7 @@ test('plan/draft ensures a project-workspace driver and queues a plan prompt', a
   const handlers = makeRouteHandlers({
     store,
     lookupWorkspace: (sessionId) => live.get(sessionId),
-    ensureDriver: async (cwd) => ({ ok: true, sessionId: cwd === '/tmp/demo' ? 'driver-plan' : 'wrong' }),
+    ensurePlanner: async (projectId) => ({ ok: true, sessionId: projectId === 'proj-draft' ? 'driver-plan' : 'wrong' }),
     promptSession: async ({ sessionId, text }) => {
       prompts.push({ sessionId, text })
       return { ok: true }
@@ -635,17 +635,17 @@ test('plan/draft ensures a project-workspace driver and queues a plan prompt', a
   const driverDown = makeRouteHandlers({
     store,
     lookupWorkspace: (sessionId) => live.get(sessionId),
-    ensureDriver: async () => ({ ok: false, code: 'driver-unavailable' }),
+    ensurePlanner: async () => ({ ok: false, code: 'planner-unavailable' }),
     promptSession: async () => ({ ok: true }),
   })
   const down = await driverDown.planDraft({ body: { projectId: 'proj-draft', requirement: 'x' } })
   assert.equal(down.status, 503)
-  assert.equal((await down.json()).code, 'driver-unavailable')
+  assert.equal((await down.json()).code, 'planner-unavailable')
 
   const promptDown = makeRouteHandlers({
     store,
     lookupWorkspace: (sessionId) => live.get(sessionId),
-    ensureDriver: async () => ({ ok: true, sessionId: 'driver-plan' }),
+    ensurePlanner: async () => ({ ok: true, sessionId: 'driver-plan' }),
     promptSession: async () => ({ ok: false, code: 'prompt-failed' }),
   })
   const failed = await promptDown.planDraft({ body: { projectId: 'proj-draft', requirement: 'x' } })

@@ -18,6 +18,7 @@
 | `src/host/tools.js` | `orch_project` / `orch_node` / `orch_status` / `orch_scan` / `orch_plan` 定义与纯 handler | 工作区来自 `exec.agent.session.header.cwd`；未知参数/字段自行拒绝（宿主普通注册不预校验）；`chatSessionId/chatParentSessionId/chatSandboxPinned` 从节点写入口剥离 |
 | `src/host/plan.js` | P2 计划服务：工作区画像、v0.5 计划校验/落库、planVersion、`sys:plan-approval-v*` 门禁、approve/reject 状态机 | 审批动作 human-only；校验失败零写入；merge 模式 |
 | `src/host/routes.js` | `makeRouteHandlers`（纯 handler）+ `registerChannelRoutes`（官方 `/api` exact 路由） | JSON object only、≤64KiB；静态错误文本；P2.5 起项目/节点/审批全局可读写，只有 `session/open` 做 driver→workspace 校验 |
+| `src/host/project-agent.js` | `createProjectAgentService`：每项目一个主控 Session；cwd=项目目录（路径等于 workspace 时挂到 workspace），创建/恢复后强制 `sandbox/mode=workspace-write`，把 `plannerSessionId/plannerSandboxPinned` 落库；pin 失败即拒绝使用 | 并发单飞；pin 失败返回 `planner-sandbox-unpinned`；不静默使用未固定会话 |
 | `src/host/driver.js` | `createDriverEnsurer`：项目 workspace 有 live 会话则复用，否则经 `sessionController.create` 建普通会话并轮询到 live；同 cwd 并发单飞；失败统一 `driver-unavailable` | 不抛异常、不泄露异常文本；只接受 cwd，不接受任意请求体 |
 | `src/host/sessions.js` | `createNodeSessionService(...).openForNode`：driver 必须是 live agent；已有 `chatSessionId` 且 parent 匹配则复用；否则 `subagents.startActivation`（provider `spawn`、label `orch-node`、永不过期 signal、prompt 只回 READY）→ 等 child 进 live registry → `session.append('sandbox/mode',{mode:'workspace-write'})` → 落库；并发同 driver+节点用 in-flight map 串行化 | 创建后立即 pin（首轮 confined call 之前），结果 forever 落库（true/false，旧记录 null）；复用分支不硬编码 true；容量错误 409、结构错误 500 |
 
@@ -128,7 +129,7 @@ spec §11.16 的 `orchestrator:selection/panel/theme` CustomEvent **P1 未实现
 | `POST /api/orchestrator/action` | `{action:'approve-plan'|'reject-plan',projectId,expectedVersion,note?,reason?}` | 项目/节点/plan 摘要 |
 | `POST /api/orchestrator/session/open` | `{sessionId,projectId,nodeId}` | `{parentSessionId,childSessionId,mode,created,sandboxPinned}` |
 | `POST /api/orchestrator/session/ensure` | `{projectId}` | `{driverSessionId}` |
-| `POST /api/orchestrator/plan/draft` | `{projectId, requirement}` | `{driverSessionId}`；host 在项目 workspace 的会话中排队规划提示词 |
+| `POST /api/orchestrator/plan/draft` | `{projectId, requirement}` | `{driverSessionId}`；host 确保项目主控 Session（cwd=项目目录 + workspace-write pin）并排队规划提示词 |
 
 ## 6. P3 接入点（P2 之后）
 

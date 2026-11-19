@@ -10,13 +10,17 @@
  *   4. 注册 agent 工具 `orch_project` / `orch_node` / `orch_status`
  *      （`src/host/tools.js`；工作区从 `exec.agent.session.header.cwd` 现取，
  *      不信任工具参数）；
- *   5. 注册官方 `connection.fetch` 八条 exact 路由
+ *   5. 装配每项目主控 Session 服务（`src/host/project-agent.js`）：
+ *      project 持久化 `plannerSessionId`，cwd=项目目录，创建/恢复后 pin
+ *      `workspace-write`；规划按钮和后续 P3 调度都以它为主控 agent；
+ *   6. 注册官方 `connection.fetch` 八条 exact 路由
  *      （`src/host/routes.js`：GET projects / GET state / POST project /
- *      POST node / POST action / POST session/open / POST session/ensure）。
+ *      POST node / POST action / POST session/open / POST session/ensure /
+ *      POST plan/draft）。
  *      编排台是全局面：项目读写不按 on-screen 会话的工作区过滤；只有
  *      `session/open` 需要 live driver，`session/ensure` 负责为没有会话的
  *      工作区准备一个普通会话；
- *   6. `agents` + `subagents` 可用时装配节点会话服务
+ *   7. `agents` + `subagents` 可用时装配节点会话服务
  *      （`src/host/sessions.js`：`startActivation` + `workspace-write` pin +
  *      `chatSessionId` 落库），交给 `session/open`。
  *
@@ -31,6 +35,7 @@ import { makeRouteHandlers, registerChannelRoutes } from './src/host/routes.js'
 import { createNodeSessionService } from './src/host/sessions.js'
 import { createStore } from './src/host/store.js'
 import { createDriverEnsurer } from './src/host/driver.js'
+import { createProjectAgentService } from './src/host/project-agent.js'
 import { makeToolDefinitions } from './src/host/tools.js'
 
 export const name = 'orchestrator'
@@ -73,6 +78,8 @@ export function apply(ctx) {
           }
         }
         const ensureDriver = createDriverEnsurer({ agents, sessionController, workspaceRegistry, log: (message) => ctx.logger?.warn?.(message) })
+        const projectAgent = createProjectAgentService({ store, agents, sessionController, workspaceRegistry })
+        const ensurePlanner = (projectId) => projectAgent.ensureProjectAgent(projectId)
         const promptSession = async ({ sessionId, text } = {}) => {
           if (sessionController === undefined || sessionController === null || typeof sessionController.prompt !== 'function') {
             return { ok: false, code: 'prompt-unavailable' }
@@ -149,6 +156,7 @@ export function apply(ctx) {
           planService,
           listWorkspaces,
           ensureDriver,
+          ensurePlanner,
           promptSession,
         })
         const connection = readService(storageCtx, 'connection')

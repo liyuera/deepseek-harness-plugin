@@ -72,6 +72,8 @@ export function buildValueSchemas({ z } = {}) {
       status: z.string().optional(),
       approvedPlanVersion: z.number().int().positive().nullable().optional(),
       planApprovals: z.array(z.unknown()).optional(),
+      plannerSessionId: z.string().min(1).nullable().optional(),
+      plannerSandboxPinned: z.boolean().nullable().optional(),
       settings: z.unknown().optional(),
       updatedAt: z.number().optional(),
       createdAt: z.number(),
