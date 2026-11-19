@@ -19,6 +19,7 @@
 | `src/host/engine/baseline.js` | 基线证据（P3-03，自 P0 探针迁入）：纯 Node 遍历 + 每文件内容 sha256、`baselineId = sha256(sort(path\0hash))`、scope glob（`**`/`*`/`?`）、symlink/`.git` 元数据/`node_modules` 口径；`compare()` 返回 `files/deleted/outOfScope/diffStat` 与 git 元数据变化 | **不调用 git**（无 index/tree/filter）；归属三分（violations vs foreignChanges）留给 P3-06 |
 | `src/host/engine/glob.js` | 简单 glob（`**` 跨目录、`*` 不跨 `/`、`?` 单字符）：`globToRegExp` / `compileScope` | 基线 scope 与 checks glob 共用同一口径 |
 | `src/host/engine/checks.js` | checks runner（P3-04）：`cmd`/`glob`/`file` 三类检查；`sanitizeEnv` 去掉 DSH/厂商密钥；cwd、超时 SIGKILL、输出末 200 行；结构化结果 `{id,type,ok,exitCode,timedOut,outputTail,ms}`；`file` 检查禁止越出工作区 | 加权完成率/`required`/threshold 判定留给 P3-08；`cmd` 用 `shell:true`（项目命令多为 shell 行） |
+| `src/host/engine/scheduler.js` | 调度骨架（P3-05）：`executorOf`（worker/verifier/system/driver/human）、`computeWaves`/`criticalPath`、`scopesOverlap`、容量 `min(maxWorkers, maxActiveSubagents-2)`、驱动租约与项目门禁；`planTick` 纯函数出计划，`createScheduler().tick()` 单飞且**只写 queued** | 预算预留/租约心跳在 P3-11；合同冻结与 pin 校验在 P4；tick 目前没有 host 计时器驱动（P3-13 接路由/事件） |
 | `src/host/tools.js` | `orch_project` / `orch_node` / `orch_status` / `orch_scan` / `orch_plan` 定义与纯 handler | 工作区来自 `exec.agent.session.header.cwd`；未知参数/字段自行拒绝（宿主普通注册不预校验）；`chat*` 与 `activeSessionId/lastAttemptId` 从节点写入口剥离 |
 | `src/host/plan.js` | P2 计划服务：工作区画像、v0.5 计划校验/落库、planVersion、`sys:plan-approval-v*` 门禁、approve/reject 状态机 | 审批动作 human-only；校验失败零写入；merge 模式 |
 | `src/host/routes.js` | `makeRouteHandlers`（纯 handler）+ `registerChannelRoutes`（官方 `/api` exact 路由） | JSON object only、≤64KiB；静态错误文本；P2.5 起项目/节点/审批全局可读写，只有 `session/open` 做 driver→workspace 校验 |
@@ -142,7 +143,7 @@ spec §11.16 的 `orchestrator:selection/panel/theme` CustomEvent **P1 未实现
 
 > 完整任务拆分：`docs/superpowers/plans/2026-11-19-orchestrator-p3-execution-engine-plan.md`。
 
-P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 与详情审批动作。P2.5 已完成：全局项目总览、跨工作区项目列表、无会话新建/进入项目、`session/ensure` 驱动的普通 Conversation 节点对话。P3-01/P3-02/P3-03/P3-04 已完成：存储 v2（attempt/通知表 + 有界保留、节点/项目执行字段）、确定性状态机（迁移表 + 三键 CAS + 迟到/幂等）、基线证据（纯 Node 快照/比对，不调 git）、checks runner（cmd/glob/file + env 净化 + 超时 + 输出截断）。剩余：
+P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 与详情审批动作。P2.5 已完成：全局项目总览、跨工作区项目列表、无会话新建/进入项目、`session/ensure` 驱动的普通 Conversation 节点对话。P3-01–P3-05 已完成：存储 v2（attempt/通知表 + 有界保留、节点/项目执行字段）、确定性状态机（迁移表 + 三键 CAS + 迟到/幂等）、基线证据（纯 Node 快照/比对，不调 git）、checks runner（cmd/glob/file + env 净化 + 超时 + 输出截断）、调度骨架（就绪/波次/容量/scope 冲突/租约门禁 + 单飞 tick，只写 queued）。剩余：
 
 1. **执行引擎**：dispatcher/lease/attempt/evidence；批准后叶子 `ready` 由调度器按依赖/契约/预算/租约门控派发；节点状态由引擎推进（模型只能 claim，spec §8.10）。
 2. **验收与重试**：引擎执行 checks、完成率 continuation（5 轮）、崩溃重试（初次+3）、停滞 20min、awaiting-human 强提醒。
