@@ -50,7 +50,8 @@ async function seeded({ consumerStatus = 'done', settings = { maxImpactAuto: 5 }
     status: consumerStatus, scope: ['src/integration/**'], acceptance: ['ok'],
   })
   await store.putEdge({ id: 'e:t2>t1', projectId: 'p1', from: 't2', to: 't1', type: 'consumes' })
-  const proposalService = createProposalService({ store, now: () => 1_000_000, createProposalId: () => 'prop-1' })
+  let proposalSeq = 0
+  const proposalService = createProposalService({ store, now: () => 1_000_000, createProposalId: () => `prop-${(proposalSeq += 1)}` })
   const propagationService = createPropagationService({ store, now: () => 2_000_000 })
   return { store, proposalService, propagationService }
 }
@@ -146,4 +147,35 @@ test('structure 删减超阈值 → human 门禁；未批准提议不能传播',
   const blocked = await propagationService.execute({ proposalId: pending.proposal.proposalId })
   assert.equal(blocked.ok, false)
   assert.equal(blocked.code, 'invalid-status')
+})
+
+test('decideGate：批准 → 门禁 done + 分支解阻并 stale；驳回 → 门禁 cancelled、分支仍 blocked', async () => {
+  const { store, proposalService, propagationService } = await seeded({ consumerStatus: 'ready' })
+  const proposal = await approved(proposalService, {
+    projectId: 'p1', nodeId: 't1', changeClass: 'contract', patch: { contract: 'v2' },
+  })
+  const executed = await propagationService.execute({ proposalId: proposal.proposalId })
+  assert.equal(executed.mode, 'human')
+  const gateId = executed.gateId
+
+  const approvedGate = await propagationService.decideGate({ projectId: 'p1', gateId, action: 'approve' })
+  assert.equal(approvedGate.ok, true)
+  assert.equal(store.getNode('p1', gateId).status, 'done')
+  assert.deepEqual(approvedGate.unblocked, ['t2'])
+  assert.deepEqual(approvedGate.stale, ['t2'])
+  assert.equal(store.getNode('p1', 't2').status, 'stale')
+  const effect = store.getProposal(proposal.proposalId).effect
+  assert.equal(effect.gateDecision.action, 'approved')
+
+  // 第二个提议走驳回分支
+  const second = await approved(proposalService, {
+    projectId: 'p1', nodeId: 't1', changeClass: 'contract', patch: { contract: 'v3' },
+  })
+  const secondGate = await propagationService.execute({ proposalId: second.proposalId })
+  assert.equal(secondGate.mode, 'human')
+  const rejected = await propagationService.decideGate({ projectId: 'p1', gateId: secondGate.gateId, action: 'reject' })
+  assert.equal(rejected.ok, true)
+  assert.equal(rejected.rejected, true)
+  assert.equal(store.getNode('p1', secondGate.gateId).status, 'cancelled')
+  assert.equal(store.getProposal(second.proposalId).effect.gateDecision.action, 'rejected')
 })

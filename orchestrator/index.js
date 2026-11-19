@@ -240,6 +240,7 @@ export function apply(ctx) {
           engineService,
           proposalService,
           propagationService,
+          gateService: propagationService,
         })
         const connection = readService(storageCtx, 'connection')
         let disposeRoutes

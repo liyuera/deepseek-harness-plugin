@@ -180,6 +180,9 @@ window.__ModuleLoader__.load({
       action: '/api/orchestrator/action',
       snapshot: '/api/orchestrator/snapshot',
       engine: '/api/orchestrator/engine',
+      impact: '/api/orchestrator/impact',
+      proposal: '/api/orchestrator/proposal',
+      gate: '/api/orchestrator/gate',
     }
     /** 列表/状态读取的 client 超时；`session/open` 要等宿主首轮（≤90s），用更长的。 */
     const REQUEST_TIMEOUT_MS = 20_000
@@ -1921,8 +1924,12 @@ window.__ModuleLoader__.load({
      *   project?: object|null, plan?: object|null, approvalBusy?: boolean,
      *   onApprovePlan?: Function, onRejectPlan?: Function}} props
      */
-    function NodeDetail({ node, nodes, edges, driverId, project, plan, execution, approvalBusy, onApprovePlan, onRejectPlan }) {
+    function NodeDetail({ node, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, onApprovePlan, onRejectPlan, onProposalAction, onGateAction }) {
       const model = buildDetailModel(node, { nodes, edges, driverId, execution })
+      const nodeProposals = proposals !== null && proposals !== undefined && Array.isArray(proposals.pending)
+        ? proposals.pending.filter((item) => item.nodeId === model.id)
+        : []
+      const gatePending = node !== null && node !== undefined && node.kind === 'gate' && node.system === true && node.status === 'awaiting-human'
       if (model === null) {
         return h(PanelPlaceholder, { title: t('detail.noNodeTitle'), detail: t('detail.noNodeText') })
       }
@@ -2046,6 +2053,30 @@ window.__ModuleLoader__.load({
             h('span', { className: 'k' }, 'dayTokens'),
             h('span', { className: 'v' }, `${String(model.budget.used?.dayTokensUsed ?? 0)} / ${String(model.budget.limits?.dayTokens ?? '?')}`)))
         : null,
+      nodeProposals.length > 0
+        ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'proposals', 'data-orch-proposals': 'pending' },
+          h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, '待确认变更'),
+          nodeProposals.map((item) => h('div', {
+            className: 'orch-note',
+            key: `proposal:${item.proposalId}`,
+            'data-orch-proposal': item.proposalId,
+            style: { borderColor: 'var(--orch-amber, #d9a23b)', display: 'flex', flexDirection: 'column', gap: 4 },
+          },
+          h('div', null, `影响面 · ${item.changeClass} · ${item.status}`),
+          item.rationale === '' ? null : h('div', null, item.rationale),
+          h('div', { style: { display: 'flex', gap: 6 } },
+            h('button', { type: 'button', className: 'orch-btn', 'data-orch-act': 'approve-proposal', onClick: () => { if (typeof onProposalAction === 'function') onProposalAction(item.proposalId, 'approve') } }, '批准'),
+            h('button', { type: 'button', className: 'orch-btn', 'data-orch-act': 'reject-proposal', onClick: () => { if (typeof onProposalAction === 'function') onProposalAction(item.proposalId, 'reject') } }, '驳回'),
+            h('button', { type: 'button', className: 'orch-btn', 'data-orch-act': 'snooze-proposal', onClick: () => { if (typeof onProposalAction === 'function') onProposalAction(item.proposalId, 'snooze') } }, '稍后')))))
+        : null,
+      gatePending
+        ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'gate', 'data-orch-gate': 'pending' },
+          h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, '影响门禁等待确认'),
+          h('div', { className: 'orch-note' }, '批准后受影响分支将解阻并标记 stale 重排。'),
+          h('div', { style: { display: 'flex', gap: 6 } },
+            h('button', { type: 'button', className: 'orch-btn', 'data-orch-act': 'approve-gate', onClick: () => { if (typeof onGateAction === 'function') onGateAction(model.id, 'approve') } }, '批准'),
+            h('button', { type: 'button', className: 'orch-btn', 'data-orch-act': 'reject-gate', onClick: () => { if (typeof onGateAction === 'function') onGateAction(model.id, 'reject') } }, '驳回')))
+        : null,
       section('detail.approval', h(PlanApproval, {
         node,
         plan,
@@ -2062,10 +2093,10 @@ window.__ModuleLoader__.load({
      */
     function ChatPanel(props) {
       const {
-        panel, panelHidden, selectedNode, nodes, edges, driverId, project, plan, execution, approvalBusy, inlineChat,
+        panel, panelHidden, selectedNode, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, inlineChat,
         target, nativeTarget, opening, error,
         sessions: sessionsService, SessionProvider, renderFactorySlot, panelRef,
-        onSetTab, onCollapse, onOpenChat, onApprovePlan, onRejectPlan,
+        onSetTab, onCollapse, onOpenChat, onApprovePlan, onRejectPlan, onProposalAction, onGateAction,
       } = props
       const noSelection = panel.selectedNodeId === null
       const meta = selectedNode === null ? DEFAULT_KIND_META : kindMeta(selectedNode.kind)
@@ -2252,7 +2283,7 @@ window.__ModuleLoader__.load({
           role: 'tabpanel',
           id: 'orch-tabpanel-detail',
           'aria-labelledby': 'orch-tab-detail',
-        }, h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, execution, approvalBusy, onApprovePlan, onRejectPlan }))
+        }, h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, onApprovePlan, onRejectPlan, onProposalAction, onGateAction }))
         : null
 
       return h('section', {
@@ -5554,6 +5585,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         context: { driverSessionId: null, driverCwd: null, inlineChat: false },
         /** P3-14 执行面：engine 运行态 + attempt 摘要 + 预算（state 路由的 execution）。 */
         execution: null,
+        /** P4-05：待确认提议（state 路由的 proposals）。 */
+        proposals: null,
         error: null,
       })
       /** 当前打开的项目 id；null = 项目总览。 */
@@ -5665,7 +5698,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         if (selectedProjectId === null) {
           setData(previous => previous.view === 'overview'
             ? previous
-            : { ...previous, view: 'overview', phase: 'overview', project: null, nodes: [], edges: [], plan: null, execution: null, error: null })
+            : { ...previous, view: 'overview', phase: 'overview', project: null, nodes: [], edges: [], plan: null, execution: null, proposals: null, error: null })
           return undefined
         }
         let cancelled = false
@@ -5709,6 +5742,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             plan: body.data?.plan ?? null,
             context,
             execution: body.data?.execution ?? null,
+            proposals: body.data?.proposals ?? null,
             error: null,
           }))
         }
@@ -5749,6 +5783,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           edges: [],
           plan: null,
           execution: null,
+          proposals: null,
           error: null,
         }))
       }, [])
@@ -6056,6 +6091,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             edges: Array.isArray(body.data?.edges) ? body.data.edges : previous.edges,
             plan: body.data?.plan ?? previous.plan,
             execution: body.data?.execution ?? null,
+            proposals: body.data?.proposals ?? previous.proposals,
           }
           : previous)
       }, [])
@@ -6089,6 +6125,45 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             : '已恢复：继续派发'
         return { ok: true, runState, notice }
       }, [data.project, silentRefresh])
+
+      /** P4-05：提议决策（批准 → 宿主执行传播；驳回/稍后）。 */
+      const runProposalAction = React.useCallback(async (proposalId, action) => {
+        const project = data.project
+        if (project === null) return
+        const item = (data.proposals !== null && Array.isArray(data.proposals.pending)
+          ? data.proposals.pending.find((entry) => entry.proposalId === proposalId)
+          : undefined)
+        const body = await postJson(API.proposal, {
+          action,
+          proposalId,
+          expectedVersion: action === 'approve' && item !== undefined && Number.isInteger(item.baseNodeVersion)
+            ? item.baseNodeVersion
+            : undefined,
+          ...(action === 'reject' ? { reason: 'UI 驳回' } : {}),
+        })
+        if (body.ok !== true) {
+          showToast(errorText(body))
+          return
+        }
+        await silentRefresh()
+        const propagation = body.data?.propagation
+        showToast(action === 'approve'
+          ? (propagation?.mode === 'human' ? '已批准：需人工确认影响门禁' : '已批准：影响传播已执行')
+          : action === 'reject' ? '已驳回提议' : '已稍后处理（2h）')
+      }, [data.project, data.proposals, silentRefresh, showToast])
+
+      /** P4-05：影响门禁决策（批准 → 分支解阻并 stale 重排）。 */
+      const runGateAction = React.useCallback(async (gateId, action) => {
+        const project = data.project
+        if (project === null) return
+        const body = await postJson(API.gate, { action, projectId: project.id, gateId })
+        if (body.ok !== true) {
+          showToast(errorText(body))
+          return
+        }
+        await silentRefresh()
+        showToast(action === 'approve' ? '门禁已批准：受影响分支重排' : '门禁已驳回')
+      }, [data.project, silentRefresh, showToast])
 
       // P3-14：项目画布可见时轮询执行面（可见 2s / 隐藏 ~10s）。
       React.useEffect(() => {
@@ -6462,10 +6537,13 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             project: data.project,
             plan: data.plan,
             execution: data.execution,
+            proposals: data.proposals,
             approvalBusy,
             inlineChat: data.context?.inlineChat === true,
             onApprovePlan: () => { void runPlanAction('approve-plan') },
             onRejectPlan: (reason) => { void runPlanAction('reject-plan', { reason }) },
+            onProposalAction: (proposalId, action) => { void runProposalAction(proposalId, action) },
+            onGateAction: (gateId, action) => { void runGateAction(gateId, action) },
             target: selectedTarget,
             nativeTarget: selectedNativeTarget,
             opening: selectedOpening ? panel.selectedNodeId : null,

@@ -34,6 +34,7 @@
  *   POST /api/orchestrator/engine                  body { action, projectId, sessionId }
  *   GET  /api/orchestrator/impact?projectId=&nodeId=[&changeClass=] 影响面预览 + 待确认提议
  *   POST /api/orchestrator/proposal                body { action:'approve'|'reject'|'snooze', proposalId, ... }
+ *   POST /api/orchestrator/gate                    body { action:'approve'|'reject', projectId, gateId }
  *
  * `plan/draft` uses the injected `ensurePlanner` (a persisted project Session,
  * cwd=project directory, pinned workspace-write) and `promptSession`; it never
@@ -103,6 +104,20 @@ const ok = (data) => json(200, { ok: true, data })
 const staticError = (status, code, message) => json(status, { ok: false, code, message })
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+/**
+ * P4-05：项目待确认提议摘要（pending + snoozed），供画布/详情待办展示。
+ */
+function summarizeProposals(proposalService, projectId) {
+  if (proposalService === undefined || typeof proposalService.summarize !== 'function') return { count: 0, pending: [] }
+  try {
+    const summary = proposalService.summarize({ projectId })
+    if (summary === null || summary === undefined || summary.ok !== true) return { count: 0, pending: [] }
+    return { count: summary.count, pending: summary.items }
+  } catch {
+    return { count: 0, pending: [] }
+  }
+}
 
 /**
  * P3-14 执行面摘要：engine 运行时 + attempt 摘要 + 预算。失败时返回 null，
@@ -198,6 +213,7 @@ export function makeRouteHandlers({
   engineService,
   proposalService,
   propagationService,
+  gateService,
 } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeRouteHandlers({ store }) requires the opened project store')
@@ -324,6 +340,8 @@ export function makeRouteHandlers({
         },
         // P3-14：执行面（引擎状态 + attempt 摘要 + 预算），供画布/详情展示。
         execution: describeExecution(store, engineService, global.project),
+        // P4-05：待确认提议（影响卡/详情待办）。
+        proposals: summarizeProposals(proposalService, global.project.id),
       })
     },
 
@@ -515,6 +533,38 @@ export function makeRouteHandlers({
         }),
         pending,
       })
+    },
+
+    /**
+     * 影响门禁决策（P4-05）：approve → 分支解阻并 stale 重排；reject → 门禁取消。
+     *
+     * @param {{body?: object}} input
+     */
+    async gate({ body } = {}) {
+      const payload = isPlainObject(body) ? body : {}
+      const project = globalProject(payload.projectId)
+      if (project.error !== undefined) return project.error
+      if (!nonEmptyString(payload.gateId)) return staticError(400, 'invalid-arguments', 'gateId 必填')
+      const action = payload.action
+      if (action !== 'approve' && action !== 'reject') return staticError(400, 'invalid-action', '未知 gate action')
+      const service = gateService ?? propagationService
+      if (service === undefined || typeof service.decideGate !== 'function') {
+        return staticError(503, 'gate-service-unavailable', '影响门禁服务不可用')
+      }
+      let result
+      try {
+        result = await service.decideGate({ projectId: project.project.id, gateId: payload.gateId, action, by: nonEmptyString(payload.by) ? payload.by : 'user' })
+      } catch {
+        return staticError(500, 'gate-action-failed', '影响门禁动作失败')
+      }
+      if (result === null || result === undefined || result.ok !== true) {
+        const code = typeof result?.code === 'string' ? result.code : 'gate-action-failed'
+        if (code === 'unknown-gate' || code === 'unknown-proposal') return staticError(404, code, '门禁/提议不存在')
+        if (code === 'invalid-status') return staticError(409, code, '门禁状态已变化，请刷新')
+        return staticError(500, code, '影响门禁动作失败')
+      }
+      const { ok: _ok, ...data } = result
+      return ok(data)
     },
 
     /**
@@ -828,6 +878,7 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
     ['/api/orchestrator/engine', ['POST'], 'engine'],
     ['/api/orchestrator/impact', ['GET'], 'impact'],
     ['/api/orchestrator/proposal', ['POST'], 'proposal'],
+    ['/api/orchestrator/gate', ['POST'], 'gate'],
   ]
   const registered = routeSpecs
     .filter(([path, methods, handlerName]) => registerRoute(path, methods, handlerName))

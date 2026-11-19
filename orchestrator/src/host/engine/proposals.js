@@ -185,6 +185,7 @@ export function createProposalService({ store, now = Date.now, ttlMs = PROPOSAL_
           nodeId: proposal.nodeId,
           changeClass: proposal.changeClass,
           rationale: proposal.rationale,
+          baseNodeVersion: proposal.baseNodeVersion,
           status: proposal.status,
           snoozedUntil: proposal.snoozedUntil,
           expiresAt: proposal.expiresAt,

@@ -133,3 +133,38 @@ test('POST /proposal approve：批准后执行传播（auto）并返回 propagat
   assert.equal(store.getNode('p1', 't1').intent, '新意图')
   assert.equal(store.getNode('p1', 't2').status, 'stale')
 })
+
+test('POST /gate：批准门禁 → 分支 stale、门禁 done；state 返回待确认提议', async () => {
+  const { store, proposalService } = await seeded()
+  const propagationService = createPropagationService({ store, now: () => 2_000_000 })
+  const handlers = makeRouteHandlers({ store, proposalService, propagationService, gateService: propagationService })
+
+  const created = await proposalService.submit({
+    projectId: 'p1', nodeId: 't1', changeClass: 'contract', patch: { contract: 'v2' }, rationale: '契约变更',
+  })
+  const approved = await handlers.proposal({
+    body: { action: 'approve', proposalId: created.proposal.proposalId, expectedVersion: 2 },
+  })
+  const approvedBody = await readJson(approved)
+  assert.equal(approvedBody.data.propagation.mode, 'human')
+  const gateId = approvedBody.data.propagation.gateId
+
+  const gateResponse = await handlers.gate({ body: { action: 'approve', projectId: 'p1', gateId } })
+  assert.equal(gateResponse.status, 200)
+  assert.equal(store.getNode('p1', gateId).status, 'done')
+  assert.equal(store.getNode('p1', 't2').status, 'stale')
+
+  // state 里的待确认提议
+  const pending = await proposalService.submit({
+    projectId: 'p1', nodeId: 't2', changeClass: 'spec', patch: { intent: '调整' },
+  })
+  const state = await handlers.state({ url: new URL('http://local/api/orchestrator/state?projectId=p1') })
+  const stateBody = await readJson(state)
+  assert.equal(stateBody.data.proposals.count, 1)
+  assert.equal(stateBody.data.proposals.pending[0].proposalId, pending.proposal.proposalId)
+
+  const badGate = await handlers.gate({ body: { action: 'approve', projectId: 'p1', gateId: 'nope' } })
+  assert.equal(badGate.status, 404)
+  const badAction = await handlers.gate({ body: { action: 'explode', projectId: 'p1', gateId } })
+  assert.equal(badAction.status, 400)
+})

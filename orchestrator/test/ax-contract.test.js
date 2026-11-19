@@ -511,7 +511,13 @@ test('详情 tab：完整只读区块 + P2 计划审批面（data-orch-detail / 
   assert.ok(CLIENT_TEXT.includes('onApprove: onApprovePlan'), '审批面必须把 onApprovePlan 映射到 onApprove')
   assert.ok(CLIENT_TEXT.includes('onReject: onRejectPlan'), '审批面必须把 onRejectPlan 映射到 onReject')
   assert.ok(CLIENT_TEXT.includes('buildDetailModel(node, { nodes, edges, driverId, execution })'), '详情未用 shared 详情模型（含执行面）')
-  assert.ok(CLIENT_TEXT.includes('h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, execution, approvalBusy, onApprovePlan, onRejectPlan })'), '面板未把 project/plan/execution/审批回调传给详情')
+  assert.ok(CLIENT_TEXT.includes('h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, onApprovePlan, onRejectPlan, onProposalAction, onGateAction })'), '面板未把 project/plan/execution/proposals/回调传给详情')
+  // P4-05：影响卡/门禁 UI 稳定标记
+  assert.ok(CLIENT_TEXT.includes("'data-orch-proposals': 'pending'"), '缺少待确认提议区')
+  assert.ok(CLIENT_TEXT.includes("'data-orch-gate': 'pending'"), '缺少影响门禁区')
+  for (const act of ['approve-proposal', 'reject-proposal', 'snooze-proposal', 'approve-gate', 'reject-gate']) {
+    assert.ok(CLIENT_TEXT.includes(`'data-orch-act': '${act}'`), `缺少动作 ${act}`)
+  }
 })
 
 test('P2 审批回调初始化顺序：showToast 必须先于 runPlanAction 定义（否则主面板 TDZ 崩溃）', () => {

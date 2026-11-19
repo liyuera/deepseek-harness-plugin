@@ -159,7 +159,60 @@ export function createPropagationService({ store, now = Date.now, createGateId }
     return saved.ok ? saved.proposal : null
   }
 
+  /**
+   * 影响门禁决策（P4-05）：approve → 门禁 done + 当时 blocked(gate-pending) 的分支
+   * 解阻并标 stale 重排；reject → 门禁 cancelled，受影响分支保持 blocked(gate-rejected)。
+   *
+   * @param {{projectId: string, gateId: string, action: 'approve'|'reject', by?: string}} input
+   */
+  async function decideGate({ projectId, gateId, action, by = 'user' } = {}) {
+    if (typeof projectId !== 'string' || projectId === '') return fail('invalid-arguments', 'projectId 必填')
+    if (typeof gateId !== 'string' || gateId === '') return fail('invalid-arguments', 'gateId 必填')
+    if (action !== 'approve' && action !== 'reject') return fail('invalid-action', `未知 action：${String(action)}`)
+    const gate = store.getNode(projectId, gateId)
+    if (gate === undefined) return fail('unknown-gate', `门禁不存在：${gateId}`)
+    if (gate.kind !== 'gate' || gate.system !== true) return fail('invalid-gate', '不是系统影响门禁')
+    if (gate.status !== 'awaiting-human') return fail('invalid-status', `门禁状态 ${gate.status} 不能决策`)
+    const proposal = typeof gate.waitFor === 'string' && gate.waitFor !== '' ? store.getProposal(gate.waitFor) : undefined
+    if (proposal === undefined) return fail('unknown-proposal', '门禁关联的提议不存在')
+    const effect = isRecord(proposal.effect) ? proposal.effect : {}
+    const gated = Array.isArray(effect.gated) ? effect.gated.filter((id) => typeof id === 'string') : []
+    const timestampValue = timestamp()
+
+    if (action === 'reject') {
+      const cancelled = await store.transition(projectId, gateId, { to: 'cancelled', event: 'cancel' })
+      if (cancelled.ok !== true) return cancelled
+      const saved = await store.putProposal({
+        ...proposal,
+        effect: { ...effect, gateDecision: { action: 'rejected', by, at: timestampValue } },
+      })
+      return { ok: true, gateId, rejected: true, proposal: saved.ok ? saved.proposal : proposal }
+    }
+
+    const unblocked = []
+    const stale = []
+    for (const nodeId of gated) {
+      const node = store.getNode(projectId, nodeId)
+      if (node === undefined) continue
+      if (node.status !== 'blocked') continue
+      const unblock = await store.transition(projectId, nodeId, { to: 'ready', event: 'unblock' })
+      if (unblock.ok !== true) continue
+      unblocked.push(nodeId)
+      // 门禁批准后的下游重做：ready → stale，重新进调度（scheduler stale→queued）。
+      const marked = await store.transition(projectId, nodeId, { to: 'stale', event: 'stale' })
+      if (marked.ok === true) stale.push(nodeId)
+    }
+    const doneGate = await store.transition(projectId, gateId, { to: 'done', event: 'human-approve' })
+    if (doneGate.ok !== true) return doneGate
+    const saved = await store.putProposal({
+      ...proposal,
+      effect: { ...effect, gateDecision: { action: 'approved', by, at: timestampValue } },
+    })
+    return { ok: true, gateId, approved: true, unblocked, stale, proposal: saved.ok ? saved.proposal : proposal }
+  }
+
   return {
+    decideGate,
     /**
      * 执行已批准提议的传播（幂等）。
      *

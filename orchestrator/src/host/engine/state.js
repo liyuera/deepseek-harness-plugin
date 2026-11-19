@@ -57,6 +57,7 @@ export const TRANSITION_TABLE = Object.freeze({
   }),
   'awaiting-human': Object.freeze({
     'human-approve': 'done',
+    cancel: 'cancelled',
     'human-reject': 'blocked',
     'gate-timeout': 'blocked',
     'plan-reject': 'cancelled',
