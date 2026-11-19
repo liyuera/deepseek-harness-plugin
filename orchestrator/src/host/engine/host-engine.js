@@ -31,7 +31,8 @@ const inertSignal = () => new AbortController().signal
  * @param {(cwd: string) => Promise<{ok: boolean, sessionId?: string, code?: string}>} deps.ensureDriver
  * @param {() => number} [deps.now]
  * @param {number} [deps.tickMs]
- * @returns {{engineService: object, controller: object, dispose: () => void}}
+ * @param {object} [deps.turnPortOptions] 传给 createSessionTurnPort（pollIntervalMs/timeoutMs，测试用）
+ * @returns {{engineService: object, controller: object, resumeAll: Function, dispose: () => void}}
  */
 export function createHostEngine({
   store,
@@ -41,6 +42,7 @@ export function createHostEngine({
   ensureDriver,
   now = Date.now,
   tickMs,
+  turnPortOptions,
 } = {}) {
   if (store === null || typeof store !== 'object' || typeof store.getProject !== 'function') {
     throw new TypeError('createHostEngine({ store }) requires the opened store')
@@ -61,7 +63,7 @@ export function createHostEngine({
   }
   const liveSession = (sessionId) => agentOf(sessionId) !== undefined
 
-  const turnPort = createSessionTurnPort({ store, agents, subagents, now })
+  const turnPort = createSessionTurnPort({ store, agents, subagents, now, ...(turnPortOptions ?? {}) })
 
   const notifications = createNotificationService({
     store,
@@ -246,9 +248,44 @@ export function createHostEngine({
     continue: (input) => withDriver(input, (args) => controller.resume(args)),
   }
 
+  /**
+   * 重载/重启自动恢复（P5-01）：只处理 `running` 且已批准计划的项目；
+   * ensureDriver（拿回活驱动）→ heartbeat（租约）→ recovery 对账 → controller.start。
+   * paused/awaiting-approval 不自动启动；重复调用幂等（controller.start 已启动即 already）。
+   */
+  async function resumeAll() {
+    const results = []
+    for (const project of store.listProjects()) {
+      if (project.status !== 'running' || !(Number.isInteger(project.approvedPlanVersion) && project.approvedPlanVersion > 0)) {
+        continue
+      }
+      let driver = isRecord(project.driverLease) ? project.driverLease.sessionId : ''
+      if (!liveSession(driver)) {
+        const ensured = await ensureDriver(project.cwd)
+        if (ensured === null || ensured === undefined || ensured.ok !== true) {
+          results.push({ projectId: project.id, ok: false, code: 'driver-unavailable' })
+          continue
+        }
+        driver = ensured.sessionId
+      }
+      await governor.heartbeat({ projectId: project.id, sessionId: driver })
+      const reconciled = await recovery.reconcile({ projectId: project.id })
+      const started = await controller.start({ projectId: project.id, sessionId: driver })
+      results.push({
+        projectId: project.id,
+        ok: started.ok === true,
+        code: started.code,
+        already: started.already === true,
+        reconciled: reconciled.ok === true,
+      })
+    }
+    return { ok: true, results }
+  }
+
   return {
     engineService,
     controller,
+    resumeAll,
     dispose: () => controller.dispose(),
   }
 }

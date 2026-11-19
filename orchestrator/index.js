@@ -206,6 +206,13 @@ export function apply(ctx) {
             const hostEngine = createHostEngine({ store, agents, subagents, openSession, ensureDriver })
             engineService = hostEngine.engineService
             disposeEngine = hostEngine.dispose
+            // P5-01：插件重载/应用重启后自动恢复 running 项目（失败只 warn，不拖挂 apply）。
+            void hostEngine.resumeAll()
+              .then((resumed) => {
+                const started = Array.isArray(resumed?.results) ? resumed.results.filter((item) => item.ok === true).length : 0
+                if (started > 0) ctx.logger?.info?.(`[orchestrator] engine resumed ${started} running project(s)`)
+              })
+              .catch((error) => warn(ctx, '引擎自动恢复失败', error))
           } catch (error) {
             warn(ctx, '执行引擎装配失败', error)
           }

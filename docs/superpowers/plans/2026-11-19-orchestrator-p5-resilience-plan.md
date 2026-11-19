@@ -1,0 +1,33 @@
+# 编排台 P5 开发任务：韧性
+
+> 状态：**进行中**。P3/P4 已离线验收；P5-01 已交付，P5-02（驱动租约续期）起未开始。
+> 契约：spec §8.9 / §8.10.4 / §12.2 / §15.2(P5) / §15.3(8,9,10,11)。
+> 入口条件：项目 `running`、已批准计划；插件可重载/应用重启。
+
+## 目标与非目标
+
+**目标**：插件重载/应用重启后自动恢复运行中项目（不因重启判 failed）；驱动租约续期与 not-driver 语义；多项目并行调度；200 节点存储/画布压测达标；示例项目端到端交付。
+
+**非目标（P6）**：发布打包、AX/对比度审计、locale 全量、图标。
+
+## 阶段拆分
+
+| ID | 任务 | 产出 | 依赖 | 验收 |
+| --- | --- | --- | --- | --- |
+| P5-01 ✅ | **重载自动恢复** | host-engine `resumeAll()`：宿主加载时为每个 `running`+已批准项目 ensure driver → heartbeat → recovery 对账 → controller.start；插件卸载 dispose；turn 端口可注入轮询参数 | P4 | **已实现**：`test/engine-resume.test.js` 2/2（自动继续/跳过 paused 与未批准/幂等/驱动不可用降级）；`npm test` 391/391 |
+| P5-02 | **驱动租约续期** | 引擎 tick/人工动作时心跳续租（30s/90s）；租约过期自动 reacquire（ensureDriver）；not-driver 覆盖所有人工动作 | P5-01 | 过期后人工动作先续租成功/或 not-driver；续租不产生第二驱动 |
+| P5-03 | **多项目并行** | 每项目独立 controller/调度/通知桶；全局 tick 并发上限；项目间隔离（scope/预算/租约互不影响） | P5-01 | 两个 running 项目同时推进；一个暂停不影响另一个；通知按项目限流 |
+| P5-04 | **200 节点压测** | 存储：200 节点/边生成 + state 读取/写入耗时/attempt 保留；画布：DX perf 脚本复测（P1 已有 perf(count)） | P5-03 | 首屏<300ms/平移无明显掉帧（真机）、store listNodes/state P95 阈值、无泄漏 |
+| P5-05 | **端到端示例项目** | `quick-notes` 小插件 + 一句话需求→计划→审批→执行→done 的端到端脚本/真机清单；验收报告 | P5-04 | 全部叶子 done、证据可追溯、重载可恢复、报告落地 |
+
+## 关键不变量
+
+1. 重载/重启**不判 failed**：在途 attempt → interrupted → 节点 blocked(interrupted)，人工/`autoRetryOnLoad` 恢复。
+2. 自动恢复只针对 `running` 且 `approvedPlanVersion` 存在的项目；paused/awaiting-approval 不自动启动。
+3. 驱动租约只允许一个 holder；人工动作非 holder → `not-driver`；自动恢复用 ensureDriver 重新取活会话。
+4. 多项目共享宿主容量（maxActiveSubagents-2），但预算/租约/通知按项目隔离。
+5. 200 节点只做读取/渲染压测，不做后台无人值守。
+
+## 建议顺序
+
+`P5-01 → P5-02 → P5-03 → P5-04 → P5-05`。
