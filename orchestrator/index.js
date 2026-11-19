@@ -29,6 +29,7 @@ import { createPlanService } from './src/host/plan.js'
 import { makeRouteHandlers, registerChannelRoutes } from './src/host/routes.js'
 import { createNodeSessionService } from './src/host/sessions.js'
 import { createStore } from './src/host/store.js'
+import { createDriverEnsurer } from './src/host/driver.js'
 import { makeToolDefinitions } from './src/host/tools.js'
 
 export const name = 'orchestrator'
@@ -186,74 +187,6 @@ function readService(context, name) {
     return context?.[name]
   } catch {
     return undefined
-  }
-}
-
-/**
- * Resolve a live conversation in `cwd` or create one through the ordinary
- * session controller. The orchestrator is global: node conversations must work
- * even when the user has never opened a session in that workspace.
- *
- * The created session is an ordinary workspace conversation (visible in the
- * sidebar once attached); it is only used as the activation parent for the
- * node's child session, not shown by the orchestrator itself.
- */
-function createDriverEnsurer({ agents, sessionController, workspaceRegistry, log } = {}) {
-  const inflight = new Map()
-  const liveIn = (cwd) => {
-    let list
-    try {
-      list = typeof agents?.list === 'function' ? agents.list() : []
-    } catch {
-      list = []
-    }
-    return (Array.isArray(list) ? list : []).find(agent => agent?.session?.header?.cwd === cwd)
-  }
-  const waitForLive = async (sessionId) => {
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      let agent
-      try {
-        agent = typeof agents?.get === 'function' ? agents.get(sessionId) : undefined
-      } catch {
-        agent = undefined
-      }
-      if (agent?.session !== undefined) return agent
-      await new Promise(resolve => setTimeout(resolve, 100))
-    }
-    return undefined
-  }
-  return async function ensureDriver(cwd) {
-    if (typeof cwd !== 'string' || cwd === '') return { ok: false, code: 'driver-unavailable' }
-    const live = liveIn(cwd)
-    if (live !== undefined) return { ok: true, sessionId: live.id }
-    if (typeof sessionController?.create !== 'function') return { ok: false, code: 'driver-unavailable' }
-    const running = inflight.get(cwd)
-    if (running !== undefined) return running
-    const promise = (async () => {
-      try {
-        let workspace
-        try {
-          workspace = typeof workspaceRegistry?.resolveByPath === 'function'
-            ? await workspaceRegistry.resolveByPath(cwd)
-            : undefined
-        } catch {
-          workspace = undefined
-        }
-        const created = await sessionController.create(
-          workspace === undefined ? { cwd } : { workspaceId: workspace.id },
-        )
-        const sessionId = typeof created?.sessionId === 'string' ? created.sessionId : ''
-        if (sessionId === '') return { ok: false, code: 'driver-unavailable' }
-        const agent = await waitForLive(sessionId)
-        if (agent === undefined) return { ok: false, code: 'driver-unavailable' }
-        return { ok: true, sessionId }
-      } catch (error) {
-        log?.('[orchestrator] 无法为项目工作区准备驱动会话')
-        return { ok: false, code: 'driver-unavailable' }
-      }
-    })().finally(() => { inflight.delete(cwd) })
-    inflight.set(cwd, promise)
-    return promise
   }
 }
 

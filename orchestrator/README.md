@@ -71,6 +71,7 @@ orchestrator/
     plan.js                P2 计划服务：工作区勘察、计划校验/落库、审批状态机
     routes.js              connection.fetch 七条 exact 路由：全局项目/状态/新建 + 节点 + 审批 + 节点会话 driver/open
     sessions.js            节点会话创建/复用 + workspace-write pin + chatSessionId 落库
+    driver.js              全局节点对话的 driver 解析/创建（项目 workspace 无 live 会话时）
   src/shared/              client 内联逻辑的 Node 可测副本（ax/detail/dx/i18n/kind-contract/
                            panel-state/panel-surface/canvas-data/permission-ui/canvas-run-state）
   test/                    node --test（纯逻辑 + client stub 冒烟 + 源码守卫/防漂移）

@@ -5144,24 +5144,6 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const loading = data.phase === 'loading'
       const error = data.phase === 'error' ? data.error : null
       return h('div', { className: 'orch-hub', 'data-orch-surface': 'hub' },
-        h('div', { className: 'orch-hub-lead' },
-          h('div', { className: 'orch-hub-lead-text' },
-            h('h2', null, t('hub.title')),
-            h('p', null, t('hub.subtitle'))),
-          h('div', { className: 'orch-hub-actions' },
-            h('button', {
-              type: 'button',
-              className: 'orch-btn orch-btn-primary',
-              'data-orch-act': 'new-project',
-              disabled: creating,
-              onClick: onStartCreate,
-            }, svgIcon('plus', 12), t('hub.newProject')),
-            h('button', {
-              type: 'button',
-              className: 'orch-btn',
-              'data-orch-act': 'refresh-projects',
-              onClick: onRefresh,
-            }, svgIcon('refresh', 12), t('hub.refresh')))),
         creating ? h(NewProjectForm, {
           workspaces: data.workspaces,
           busy: createBusy,
@@ -5220,7 +5202,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
     }
 
     /** 主面板顶栏：总览 ↔ 项目；项目视图提供「全部项目」返回。 */
-    function OrchestratorBar({ view, project, counts, onBack, onRefresh }) {
+    function OrchestratorBar({ view, project, counts, onBack, onRefresh, onNewProject, creating }) {
       const inProject = view === 'project' && project !== null && project !== undefined
       const nodeCounts = counts ?? { nodes: 0, done: 0, awaitingHuman: 0 }
       return h('header', { className: 'orch-head', 'data-orch-head': view },
@@ -5239,7 +5221,13 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           inProject
             ? h('span', { className: 'orch-head-counts' },
               `${nodeCounts.nodes} ${t('hub.nodes')} · ${nodeCounts.done} ${t('hub.done')}`)
-            : null,
+            : h('button', {
+              type: 'button',
+              className: 'orch-btn orch-btn-primary',
+              'data-orch-act': 'new-project',
+              disabled: creating === true,
+              onClick: onNewProject,
+            }, svgIcon('plus', 12), t('hub.newProject')),
           h('button', {
             type: 'button',
             className: 'orch-btn',
@@ -5973,6 +5961,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         creating: creatingProject,
         onBack: backToProjects,
         onRefresh: refresh,
+        onNewProject: startCreateProject,
       }),
       inOverview
         ? h(ProjectHub, {
