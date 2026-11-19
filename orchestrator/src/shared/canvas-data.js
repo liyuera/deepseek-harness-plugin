@@ -30,7 +30,9 @@
 export function canvasStatusOf(status) {
   switch (status) {
     case 'ready': return 'ready'
+    case 'queued': return 'ready'
     case 'running': return 'running'
+    case 'verifying': return 'running'
     case 'blocked': return 'blocked'
     case 'failed': return 'blocked'
     case 'awaiting-human': return 'stale'
@@ -51,7 +53,9 @@ export function canvasStatusOf(status) {
 export function canvasStatusText(status) {
   switch (status) {
     case 'ready': return '就绪'
+    case 'queued': return '排队中'
     case 'running': return '运行中'
+    case 'verifying': return '验收中'
     case 'blocked': return '受阻'
     case 'failed': return '失败'
     case 'awaiting-human': return '待人工'

@@ -7,6 +7,7 @@ import {
   PROJECT_SCHEMA,
   validateGraph,
 } from './domain.js'
+import { evaluateTransition, transitionNode } from './engine/state.js'
 
 /** 每节点保留完整证据的 attempt 条数（spec §5.5：最近 5 次完整，更早只留摘要）。 */
 export const ATTEMPT_FULL_KEEP = 5
@@ -429,12 +430,47 @@ export function createStore(domain, options = {}) {
     })
   }
 
+  /**
+   * 状态迁移（P3-02）：在写队列内做迁移表校验 + 三键 CAS，之后才写节点。
+   *
+   * 返回：
+   *   `{ok:true, applied:true, node}`              已落库
+   *   `{ok:true, applied:false, noop:true, node}`  重复对账（同目标状态，幂等）
+   *   `{ok:true, applied:false, late:true, node}`  迟到事件（attempt 绑定不符，不写节点）
+   *   `{ok:false, code}`                           invalid-transition / stale-transition / stale-view / unknown-node
+   *
+   * @param {string} projectId
+   * @param {string} nodeId
+   * @param {{to:string,event:string,attemptId?:string,expectedStatus?:string,expectedVersion?:number,human?:boolean,reason?:{code?:string,message?:string}}} input
+   */
+  async function transition(projectId, nodeId, input = {}) {
+    const change = input !== null && typeof input === 'object' ? input : {}
+    return withWrite(async () => {
+      const node = getNode(projectId, nodeId)
+      if (node === undefined) return fail('unknown-node', `节点不存在：${nodeId}`)
+      const verdict = evaluateTransition({ ...change, node })
+      if (!verdict.ok) return verdict
+      if (verdict.late === true) return { ok: true, applied: false, late: true, node }
+      if (verdict.noop === true) return { ok: true, applied: false, noop: true, node }
+      const parsed = NODE_SCHEMA.parse(transitionNode(node, {
+        to: change.to,
+        attemptId: change.attemptId,
+        reason: change.reason,
+      }))
+      if (!parsed.ok) return parsed
+      const written = await writeNode(parsed.value)
+      if (!written.ok) return written
+      return { ok: true, applied: true, node: written.node }
+    })
+  }
+
   return {
     openProject, updateProject, listProjects, getProject,
     putNode, getNode, listNodes, deleteNode,
     putEdge, listEdges, setNodeCollapsed, setNodeChat,
     putAttempt, getAttempt, listAttempts,
     putNotification, getNotification, listNotifications, ackNotification,
+    transition,
     health: () => ({
       openedAt,
       projects: rows(projects).length,

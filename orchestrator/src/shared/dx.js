@@ -18,6 +18,8 @@ export const ORCHESTRATOR_UI_VERSION = '0.5.0'
 /** 六态名（画布视觉档位之外的 host 状态全集，调试时对照用）。 */
 export const DX_STATES = Object.freeze([
   'draft', 'ready', 'running', 'awaiting-human', 'blocked', 'done', 'failed', 'cancelled', 'stale',
+  // P3-02 执行状态：追加在尾部，保持既有 0.5.0 前缀不变。
+  'queued', 'verifying',
 ])
 
 /** 卡片三轴枚举（`data-state` / `data-selected` / `data-rel`）。 */

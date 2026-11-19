@@ -9,7 +9,7 @@ export const NODE_KINDS = [
 export const CONTAINER_KINDS = new Set(['project', 'phase', 'stream', 'module', 'feature', 'doc'])
 export const PROJECT_STATUSES = new Set(['planning', 'awaiting-approval', 'running', 'paused', 'done'])
 export { ORCH_KINDS, TASK_CATS, canContain, isContainerKind, isOrchKind }
-export const NODE_STATUSES = new Set(['draft', 'ready', 'running', 'awaiting-human', 'blocked', 'done', 'failed', 'cancelled', 'stale'])
+export const NODE_STATUSES = new Set(['draft', 'ready', 'queued', 'running', 'verifying', 'awaiting-human', 'blocked', 'done', 'failed', 'cancelled', 'stale'])
 
 /**
  * 节点会话绑定字段：只能由节点会话服务（`sessions.js` → `store.setNodeChat`）写入。
@@ -83,6 +83,15 @@ function normalizeStatusReason(value) {
     message: typeof value.message === 'string' ? value.message : '',
     at: Number.isFinite(value.at) ? value.at : null,
     by: nonEmpty(value.by) ? value.by : null,
+  }
+}
+
+/** 节点受阻原因 `{code,message}`；无原因时 null。 */
+function normalizeBlockedReason(value) {
+  if (!isObject(value) || !nonEmpty(value.code)) return null
+  return {
+    code: value.code,
+    message: typeof value.message === 'string' ? value.message : '',
   }
 }
 
@@ -165,6 +174,9 @@ export const NODE_SCHEMA = {
       value: {
         id: value.id, projectId: value.projectId, parentId: value.parentId ?? null,
         kind: value.kind, name: value.name.trim(), status,
+        // P3-02：规格版本（CAS expectedVersion 的依据；v1 记录缺失时按 1）。
+        version: Number.isInteger(value.version) && value.version > 0 ? value.version : 1,
+        blockedReason: normalizeBlockedReason(value.blockedReason),
         // v0.5：task 的交付物类别；其它 kind 保持 null（旧 kind 数据也为 null）。
         cat: nonEmpty(value.cat) && TASK_CATS.includes(value.cat) ? value.cat : null,
         readOnly: value.readOnly === true,

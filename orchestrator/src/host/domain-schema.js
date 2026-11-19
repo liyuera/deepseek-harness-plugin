@@ -108,6 +108,12 @@ export function buildValueSchemas({ z } = {}) {
       cat: z.string().nullable().optional(),
       name: z.string().min(1),
       status: z.enum(NODE_STATUS_NAMES),
+      // P3-02：规格版本（CAS）与受阻原因；v1 记录没有，optional 兼容。
+      version: z.number().int().positive().optional(),
+      blockedReason: z.looseObject({
+        code: z.string().min(1),
+        message: z.string().optional(),
+      }).nullable().optional(),
       readOnly: z.boolean().optional(),
       checks: z.array(z.unknown()).optional(),
       targetNodeId: z.string().min(1).nullable().optional(),

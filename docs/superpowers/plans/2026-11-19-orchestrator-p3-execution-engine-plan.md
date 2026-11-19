@@ -1,6 +1,6 @@
 # 编排台 P3 开发任务：自动执行引擎
 
-> 状态：**进行中**。P2.5（全局项目总览）已交付并自动验收；P3-00/P3-01 已交付，P3-02 起未开始。
+> 状态：**进行中**。P2.5（全局项目总览）已交付并自动验收；P3-00/P3-01/P3-02 已交付，P3-03 起未开始。
 > 契约：`docs/superpowers/specs/2026-11-17-orchestrator-design.md` §8 / §8.10 / §10 / §13；本文只拆任务，冲突以 spec 为准。
 > 入口条件：项目 `status=running` 且 `approvedPlanVersion` 存在；叶子 `ready`；驱动会话 live 或可恢复。
 
@@ -32,6 +32,7 @@
 | P3-04 | **checks runner** | `src/host/engine/checks.js`：cmd/glob/file 检查、净化 env、cwd、超时、输出末 200 行、结构化结果 | — | 超时/非 0/输出截断/env 不泄漏 `DSH_HOME`/provider key 测试 |
 | P3-05 | **调度骨架** | `src/host/engine/scheduler.js`：就绪条件、wave/criticalPath、capacity、scope 冲突、驱动租约前置；tick 单飞，只写 `queued` 不执行 | P3-02/03/04 | 就绪/波次/容量/冲突/租约离线测试；重复 tick 不重复排队 |
 
+> **P3-02 ✅ 已实现（2026-11-19）**：`src/host/engine/state.js`（状态/事件枚举、`TRANSITION_TABLE`、三键 CAS、迟到/幂等判定、`transitionNode`）；`store.transition()` 在写队列内校验并落库；domain 补 `queued/verifying` 状态、节点 `version/blockedReason`；画布/DX 同步新状态的视觉档与文案。验收：新增 15 条单测（`test/engine-state.test.js`，覆盖 queued→running→verifying→done/blocked、非法迁移、CAS `stale-transition`/`stale-view`、迟到 attempt、重复对账 `noop`、blockedReason 清理），`npm test` **250/250**；schema verifier **16/16**；真实 v1 存储文件 0 条 invalid。
 > **P3-01 ✅ 已实现（2026-11-19）**：`domain-schema.js` v2（`compatibleVersions:[1]`，新增 `attempts/notifications` 表）；project 增 `statusReason/budgetUsed`、node 增 `activeSessionId/lastAttemptId/estimate/retryPolicy/expectedDuration`；`domain.js` 新增 `ATTEMPT_SCHEMA/NOTIFICATION_SCHEMA` 与写路径默认值归一；`store.js` 新增 attempt/通知 CRUD + 有界保留（attempt 每节点 5 次完整、更早摘要；通知每项目 2000 条，超限先淘汰已 ack→已投递→最旧 pending）。验收：新增 17 条单测（`test/domain-v2.test.js`、`test/store-attempts.test.js`），`npm test` **235/235**；schema verifier **16/16**；真实 v1 存储文件（6 项目 / 174 节点 / 181 边）在 v2 schema 下 0 条 invalid、`attempts/notifications` 按空表打开。
 
 ### P3B 最小自动执行（一个 task 跑通）

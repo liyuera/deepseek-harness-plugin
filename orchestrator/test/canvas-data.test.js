@@ -121,7 +121,9 @@ test('status mapping keeps the prototype visual tier and the real status text', 
   const cases = [
     ['draft', 'draft', '草稿', false],
     ['ready', 'ready', '就绪', false],
+    ['queued', 'ready', '排队中', false], // P3-02：排队复用 ready 视觉档
     ['running', 'running', '运行中', false],
+    ['verifying', 'running', '验收中', false], // P3-02：验收复用 running 视觉档
     ['awaiting-human', 'stale', '待人工', false],
     ['blocked', 'blocked', '受阻', false],
     ['done', 'done', '完成', false],

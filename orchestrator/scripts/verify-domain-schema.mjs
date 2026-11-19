@@ -149,6 +149,8 @@ const projectV2Record = {
 /** P3-01：带执行字段的节点。 */
 const nodeV2Record = {
   ...rootRecord,
+  version: 2,
+  blockedReason: null,
   activeSessionId: 'session-1',
   lastAttemptId: 'attempt-1',
   estimate: { files: 2, minutes: 10, tokens: 1800 },
@@ -249,7 +251,7 @@ check('legacy v1 project/node records still open (P3 fields optional)', () => {
   for (const field of ['statusReason', 'budgetUsed']) {
     assert.equal(Object.hasOwn(project, field), false, `v1 project must not gain ${field}`)
   }
-  for (const field of ['activeSessionId', 'lastAttemptId', 'estimate', 'retryPolicy', 'expectedDuration']) {
+  for (const field of ['version', 'blockedReason', 'activeSessionId', 'lastAttemptId', 'estimate', 'retryPolicy', 'expectedDuration']) {
     assert.equal(Object.hasOwn(node, field), false, `v1 node must not gain ${field}`)
   }
 })
@@ -261,11 +263,20 @@ check('P3 project fields parse (statusReason/budgetUsed)', () => {
   expectRejected(project, { ...projectV2Record, budgetUsed: { tokensIn: -1 } }, 'negative budget counter')
 })
 
-check('P3 node fields parse (activeSessionId/lastAttemptId/estimate/retryPolicy/expectedDuration)', () => {
+check('P3 node fields parse (status/version/blockedReason + engine fields)', () => {
   const node = spec.tables.nodes.valueSchema
   assert.deepEqual(node.parse(nodeV2Record), nodeV2Record)
+  for (const status of ['queued', 'verifying']) {
+    assert.equal(node.parse({ ...nodeV2Record, status }).status, status)
+  }
+  assert.deepEqual(
+    node.parse({ ...nodeV2Record, blockedReason: { code: 'stopped', message: '用户停止' } }).blockedReason,
+    { code: 'stopped', message: '用户停止' },
+  )
   expectRejected(node, { ...nodeV2Record, expectedDuration: -1 }, 'negative expectedDuration')
   expectRejected(node, { ...nodeV2Record, activeSessionId: '' }, 'empty activeSessionId')
+  expectRejected(node, { ...nodeV2Record, version: 0 }, 'non-positive version')
+  expectRejected(node, { ...nodeV2Record, blockedReason: { message: '缺少 code' } }, 'blockedReason without code')
 })
 
 check('node schema rejects unknown kind / missing projectId / envelope', () => {

@@ -82,7 +82,8 @@ orchestrator/
 - **承载面**：画布注册为 `main` 槽的 keyed entry（key=`orchestrator`），入口是 `sidebar.panellist` 行；画布在 shadow DOM 里自绘（与原型 v0.4 的 stage 结构/CSS 同源），面板/详情/toast 是 light DOM React。`shell.overlay`/右栏 E 方案/`conversation.view` 均未使用（Task 6g 迁移）。
 - **数据流**：`MainPanelRoot` 先 `GET /api/orchestrator/projects` 读全局项目/工作区 → 用户点卡片后 `GET /api/orchestrator/state?projectId=[&sessionId=]` → `adaptCanvasGraph`（shared `canvas-data.js` 的逐字内联副本）→ shadow 引擎布局/渲染；`sessionId` 只决定 `context.inlineChat`，不决定项目可读性。用户动作只改内存（选中/折叠/视图/拖拽位置），写库仍走 agent 工具；P2 的审批动作走 `POST /api/orchestrator/action`，新建项目走 `POST /api/orchestrator/project`。
 - **原生 Chat**：面板「对话」tab 用宿主 `sessions.retain` 绑定子会话；消息/输入/停止全部是宿主组件，插件只提供 404 外壳、tabs、权限 chip。
-- **存储域**：`orchestrator` **v2**（`compatibleVersions:[1]`，v1 文件兼容打开、下次写入升 stamp），表 `projects`（projectId）/`nodes`（`projectId/nodeId`）/`edges`（`projectId/edgeId`）/`attempts`（`projectId/nodeId/attemptNo`，每节点最近 5 次完整、更早摘要）/`notifications`（`projectId/dedupeKey`，每项目 2000 条；超限先淘汰已 ack→已投递→最旧 pending）/`meta`（write:seq），单文件全量重写，写队列串行化。
+- **存储域**：`orchestrator` **v2**（`compatibleVersions:[1]`，v1 文件兼容打开、下次写入升 stamp），表 `projects`（projectId）/`nodes`（`projectId/nodeId`，含 `version/blockedReason` 与执行字段）/`edges`（`projectId/edgeId`）/`attempts`（`projectId/nodeId/attemptNo`，每节点最近 5 次完整、更早摘要）/`notifications`（`projectId/dedupeKey`，每项目 2000 条；超限先淘汰已 ack→已投递→最旧 pending）/`meta`（write:seq），单文件全量重写，写队列串行化。
+- **状态机（P3-02）**：`src/host/engine/state.js` 定义 `draft/ready/queued/running/verifying/awaiting-human/blocked/done/failed/cancelled/stale` 与事件迁移表；`store.transition()` 在写队列内做「迁移表 + `expectedStatus/expectedVersion/attemptId` 三键 CAS」，迟到事件返回 `late` 不写节点、重复对账返回 `noop`、非法迁移返回 `invalid-transition`。画布把 `queued` 映射为 ready 档、`verifying` 映射为 running 档。
 - **安全边界**：所有 host 读写走官方 `connection.fetch`（`/api` 前缀，宿主 carrier 已完成 cookie/Host/Origin/peer 校验）。P2.5 起项目/节点/审批是全局面，不再按请求方 session 的 workspace 过滤；`session/open` 仍要求 live driver 且其 `header.cwd` 等于项目 cwd；`session/ensure` 只接受项目 cwd 并只返回 driver id。错误文案静态化；节点会话创建后显式 pin `workspace-write`。
 - **调试面**：正式 DX 是 `window.orchestratorUI`（0.5.0）——`state/getPanel/getSurface/getReminders/getNodes/getNodeState/getSelected/getView/measure` 与 `openPanel/minimizePanel/closeOverlay/backToConversation/select/clearSelection/fit/focus/initialView/theme`；不含会话 id、不写 console。P0/U5 的 `window.__orchP1`/`__orchP0`/`__orchU5` 与 `orch_p0_probe`、`/orchestrator-p0/*` 已删除。
 
@@ -101,7 +102,7 @@ npm run baseline              # P0 基线证据冒烟（scripts/baseline-probe.m
 ## 限制（P1 已知边界）
 
 - **全局入口的边界**：项目按 workspace cwd 绑定；新建项目只能选 host 已注册的工作区（不提供任意目录输入）。节点「对话」在没有同工作区 on-screen 会话时会自动创建一个普通驱动会话（可能在侧栏出现一条会话记录），这是为了不让节点对话重新耦合回「先开会话」。
-- **无执行引擎**：P3-01 已落存储 v2（attempt/通知表、有界保留）与节点/项目执行字段，但**仍不派发、不调度、不跑验收命令**；详情里的「最近执行/证据」仍是稳定占位，节点状态只由 `orch_node` 工具写。
+- **无执行引擎**：P3-01/P3-02 已落存储 v2（attempt/通知表、有界保留）与确定性状态机（迁移表 + 三键 CAS），但**仍不派发、不调度、不跑验收命令**；状态迁移目前只有内部 API（还没有 engine 路由/UI 动作），详情里的「最近执行/证据」仍是稳定占位。
 - **审批（P2 已接）**：详情审批面走 `POST /api/orchestrator/action`（approve-plan / reject-plan，带 `expectedVersion=planVersion`），成功后刷新 state；计划/门禁之外的暂停/停止项目按钮仍是占位反馈。
 - **选中不持久化**：选中节点只在内存；刷新/关闭主面板后重新选节点继续聊。折叠/拖拽位置也不入库。
 - **原型拷贝需同步**：画布 stage 模板/CSS 与 `docs/superpowers/mocks/orchestrator-ui.html`（v0.4 冻结）同源，改原型需同步 `client.js`；`src/shared/*` 在 `client.js` 里是逐字内联副本，改 shared 忘记同步会让 `test/client-drift.test.js` / `test/ax-contract.test.js` 变红。

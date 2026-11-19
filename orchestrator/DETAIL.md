@@ -14,7 +14,8 @@
 | `src/host/domain.js` | 类型/状态/边类型常量、`PROJECT/NODE/EDGE/ATTEMPT/NOTIFICATION_SCHEMA.parse`、`validateGraph`（唯一根、父子环、跨项目、依赖环）、`stripHostManagedFields` | 纯逻辑，不 import `@deepseek-ai/*`；P3 字段（`statusReason/budgetUsed/activeSessionId/lastAttemptId/estimate/retryPolicy/expectedDuration`）在这里归一化默认值 |
 | `src/host/domain-schema.js` | storageDomain 的 zod 声明：`orchestrator` v2（`compatibleVersions:[1]`），表 `projects/nodes/edges/attempts/notifications/meta` | 用 `z.looseObject` 让持久值原样返回；v1 记录缺新字段/new 表时仍可打开；不静态 import zod（Electron-as-node 校验用注入） |
 | `src/host/domain-open.js` | 域生命周期：单飞打开、`already-open` 10×100ms 重试、per-fiber 缓存、幂等关闭 | 重载竞争时旧 fiber 关闭 vs 新 fiber 打开 |
-| `src/host/store.js` | 唯一 writer：storageDomain 适配、写队列串行化、项目/节点/边 CRUD、整图校验、`chat*` 会话字段写入、attempt/通知 CRUD + 有界保留（attempt 每节点最近 5 次完整、通知每项目 2000 条） | `entries()` 单次迭代器必须立即物化；读→校验→写整体留在队列 |
+| `src/host/store.js` | 唯一 writer：storageDomain 适配、写队列串行化、项目/节点/边 CRUD、整图校验、`chat*` 会话字段写入、attempt/通知 CRUD + 有界保留（attempt 每节点最近 5 次完整、通知每项目 2000 条）、`transition()` 状态迁移（写队列内 CAS） | `entries()` 单次迭代器必须立即物化；读→校验→写整体留在队列 |
+| `src/host/engine/state.js` | 确定性状态机（P3-02）：`NODE_STATES`（含 `queued/verifying`）、`TRANSITION_TABLE`（from+event→to）、`evaluateTransition`（迁移表 + 三键 CAS + 迟到/幂等）、`transitionNode`（写 status/lastAttemptId/blockedReason） | 纯逻辑，不碰 store；`stalled` 不是持久状态，不在这里 |
 | `src/host/tools.js` | `orch_project` / `orch_node` / `orch_status` / `orch_scan` / `orch_plan` 定义与纯 handler | 工作区来自 `exec.agent.session.header.cwd`；未知参数/字段自行拒绝（宿主普通注册不预校验）；`chat*` 与 `activeSessionId/lastAttemptId` 从节点写入口剥离 |
 | `src/host/plan.js` | P2 计划服务：工作区画像、v0.5 计划校验/落库、planVersion、`sys:plan-approval-v*` 门禁、approve/reject 状态机 | 审批动作 human-only；校验失败零写入；merge 模式 |
 | `src/host/routes.js` | `makeRouteHandlers`（纯 handler）+ `registerChannelRoutes`（官方 `/api` exact 路由） | JSON object only、≤64KiB；静态错误文本；P2.5 起项目/节点/审批全局可读写，只有 `session/open` 做 driver→workspace 校验 |
@@ -77,7 +78,7 @@ GET /api/orchestrator/state?projectId=[&sessionId]
 | 表 | key | value |
 | --- | --- | --- |
 | `projects` | `projectId` | 标准化项目（P3 起含 `statusReason/budgetUsed/settings`） |
-| `nodes` | `${projectId}/${nodeId}` | 标准化节点（含会话绑定 `chat*` 与 P3 执行字段 `activeSessionId/lastAttemptId/checks/estimate/retryPolicy/expectedDuration`） |
+| `nodes` | `${projectId}/${nodeId}` | 标准化节点（含会话绑定 `chat*`、P3 执行字段 `activeSessionId/lastAttemptId/checks/estimate/retryPolicy/expectedDuration`、规格版本 `version` 与 `blockedReason`） |
 | `edges` | `${projectId}/${edgeId}` | `{id,projectId,from,to,type}`，`type ∈ depends/informs/blocks/verifies/consumes` |
 | `attempts` | `${projectId}/${nodeId}/${attemptNo}` | attempt 记录（spec §5.5）；每节点最近 5 次保留完整证据，更早的 `retention:'summary'`（证据只剩 `baselineId`、result 摘要 ≤4000 字/≤200 文件） |
 | `notifications` | `${projectId}/${dedupeKey}` | 通知 outbox（`deliveredAt/ackedAt`）；同 dedupeKey upsert，每项目 2000 条上限，超限先淘汰已 ack → 已投递 → 最旧 pending |
@@ -85,6 +86,7 @@ GET /api/orchestrator/state?projectId=[&sessionId]
 
 - 写路径：`store.js` 是所有写入的唯一入口；每个写操作在 `withWrite` 队列内「读当前图 → 合并待写 → `validateGraph` → `put`」，避免并发写各自基于旧快照通过校验。attempt 同 `(nodeId,attemptNo)` 只允许同 `attemptId` 更新（开始/结束两次写），换 id 返回 `attempt-conflict`。
 - 读路径：`entries()` 单次迭代器立即物化为数组；`state` handler 返回 `{project,nodes,edges}`；attempt 按 `nodeId/attemptNo` 稳定排序，通知按 `createdAt/dedupeKey` 稳定排序。
+- 状态迁移：`store.transition(projectId, nodeId, {to,event,attemptId,expectedStatus,expectedVersion,human,reason})` 在写队列内先跑 `engine/state.js` 的迁移表 + 三键 CAS，再 `NODE_SCHEMA` 归一化落库；迟到事件返回 `{ok:true,applied:false,late:true}` 且不写节点，重复对账返回 `noop`，非法迁移返回 `invalid-transition`。
 - 版本/迁移：v2 只做兼容读取 —— 新字段在 zod 里 optional（打开不失败）、在写路径 `PROJECT/NODE_SCHEMA` 里补默认值；v1 缺失的 `attempts/notifications` 表由 backend 初始化为空表。旧项目/节点在下一次写入时自然升级为 v2 形状。P5 才做重载恢复与 200 节点存储压测。
 
 ## 4. Slots（宿主客户端）
@@ -137,7 +139,7 @@ spec §11.16 的 `orchestrator:selection/panel/theme` CustomEvent **P1 未实现
 
 > 完整任务拆分：`docs/superpowers/plans/2026-11-19-orchestrator-p3-execution-engine-plan.md`。
 
-P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 与详情审批动作。P2.5 已完成：全局项目总览、跨工作区项目列表、无会话新建/进入项目、`session/ensure` 驱动的普通 Conversation 节点对话。剩余：
+P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 与详情审批动作。P2.5 已完成：全局项目总览、跨工作区项目列表、无会话新建/进入项目、`session/ensure` 驱动的普通 Conversation 节点对话。P3-01/P3-02 已完成：存储 v2（attempt/通知表 + 有界保留、节点/项目执行字段）与确定性状态机（迁移表 + 三键 CAS + 迟到/幂等）。剩余：
 
 1. **执行引擎**：dispatcher/lease/attempt/evidence；批准后叶子 `ready` 由调度器按依赖/契约/预算/租约门控派发；节点状态由引擎推进（模型只能 claim，spec §8.10）。
 2. **验收与重试**：引擎执行 checks、完成率 continuation（5 轮）、崩溃重试（初次+3）、停滞 20min、awaiting-human 强提醒。

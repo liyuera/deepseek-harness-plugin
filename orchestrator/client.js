@@ -223,7 +223,9 @@ window.__ModuleLoader__.load({
     const STATUS_META = Object.freeze({
       draft: { label: '草稿', tone: 'slate' },
       ready: { label: '就绪', tone: 'accent' },
+      queued: { label: '排队中', tone: 'accent' },
       running: { label: '运行中', tone: 'accent' },
+      verifying: { label: '验收中', tone: 'accent' },
       'awaiting-human': { label: '待人工', tone: 'red' },
       blocked: { label: '受阻', tone: 'red' },
       done: { label: '完成', tone: 'green' },
@@ -1368,7 +1370,9 @@ window.__ModuleLoader__.load({
     function canvasStatusOf(status) {
       switch (status) {
         case 'ready': return 'ready'
+        case 'queued': return 'ready'
         case 'running': return 'running'
+        case 'verifying': return 'running'
         case 'blocked': return 'blocked'
         case 'failed': return 'blocked'
         case 'awaiting-human': return 'stale'
@@ -1389,7 +1393,9 @@ window.__ModuleLoader__.load({
     function canvasStatusText(status) {
       switch (status) {
         case 'ready': return '就绪'
+        case 'queued': return '排队中'
         case 'running': return '运行中'
+        case 'verifying': return '验收中'
         case 'blocked': return '受阻'
         case 'failed': return '失败'
         case 'awaiting-human': return '待人工'
@@ -6308,6 +6314,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
     /** 六态名（画布视觉档位之外的 host 状态全集，调试时对照用）。 */
     const DX_STATES = Object.freeze([
       'draft', 'ready', 'running', 'awaiting-human', 'blocked', 'done', 'failed', 'cancelled', 'stale',
+      // P3-02 执行状态：追加在尾部，保持既有 0.5.0 前缀不变。
+      'queued', 'verifying',
     ])
 
     /** 卡片三轴枚举（`data-state` / `data-selected` / `data-rel`）。 */
