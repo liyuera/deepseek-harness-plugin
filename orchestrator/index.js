@@ -62,12 +62,30 @@ export function apply(ctx) {
         }
         const store = createStore(handle.domain)
         const agents = readService(storageCtx, 'agents')
-        const workspaceRegistry = readService(ctx, 'workspaceRegistry')
         const sessionController = readService(ctx, 'sessionController')
+        // Do not cache optional services at cold-start: workspaceRegistry may
+        // become active after this plugin's fiber. Resolve it per call instead.
+        const workspaceRegistry = {
+          list () {
+            try {
+              const registry = readService(ctx, 'workspaceRegistry')
+              return typeof registry?.list === 'function' ? registry.list() : []
+            } catch {
+              return []
+            }
+          },
+          async resolveByPath (path) {
+            try {
+              const registry = readService(ctx, 'workspaceRegistry')
+              return typeof registry?.resolveByPath === 'function' ? await registry.resolveByPath(path) : undefined
+            } catch {
+              return undefined
+            }
+          },
+        }
         const listWorkspaces = () => {
           try {
-            const entries = workspaceRegistry?.list?.() ?? []
-            return entries.map(entry => ({
+            return workspaceRegistry.list().map(entry => ({
               id: typeof entry?.id === 'string' ? entry.id : '',
               path: typeof entry?.path === 'string' ? entry.path : '',
               title: typeof entry?.title === 'string' ? entry.title : '',
