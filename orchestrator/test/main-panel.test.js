@@ -385,3 +385,12 @@ test('global hub: overview reads /projects, not the on-screen session workspace'
   assert.match(CLIENT_TEXT, /driverId === null \? '' : `&sessionId=/)
   assert.match(CLIENT_TEXT, /GET \/api\/orchestrator\/projects/)
 })
+
+test('native fallback: remembers the ordinary-conversation target and renders reopen state', () => {
+  // fallback 成功写 module 级 map；ChatPanel 在 target 为空、nativeTarget 非空时展示「已在普通对话中打开」。
+  assert.match(CLIENT_TEXT, /nativeChatTargets\.set\(nativeKey/)
+  assert.match(CLIENT_TEXT, /nativeChatTargets\.get\(`\$\{data\.project === null \? '' : data\.project\.id\}\/\$\{panel\.selectedNodeId\}`\)/)
+  assert.match(CLIENT_TEXT, /nativeTarget: selectedNativeTarget/)
+  assert.match(CLIENT_TEXT, /data-orch-act': 'reopen-native-chat'/)
+  assert.match(CLIENT_TEXT, /panel\.nativeOpenedTitle/)
+})

@@ -343,6 +343,9 @@ window.__ModuleLoader__.load({
       "panel.tab.detail": "详情",
       "panel.noSelectionTitle": "未选择节点",
       "panel.noSelectionText": "点击画布上的节点卡片查看详情；点卡片上的「对话」在右侧打开该节点的原生 DSH 对话。",
+      "panel.nativeOpenedTitle": "已在普通对话中打开",
+      "panel.nativeOpenedText": "当前会话不属于该项目工作区，无法在这个面板内嵌；该节点会话已在普通 DSH 对话中打开。",
+      "panel.reopenNative": "再次打开普通对话",
       "shortcuts.title": "画布快捷键与节点状态",
       "shortcuts.pan": "平移画布",
       "shortcuts.kbd.dragBlank": "拖动空白",
@@ -468,6 +471,9 @@ window.__ModuleLoader__.load({
       "panel.tab.detail": "Details",
       "panel.noSelectionTitle": "No node selected",
       "panel.noSelectionText": "Click a node card to view details; click \"Chat\" on a card to open that node's native DSH conversation.",
+      "panel.nativeOpenedTitle": "Opened in a regular conversation",
+      "panel.nativeOpenedText": "The current session is outside this project workspace, so it cannot be embedded here; the node session is open as a regular DSH conversation.",
+      "panel.reopenNative": "Reopen regular conversation",
       "shortcuts.title": "Canvas shortcuts and node states",
       "shortcuts.pan": "Pan canvas",
       "shortcuts.kbd.dragBlank": "Drag blank",
@@ -992,6 +998,11 @@ window.__ModuleLoader__.load({
      * 应用重启 / 从「全部项目」退出后为 null，保证侧栏入口默认是全局总览。
      */
     let resumeProjectId = null
+    /**
+     * 跨工作区 fallback 打开的节点会话（普通对话）：`projectId/nodeId` →
+     * `{ parentSessionId, childSessionId }`。module 级，主面板 unmount 后返回仍可显示。
+     */
+    const nativeChatTargets = new Map()
 
     /** 记录一条静态化错误（最多 20 条；`error.message` 可能含宿主动态文本，但宿主错误都是静态短句）。 */
     function pushDiagError(scope, error) {
@@ -1940,7 +1951,7 @@ window.__ModuleLoader__.load({
     function ChatPanel(props) {
       const {
         panel, panelHidden, selectedNode, nodes, edges, driverId, project, plan, approvalBusy, inlineChat,
-        target, opening, error,
+        target, nativeTarget, opening, error,
         sessions: sessionsService, SessionProvider, renderFactorySlot, panelRef,
         onSetTab, onCollapse, onOpenChat, onApprovePlan, onRejectPlan,
       } = props
@@ -2072,6 +2083,19 @@ window.__ModuleLoader__.load({
               'data-orch-act': 'retry-open',
               onClick: () => { onOpenChat() },
             }, svgIcon('refresh', 12), '重试'))
+        } else if (target === null && nativeTarget !== null && nativeTarget !== undefined) {
+          inner = h(PanelPlaceholder, {
+            title: t('panel.nativeOpenedTitle'),
+            detail: t('panel.nativeOpenedText'),
+          })
+          inner = h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, flex: 1, justifyContent: 'center' } },
+            inner,
+            h('button', {
+              type: 'button',
+              className: 'orch-btn',
+              'data-orch-act': 'reopen-native-chat',
+              onClick: () => { onOpenChat() },
+            }, svgIcon('chat', 13), t('panel.reopenNative')))
         } else if (target !== null) {
           inner = h(ChatBoundary, {
             key: `${target.parentSessionId}\u0000${target.childSessionId}`,
@@ -2442,12 +2466,16 @@ svg{display:block;flex:none}
 .tbtn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
 .tbtn.primary:hover{filter:brightness(1.05)}
 .topbar-right{right:16px;top:14px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;max-width:calc(100% - 340px)}
-.search{display:flex;align-items:center;gap:6px;padding:5px 9px;background:var(--card);border:1px solid var(--border);border-radius:9px;box-shadow:var(--shadow-float)}
-.search input{border:0;outline:0;background:transparent;font-size:11.5px;color:var(--text);width:146px;font-family:inherit}
+/* P2.5：顶栏四个模块统一 34px 高；内部控件按 32/26 层级对齐。 */
+.topbar-right > .search,
+.topbar-right > .filters,
+.topbar-right > .toolgroup{height:34px;box-sizing:border-box}
+.search{display:flex;align-items:center;gap:6px;padding:0 9px;background:var(--card);border:1px solid var(--border);border-radius:9px;box-shadow:var(--shadow-float)}
+.search input{border:0;outline:0;background:transparent;font-size:11.5px;color:var(--text);width:146px;height:32px;line-height:32px;padding:0;font-family:inherit}
 .search input::placeholder{color:var(--text-3)}
 .search svg{width:12px;height:12px;color:var(--text-3)}
-.filters{display:flex;gap:2px;padding:3px;background:var(--card);border:1px solid var(--border);border-radius:9px;box-shadow:var(--shadow-float)}
-.fchip{font-size:10.5px;padding:3px 8px;border-radius:6px;color:var(--text-2)}
+.filters{display:flex;align-items:center;gap:2px;padding:3px;background:var(--card);border:1px solid var(--border);border-radius:9px;box-shadow:var(--shadow-float)}
+.fchip{display:flex;align-items:center;justify-content:center;height:26px;font-size:10.5px;padding:0 8px;border-radius:6px;color:var(--text-2);line-height:1}
 .fchip.on{background:var(--accent-soft);color:var(--accent);font-weight:600}
 .iconbtn{width:28px;height:28px;border-radius:8px;border:1px solid var(--border);background:var(--card);color:var(--text-2);
   display:flex;align-items:center;justify-content:center;box-shadow:var(--shadow-float)}
@@ -2456,7 +2484,7 @@ svg{display:block;flex:none}
 :host([data-theme="dark"]) .iconbtn:hover{background:rgba(255,255,255,.06)}
 .iconbtn.on{background:var(--accent-soft);border-color:transparent;color:var(--accent)}
 .toolgroup{display:flex;gap:4px;align-items:center;padding:3px;background:var(--card);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow-float)}
-.toolgroup .iconbtn{box-shadow:none;border-color:transparent;width:24px;height:24px}
+.toolgroup .iconbtn{box-shadow:none;border-color:transparent;width:26px;height:26px}
 .zoombar{right:16px;bottom:16px;display:flex;align-items:center;gap:2px;padding:3px;background:var(--card);
   border:1px solid var(--border);border-radius:9px;box-shadow:var(--shadow-float)}
 .zoombar .z{font-size:10.5px;color:var(--text-2);padding:0 6px;min-width:40px;text-align:center;font-variant-numeric:tabular-nums}
@@ -2474,7 +2502,7 @@ svg{display:block;flex:none}
 .mm-node{position:absolute;border-radius:1.5px;opacity:.75}
 .mm-view{position:absolute;border:1.5px solid var(--accent);border-radius:5px;background:color-mix(in srgb,var(--accent) 10%,transparent);pointer-events:none}
 .tbtn[disabled]{opacity:.55;cursor:not-allowed}
-.overlay-exit{display:flex;align-items:center;gap:4px;font-size:11px;padding:4px 10px;border-radius:8px;border:1px solid var(--border);
+.overlay-exit{display:flex;align-items:center;gap:4px;height:34px;box-sizing:border-box;font-size:11px;padding:0 10px;border-radius:8px;border:1px solid var(--border);
   background:var(--card);color:var(--text-2);box-shadow:var(--shadow-float);white-space:nowrap}
 .overlay-exit svg{width:12px;height:12px}
 .overlay-exit:hover{color:var(--text);border-color:var(--border-strong)}
@@ -5510,6 +5538,9 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         ? null
         : data.nodes.find(node => node.id === panel.selectedNodeId) ?? null
       const selectedTarget = panel.selectedNodeId === null ? null : targets[panel.selectedNodeId] ?? null
+      const selectedNativeTarget = panel.selectedNodeId === null
+        ? null
+        : nativeChatTargets.get(`${data.project === null ? '' : data.project.id}/${panel.selectedNodeId}`) ?? null
       const selectedError = panel.selectedNodeId === null ? null : chatErrors[panel.selectedNodeId] ?? null
       const selectedOpening = panel.selectedNodeId !== null && openingNodeId === panel.selectedNodeId
 
@@ -5561,6 +5592,22 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         if (project === null) return
         const inline = data.context?.inlineChat === true && data.driverId !== null
         const driverId = inline ? data.driverId : null
+        const nativeKey = `${project.id}/${nodeId}`
+        // 已在本页通过 fallback 打开过普通对话：直接回到那个会话，不再重建 driver。
+        if (!inline) {
+          const known = nativeChatTargets.get(nativeKey)
+          const workspace = uiWorkspaceService
+          if (known !== undefined && workspace !== null && workspace !== undefined
+            && typeof workspace.openSession === 'function') {
+            try {
+              workspace.openSession(known.childSessionId)
+              showToast(t('hub.chatOpened'))
+              return
+            } catch {
+              /* 打开失败则走下面的重建/重开路径 */
+            }
+          }
+        }
         // 复用路径：节点已经由本 driver 建过 continuable 子会话（host 判据同款）。
         if (inline && typeof node.chatSessionId === 'string' && node.chatSessionId !== ''
           && node.chatParentSessionId === driverId) {
@@ -5606,6 +5653,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             fail('session/open: 响应缺少 data.childSessionId')
             return
           }
+          nativeChatTargets.delete(nativeKey)
           setTargets(previous => ({ ...previous, [nodeId]: { parentSessionId, childSessionId } }))
           applyChild(parentSessionId, childSessionId)
         }
@@ -5639,6 +5687,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             return
           }
           applyChild(parentSessionId, childSessionId)
+          nativeChatTargets.set(nativeKey, { parentSessionId, childSessionId })
           const workspace = uiWorkspaceService
           if (workspace === null || workspace === undefined || typeof workspace.openSession !== 'function') {
             fail('节点会话已创建，但当前没有可用的会话导航服务')
@@ -6018,6 +6067,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             onApprovePlan: () => { void runPlanAction('approve-plan') },
             onRejectPlan: (reason) => { void runPlanAction('reject-plan', { reason }) },
             target: selectedTarget,
+            nativeTarget: selectedNativeTarget,
             opening: selectedOpening ? panel.selectedNodeId : null,
             error: selectedError,
             sessions,
@@ -6529,7 +6579,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-head-actions{flex:none;display:flex;align-items:center;gap:8px}
 .orch-head-counts{font-size:10.5px;color:var(--orch-text-3);white-space:nowrap}
 .orch-body{position:relative;flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
-.orch-body .orch-panel{top:16px;bottom:16px}
+.orch-body .orch-panel{top:64px;bottom:16px}
 .orch-body .orch-fab{bottom:20px}
 .orch-hub{flex:1 1 auto;min-height:0;overflow:auto;padding:22px 28px 48px;display:flex;flex-direction:column;gap:20px}
 .orch-hub::-webkit-scrollbar{width:9px}

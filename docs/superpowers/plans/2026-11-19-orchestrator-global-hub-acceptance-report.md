@@ -11,7 +11,7 @@
 
 未重复执行：真实新建项目提交（会留下测试项目）、计划审批全流程（P2 已验收，P2.5 只涉及全局可调用，已有路由单测）。这两项不是 P2.5 的核心回归。
 
-自动化：`cd orchestrator && node --test test/*.test.js` → **207/207**；domain schema verifier → **10/10**。
+自动化：`cd orchestrator && node --test test/*.test.js` → **208/208**；domain schema verifier → **10/10**。
 
 ## 逐项结果
 
@@ -55,6 +55,16 @@
 - CUA 为临时全局注册：修改 `~/.dsh/profiles/desktop/cordis.patch.yml` 增加 `cua.agentPreset: false`；验收结束已删除该段并 `diff` 确认与修改前逐字一致。
 - 使用了一个持续的 Terminal FIFO 桥接窗口执行 `osascript` 点击，验收后已 `EXIT` 并关闭；当前 Terminal 只剩用户自己的 `pnpm dev` 窗口。
 - 未上传/预览/发布任何东西；未改 `bug-workflow/*`。
+
+## 补丁复验（13:25）
+
+用户反馈两个问题，已修复并复查：
+
+1. **悬浮对话面板挡住顶栏按钮**：`.orch-body .orch-panel` 的 `top` 从 16px 调到 64px，面板从顶栏下沿开始。复验截图：`08-layout-fix.png`（搜索/筛选/工具组/返回对话可见，面板不再覆盖）。
+2. **顶栏四个模块高度不一致**：搜索框、状态筛选、工具组、返回对话统一为 34px；组内控件对齐为 32px（输入）/26px（chip、工具图标）。复验截图中四组高度一致。
+3. **fallback 返回后的“已在普通对话打开”状态**：增加 module 级 `nativeChatTargets`，fallback 成功后记录 `projectId/nodeId → childSessionId`；返回编排台或再次点「对话」时，聊天面板显示「已在普通对话中打开」+「再次打开普通对话」，而不是继续显示“还没有打开对话”。已在 `main-panel.test.js` 增加源码守卫；该状态需下一次跨工作区 fallback 场景人工复验（本轮未重建会话）。
+
+自动化更新：`node --test test/*.test.js` → **208/208**。
 
 ## 人工验收清单更新建议
 

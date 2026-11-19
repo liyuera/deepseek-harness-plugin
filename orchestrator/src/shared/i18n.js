@@ -37,6 +37,9 @@ export const ORCH_DICT_ZH = Object.freeze({
   'panel.tab.detail': '详情',
   'panel.noSelectionTitle': '未选择节点',
   'panel.noSelectionText': '点击画布上的节点卡片查看详情；点卡片上的「对话」在右侧打开该节点的原生 DSH 对话。',
+  'panel.nativeOpenedTitle': '已在普通对话中打开',
+  'panel.nativeOpenedText': '当前会话不属于该项目工作区，无法在这个面板内嵌；该节点会话已在普通 DSH 对话中打开。',
+  'panel.reopenNative': '再次打开普通对话',
 
   // Task 7 修复轮：`?` 帮助浮层（含 O 行）全部走字典。
   'shortcuts.title': '画布快捷键与节点状态',
@@ -168,6 +171,9 @@ export const ORCH_DICT_EN = Object.freeze({
   'panel.tab.detail': 'Details',
   'panel.noSelectionTitle': 'No node selected',
   'panel.noSelectionText': 'Click a node card to view details; click "Chat" on a card to open that node\'s native DSH conversation.',
+  'panel.nativeOpenedTitle': 'Opened in a regular conversation',
+  'panel.nativeOpenedText': 'The current session is outside this project workspace, so it cannot be embedded here; the node session is open as a regular DSH conversation.',
+  'panel.reopenNative': 'Reopen regular conversation',
 
   // Task 7 fix round: the `?` help overlay (including the O row) is dictionary-backed.
   'shortcuts.title': 'Canvas shortcuts and node states',
