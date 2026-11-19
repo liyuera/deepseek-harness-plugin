@@ -144,6 +144,9 @@ const projectV2Record = {
     reservedTokens: 0,
     dayTokensUsed: 120,
   },
+  // P3-11
+  driverLease: { sessionId: 'session-driver', heartbeatAt: 1793994000000, expiresAt: 1793994090000 },
+  consecutiveFailures: 2,
 }
 
 /** P3-01：带执行字段的节点。 */
@@ -248,7 +251,7 @@ check('node schema accepts chatSandboxPinned states and legacy records without i
 check('legacy v1 project/node records still open (P3 fields optional)', () => {
   const project = spec.tables.projects.valueSchema.parse(projectRecord)
   const node = spec.tables.nodes.valueSchema.parse(rootRecord)
-  for (const field of ['statusReason', 'budgetUsed']) {
+  for (const field of ['statusReason', 'budgetUsed', 'driverLease', 'consecutiveFailures']) {
     assert.equal(Object.hasOwn(project, field), false, `v1 project must not gain ${field}`)
   }
   for (const field of ['version', 'blockedReason', 'activeSessionId', 'lastAttemptId', 'estimate', 'retryPolicy', 'expectedDuration']) {
@@ -256,11 +259,13 @@ check('legacy v1 project/node records still open (P3 fields optional)', () => {
   }
 })
 
-check('P3 project fields parse (statusReason/budgetUsed)', () => {
+check('P3 project fields parse (statusReason/budgetUsed/driverLease)', () => {
   const project = spec.tables.projects.valueSchema
   assert.deepEqual(project.parse(projectV2Record), projectV2Record)
   expectRejected(project, { ...projectV2Record, statusReason: { message: '缺少 code' } }, 'statusReason without code')
   expectRejected(project, { ...projectV2Record, budgetUsed: { tokensIn: -1 } }, 'negative budget counter')
+  expectRejected(project, { ...projectV2Record, driverLease: { heartbeatAt: 1, expiresAt: 2 } }, 'lease without sessionId')
+  expectRejected(project, { ...projectV2Record, consecutiveFailures: -1 }, 'negative failure counter')
 })
 
 check('P3 node fields parse (status/version/blockedReason + engine fields)', () => {

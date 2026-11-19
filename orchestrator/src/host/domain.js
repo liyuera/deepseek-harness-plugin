@@ -106,6 +106,16 @@ function normalizeEstimate(value, fallbackFiles) {
   }
 }
 
+/** 驱动租约 `{sessionId,heartbeatAt,expiresAt}`（spec §5.1 / §8.9）；无租约时 null。 */
+function normalizeDriverLease(value) {
+  if (!isObject(value) || !nonEmpty(value.sessionId)) return null
+  return {
+    sessionId: value.sessionId,
+    heartbeatAt: Number.isFinite(value.heartbeatAt) ? value.heartbeatAt : 0,
+    expiresAt: Number.isFinite(value.expiresAt) ? value.expiresAt : 0,
+  }
+}
+
 function normalizeRetryPolicy(value) {
   if (!isObject(value)) return null
   return {
@@ -149,6 +159,11 @@ export const PROJECT_SCHEMA = {
         // P3：暂停/阻塞原因与预算累计；v1 记录缺失时归一为空值。
         statusReason: normalizeStatusReason(value.statusReason),
         budgetUsed: normalizeBudgetUsed(value.budgetUsed),
+        // P3-11：驱动租约与连续失败计数（熔断用）。
+        driverLease: normalizeDriverLease(value.driverLease),
+        consecutiveFailures: Number.isInteger(value.consecutiveFailures) && value.consecutiveFailures >= 0
+          ? value.consecutiveFailures
+          : 0,
         settings: isObject(value.settings) ? value.settings : {},
         createdAt: Number.isFinite(value.createdAt) ? value.createdAt : Date.now(),
         updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : Date.now(),

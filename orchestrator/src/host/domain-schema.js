@@ -96,6 +96,13 @@ export function buildValueSchemas({ z } = {}) {
         reservedTokens: z.number().nonnegative().optional(),
         dayTokensUsed: z.number().nonnegative().optional(),
       }).optional(),
+      // P3-11：驱动租约与连续失败计数；v1 记录没有，optional。
+      driverLease: z.looseObject({
+        sessionId: z.string().min(1),
+        heartbeatAt: z.number(),
+        expiresAt: z.number(),
+      }).nullable().optional(),
+      consecutiveFailures: z.number().int().nonnegative().optional(),
       settings: z.unknown().optional(),
       updatedAt: z.number().optional(),
       createdAt: z.number(),
