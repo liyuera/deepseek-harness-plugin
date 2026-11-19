@@ -364,6 +364,17 @@ export function createStore(domain, options = {}) {
     })
   }
 
+  /** 看门狗派生的 `stalled` 健康标志（P3-10：不是持久终态，只是 running 上的提示位）。 */
+  async function setNodeStalled(projectId, nodeId, stalled) {
+    return withWrite(async () => {
+      const node = getNode(projectId, nodeId)
+      if (node === undefined) return fail('unknown-node', `节点不存在：${nodeId}`)
+      const parsed = NODE_SCHEMA.parse({ ...node, stalled: stalled === true })
+      if (!parsed.ok) return parsed
+      return writeNode(parsed.value)
+    })
+  }
+
   /**
    * claim 工具写入口（P3-07）：只更新 attempt 的 claim/claimedAt，不动节点状态。
    * 验收仍由引擎在 turn 结束后跑（claim 不是 done）。
@@ -519,7 +530,7 @@ export function createStore(domain, options = {}) {
   return {
     openProject, updateProject, listProjects, getProject,
     putNode, getNode, listNodes, deleteNode,
-    putEdge, listEdges, setNodeCollapsed, setNodeChat, setNodeActiveSession,
+    putEdge, listEdges, setNodeCollapsed, setNodeChat, setNodeActiveSession, setNodeStalled,
     putAttempt, getAttempt, listAttempts, getActiveAttemptBySession, setAttemptClaim,
     putNotification, getNotification, listNotifications, ackNotification,
     transition,
