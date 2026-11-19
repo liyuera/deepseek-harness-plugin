@@ -309,6 +309,8 @@ check('attempt record parses and rejects a broken key/shape', () => {
   const claimed = attempt.parse({ ...attemptRecord, claim: { status: 'done', summary: '完成' }, claimedAt: 1793994000000 })
   assert.equal(claimed.claim.summary, '完成')
   assert.equal(claimed.claimedAt, 1793994000000)
+  assert.equal(attempt.parse({ ...attemptRecord, correctionRounds: 2 }).correctionRounds, 2)
+  expectRejected(attempt, { ...attemptRecord, correctionRounds: -1 }, 'negative correctionRounds')
 })
 
 check('notification record parses and rejects a broken key', () => {

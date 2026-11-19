@@ -61,6 +61,7 @@ test('迁移表覆盖派发主链路与关键旁路', () => {
   assert.equal(transitionTarget('blocked', 'unblock'), 'ready')
   // 人工门禁
   assert.equal(transitionTarget('ready', 'await-human'), 'awaiting-human')
+  assert.equal(transitionTarget('verifying', 'exhaust'), 'awaiting-human')
   assert.equal(transitionTarget('awaiting-human', 'human-approve'), 'done')
   assert.equal(transitionTarget('awaiting-human', 'human-reject'), 'blocked')
   assert.equal(transitionTarget('awaiting-human', 'plan-reject'), 'cancelled')

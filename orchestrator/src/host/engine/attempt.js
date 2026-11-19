@@ -24,10 +24,14 @@
  * 区间三绑定；节点侧写 `activeSessionId` + `lastAttemptId`。
  */
 import { randomUUID } from 'node:crypto'
+import { acceptanceMessage, claimMismatch, evaluateAcceptance, DEFAULT_THRESHOLD } from './acceptance.js'
 import { baseline, compare } from './baseline.js'
 import { runChecks } from './checks.js'
 import { validateClaim } from './claim.js'
-import { buildAttemptPrompt } from './prompt.js'
+import { buildAttemptPrompt, buildContinuationPrompt } from './prompt.js'
+
+/** spec §8.10.2：单节点验收 continuation 轮次上限（每轮 = 一个 continuation turn）。 */
+export const DEFAULT_CORRECTION_ROUNDS = 5
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const errorMessage = (error) => (error instanceof Error ? error.message : String(error))
@@ -56,6 +60,8 @@ export function createAttemptExecutor({
   now = Date.now,
   createAttemptId = () => `attempt-${randomUUID()}`,
   checkTimeoutMs,
+  maxCorrectionRounds = DEFAULT_CORRECTION_ROUNDS,
+  threshold = DEFAULT_THRESHOLD,
 } = {}) {
   if (store === null || typeof store !== 'object' || typeof store.getNode !== 'function') {
     throw new TypeError('createAttemptExecutor({ store }) requires the opened store')
@@ -182,7 +188,7 @@ export function createAttemptExecutor({
       })
     }
 
-    // 6. 进入验收：基线比对 + checks（引擎持证据，不信模型自述）
+    // 6. 进入验收：基线比对 + checks（引擎持证据，不信模型自述）；不达标走 continuation
     const verifying = await store.transition(project.id, nodeId, {
       to: 'verifying',
       event: 'verify',
@@ -191,64 +197,182 @@ export function createAttemptExecutor({
     })
     if (!verifying.ok) return fail(verifying.code, verifying.message ?? '无法进入 verifying', { attemptId, attemptNo })
 
-    const evidence = await collectEvidence({
-      project, node, snapshot, compareSnapshot,
-    })
     const checkList = normalizeChecks(node, project)
-    let checkResult = { ok: true, results: [] }
-    if (checkList.length > 0) {
+    let currentTurn = turn
+    let currentClaim = claim
+    let correctionRounds = 0
+    // attempt 的 turn 区间 = 第一轮 turnStart .. 最后一轮 turnEnd（continuation 属于同一 attempt）。
+    const attemptTurnStart = turnValues(turn).turnStart
+
+    while (true) {
+      const evidence = await collectEvidence({ project, node, snapshot, compareSnapshot })
+      const checkResult = await runNodeChecks(checkList, {
+        cwd: project.cwd,
+        changedFiles: evidence.files,
+        timeoutMs: checkTimeoutMs,
+      })
+      evidence.checks = checkResult.results
+      const acceptance = evaluateAcceptance({ checks: checkList, results: checkResult.results, threshold })
+      const mismatch = claimMismatch(currentClaim, evidence)
+      const passed = acceptance.ok && mismatch === null
+      const turnEnd = turnValues(currentTurn).turnEnd
+      const turnStart = attemptTurnStart
+
+      if (passed) {
+        const done = await store.transition(project.id, nodeId, {
+          to: 'done',
+          event: 'pass',
+          attemptId,
+          expectedStatus: 'verifying',
+        })
+        if (!done.ok) return fail(done.code, done.message ?? '无法落 done', { attemptId, attemptNo })
+        await store.putAttempt({
+          ...attempt,
+          turnStart,
+          turnEnd,
+          endedAt: now(),
+          stopReason: 'completed',
+          result: currentClaim,
+          evidence,
+          correctionRounds,
+        })
+        return {
+          ok: true,
+          status: 'done',
+          code: null,
+          attemptId,
+          attemptNo,
+          sessionId: session.sessionId,
+          claim: currentClaim,
+          evidence,
+          checks: checkResult,
+          acceptance,
+          correctionRounds,
+          turnStart,
+          turnEnd,
+        }
+      }
+
+      const reason = mismatch !== null && mismatch !== undefined
+        ? mismatch
+        : { code: 'checks-failed', message: acceptanceMessage(acceptance) }
+
+      if (correctionRounds >= maxCorrectionRounds) {
+        // 耗尽：等人工（不自动 failed），attempt 记 failure，写通知。
+        await store.putAttempt({
+          ...attempt,
+          turnStart,
+          turnEnd,
+          endedAt: now(),
+          stopReason: 'completed',
+          result: currentClaim,
+          evidence,
+          correctionRounds,
+          failure: { code: 'correction-exhausted', message: reason.message },
+        })
+        const exhausted = await store.transition(project.id, nodeId, {
+          to: 'awaiting-human',
+          event: 'exhaust',
+          attemptId,
+          expectedStatus: 'verifying',
+        })
+        if (!exhausted.ok) {
+          return fail(exhausted.code, exhausted.message ?? '无法进入 awaiting-human', { attemptId, attemptNo })
+        }
+        await notifyAwaiting({ project, node, reason })
+        return {
+          ok: false,
+          code: 'correction-exhausted',
+          status: 'awaiting-human',
+          attemptId,
+          attemptNo,
+          sessionId: session.sessionId,
+          correctionRounds,
+          reason,
+          evidence,
+          checks: checkResult,
+          acceptance,
+        }
+      }
+
+      // 同一会话发 continuation（同一个 attempt，不新增 attemptNo）
+      correctionRounds += 1
+      const continuation = buildContinuationPrompt({
+        project,
+        node,
+        round: correctionRounds,
+        claim: currentClaim,
+        acceptance: { ...acceptance, mismatch },
+        evidence,
+      })
+      let nextTurn
       try {
-        checkResult = await checks(checkList, {
-          cwd: project.cwd,
-          changedFiles: evidence.files,
-          ...(Number.isFinite(checkTimeoutMs) ? { timeoutMs: checkTimeoutMs } : {}),
+        nextTurn = await sendTurn({
+          sessionId: session.sessionId,
+          driverSessionId,
+          content: [{ type: 'text', text: continuation.text }],
+          signal,
+          attempt: { attemptId, attemptNo, correctionRound: correctionRounds },
         })
       } catch (error) {
-        checkResult = { ok: false, results: [], error: errorMessage(error) }
+        const aborted = signal?.aborted === true || error?.name === 'AbortError'
+        const code = aborted ? 'user-abort' : (error?.code === 'timeout' || error?.code === 'ETIMEDOUT' ? 'timeout' : 'session-error')
+        const stopReason = aborted ? 'user-abort' : (code === 'timeout' ? 'timeout' : 'error')
+        return finishBlocked({
+          project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
+          code, stopReason, reason: { code, message: errorMessage(error) },
+          turn: { turnStart, turnEnd }, event: 'fail', correctionRounds,
+        })
       }
+      const verdictNext = validateClaim(isRecord(nextTurn) ? nextTurn.claim : undefined)
+      if (!verdictNext.ok) {
+        return finishBlocked({
+          project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
+          code: 'bad-output', stopReason: 'completed',
+          reason: { code: 'bad-output', message: verdictNext.message },
+          turn: { turnStart, turnEnd: turnValues(nextTurn).turnEnd }, event: 'fail', correctionRounds,
+        })
+      }
+      currentClaim = verdictNext.claim
+      if (currentClaim.status === 'blocked') {
+        return finishBlocked({
+          project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
+          code: currentClaim.code ?? 'blocked', stopReason: 'completed',
+          reason: { code: currentClaim.code ?? 'blocked', message: currentClaim.summary },
+          turn: { turnStart, turnEnd: turnValues(nextTurn).turnEnd }, result: currentClaim, event: 'fail', correctionRounds,
+        })
+      }
+      currentTurn = nextTurn
     }
-    evidence.checks = checkResult.results
+  }
 
-    const { turnStart, turnEnd } = turnValues(turn)
-    if (!checkResult.ok) {
-      const first = Array.isArray(checkResult.results) ? checkResult.results.find((result) => result.ok !== true) : undefined
-      return finishBlocked({
-        project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
-        code: 'checks-failed', stopReason: 'completed',
-        reason: { code: 'checks-failed', message: first?.message ?? '验收检查未通过' },
-        turn, result: claim, evidence, event: 'fail',
+  /** 跑节点的确定性 checks；未配置 checks 直接通过。 */
+  async function runNodeChecks(checkList, { cwd, changedFiles, timeoutMs }) {
+    if (!Array.isArray(checkList) || checkList.length === 0) return { ok: true, results: [] }
+    try {
+      return await checks(checkList, {
+        cwd,
+        changedFiles,
+        ...(Number.isFinite(timeoutMs) ? { timeoutMs } : {}),
       })
+    } catch (error) {
+      return { ok: false, results: [], error: errorMessage(error) }
     }
+  }
 
-    const done = await store.transition(project.id, nodeId, {
-      to: 'done',
-      event: 'pass',
-      attemptId,
-      expectedStatus: 'verifying',
-    })
-    if (!done.ok) return fail(done.code, done.message ?? '无法落 done', { attemptId, attemptNo })
-
-    await store.putAttempt({
-      ...attempt,
-      turnStart,
-      turnEnd,
-      endedAt: now(),
-      stopReason: 'completed',
-      result: claim,
-      evidence,
-    })
-    return {
-      ok: true,
-      status: 'done',
-      code: null,
-      attemptId,
-      attemptNo,
-      sessionId: session.sessionId,
-      claim,
-      evidence,
-      checks: checkResult,
-      turnStart,
-      turnEnd,
+  /** awaiting-human 强提醒的 outbox 记录（P3-12 再做投递/去重限流）。 */
+  async function notifyAwaiting({ project, node, reason }) {
+    if (typeof store.putNotification !== 'function') return
+    try {
+      await store.putNotification({
+        dedupeKey: `awaiting:${node.id}:correction-exhausted`,
+        projectId: project.id,
+        nodeId: node.id,
+        kind: 'awaiting-human',
+        message: `节点「${node.name}」验收未通过（${reason.code}），已耗尽 continuation 轮次，等待人工处理`,
+      })
+    } catch {
+      // 通知失败不改变节点状态
     }
   }
 
@@ -266,7 +390,7 @@ export function createAttemptExecutor({
   /** 统一的失败收尾：attempt 补 failure/stopReason（如果已落 start），节点转 blocked。 */
   async function finishBlocked({
     project, nodeId, attemptId, attemptNo, sessionId, attempt,
-    code, stopReason, reason, turn, result, evidence, extra, event = 'block',
+    code, stopReason, reason, turn, result, evidence, extra, event = 'block', correctionRounds = 0,
   }) {
     const { turnStart, turnEnd } = turnValues(turn)
     await store.putAttempt({
@@ -277,6 +401,7 @@ export function createAttemptExecutor({
       stopReason,
       ...(result === undefined ? {} : { result }),
       ...(evidence === undefined ? {} : { evidence }),
+      ...(correctionRounds > 0 ? { correctionRounds } : {}),
       failure: { code, message: reason.message ?? '' },
     })
     await store.transition(project.id, nodeId, {
@@ -292,6 +417,7 @@ export function createAttemptExecutor({
       sessionId,
       ...(turnStart === null ? {} : { turnStart, turnEnd }),
       ...(evidence === undefined ? {} : { evidence }),
+      ...(correctionRounds > 0 ? { correctionRounds } : {}),
       ...(extra === undefined ? {} : extra),
     })
   }

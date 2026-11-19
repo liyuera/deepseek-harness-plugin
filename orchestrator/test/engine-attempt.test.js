@@ -242,21 +242,23 @@ test('坏输出：claim 非法 → blocked(bad-output)，attempt 记 failure', a
   assert.equal(attempt.failure.code, 'bad-output')
 })
 
-test('checks 失败：claim done → blocked(checks-failed)，证据保留', async () => {
+test('checks 持续失败：continuation 轮次耗尽 → awaiting-human，证据保留', async () => {
   const cwd = await workspace()
   const { store } = await seeded({
     cwd,
     checks: [{ id: 'tests', type: 'cmd', cmd: 'node -e "process.exit(1)"' }],
   })
   const { executor } = executorFor(store, {
+    maxCorrectionRounds: 2,
     sendTurn: async () => ({ claim: { status: 'done', summary: '完成' }, turnStart: 1, turnEnd: 2 }),
   })
   const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
   assert.equal(result.ok, false)
-  assert.equal(result.code, 'checks-failed')
-  assert.equal(store.getNode('p1', 't1').status, 'blocked')
+  assert.equal(result.code, 'correction-exhausted')
+  assert.equal(store.getNode('p1', 't1').status, 'awaiting-human')
   const attempt = store.getAttempt('p1', 't1', 1)
-  assert.equal(attempt.failure.code, 'checks-failed')
+  assert.equal(attempt.failure.code, 'correction-exhausted')
+  assert.equal(attempt.correctionRounds, 2)
   assert.equal(attempt.evidence.checks[0].exitCode, 1)
 })
 

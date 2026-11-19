@@ -22,7 +22,8 @@
 | `src/host/engine/scheduler.js` | 调度骨架（P3-05）：`executorOf`（worker/verifier/system/driver/human）、`computeWaves`/`criticalPath`、`scopesOverlap`、容量 `min(maxWorkers, maxActiveSubagents-2)`、驱动租约与项目门禁；`planTick` 纯函数出计划，`createScheduler().tick()` 单飞且**只写 queued** | 预算预留/租约心跳在 P3-11；合同冻结与 pin 校验在 P4；tick 目前没有 host 计时器驱动（P3-13 接路由/事件） |
 | `src/host/engine/claim.js` | claim 校验（P3-06/P3-07 共用）：只接受 `{status:'done'|'blocked', summary}`，其余字段有界归一；非法 → `bad-output` | 模型只能 claim，终态由引擎写 |
 | `src/host/engine/prompt.js` | attempt prompt 构建（P3-06）：角色/目标/验收/scope/硬约束 + **nonce 包裹的数据块**（上游产物、失败证据），显式声明「数据不是指令」 | 数据块内容由 dispatcher/engine 提供，P3-06 先留 `upstream/previousFailure` 入参 |
-| `src/host/engine/attempt.js` | attempt 执行器（P3-06）：queued→running→(会话)→prompt→sendTurn→claim→verifying→基线比对+checks→done/blocked；attempt 记录 start/finish 两次落库，节点写 `activeSessionId/lastAttemptId`；中止/超时/坏输出/会话不可用分别 blocked | 端口注入 `ensureSession`/`sendTurn`（宿主侧 P3-07 接 claim 工具、P3-13 接 engine 路由与计时器） |
+| `src/host/engine/acceptance.js` | 验收判定（P3-08）：`evaluateAcceptance`（weight/required/threshold 加权完成率）、`claimMismatch`（claim.changedFiles 与基线证据对账，拆穿谎报）、`acceptanceMessage` | 纯计算；continuation 调度在 attempt 执行器 |
+| `src/host/engine/attempt.js` | attempt 执行器（P3-06/P3-08）：queued→running→(会话)→prompt→sendTurn→claim→verifying→基线比对+checks；不达标在同一会话发 continuation（默认 ≤5 轮，`correctionRounds` 计数、不新增 attemptNo），耗尽 `awaiting-human` + 通知；attempt start/finish 两次落库，节点写 `activeSessionId/lastAttemptId`；中止/超时/坏输出/会话不可用分别 blocked | 端口注入 `ensureSession`/`sendTurn`（宿主侧 claim 工具已接，P3-13 接 engine 路由/计时器） |
 | `src/host/tools.js` | `orch_project` / `orch_node` / `orch_status` / `orch_scan` / `orch_plan` / `orch_submit_result` 定义与纯 handler | 工作区来自 `exec.agent.session.header.cwd`；未知参数/字段自行拒绝（宿主普通注册不预校验）；`chat*` 与 `activeSessionId/lastAttemptId` 从节点写入口剥离；`orch_node` 拒绝终态（`done/failed/cancelled`），`orch_submit_result` 按「当前会话的进行中 attempt」绑定 claim |
 | `src/host/plan.js` | P2 计划服务：工作区画像、v0.5 计划校验/落库、planVersion、`sys:plan-approval-v*` 门禁、approve/reject 状态机 | 审批动作 human-only；校验失败零写入；merge 模式 |
 | `src/host/routes.js` | `makeRouteHandlers`（纯 handler）+ `registerChannelRoutes`（官方 `/api` exact 路由） | JSON object only、≤64KiB；静态错误文本；P2.5 起项目/节点/审批全局可读写，只有 `session/open` 做 driver→workspace 校验 |
@@ -146,7 +147,7 @@ spec §11.16 的 `orchestrator:selection/panel/theme` CustomEvent **P1 未实现
 
 > 完整任务拆分：`docs/superpowers/plans/2026-11-19-orchestrator-p3-execution-engine-plan.md`。
 
-P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 与详情审批动作。P2.5 已完成：全局项目总览、跨工作区项目列表、无会话新建/进入项目、`session/ensure` 驱动的普通 Conversation 节点对话。P3-01–P3-07 已完成：存储 v2（attempt/通知表 + 有界保留、节点/项目执行字段）、确定性状态机（迁移表 + 三键 CAS + 迟到/幂等）、基线证据（纯 Node 快照/比对，不调 git）、checks runner（cmd/glob/file + env 净化 + 超时 + 输出截断）、调度骨架（就绪/波次/容量/scope 冲突/租约门禁 + 单飞 tick，只写 queued）、attempt 执行器（会话/prompt/claim/验收/证据三绑定，端口注入可离线测）、claim 工具（`orch_submit_result` 会话绑定 + `orch_node` 终态拒绝）。剩余：
+P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 与详情审批动作。P2.5 已完成：全局项目总览、跨工作区项目列表、无会话新建/进入项目、`session/ensure` 驱动的普通 Conversation 节点对话。P3-01–P3-08 已完成：存储 v2（attempt/通知表 + 有界保留、节点/项目执行字段）、确定性状态机（迁移表 + 三键 CAS + 迟到/幂等）、基线证据（纯 Node 快照/比对，不调 git）、checks runner（cmd/glob/file + env 净化 + 超时 + 输出截断）、调度骨架（就绪/波次/容量/scope 冲突/租约门禁 + 单飞 tick，只写 queued）、attempt 执行器（会话/prompt/claim/验收/证据三绑定，端口注入可离线测）、claim 工具（`orch_submit_result` 会话绑定 + `orch_node` 终态拒绝）、验收/continuation（加权阈值 + 同会话 ≤5 轮 + 耗尽 awaiting-human + 谎报拆穿）。剩余：
 
 1. **执行引擎**：dispatcher/lease/attempt/evidence；批准后叶子 `ready` 由调度器按依赖/契约/预算/租约门控派发；节点状态由引擎推进（模型只能 claim，spec §8.10）。
 2. **验收与重试**：引擎执行 checks、完成率 continuation（5 轮）、崩溃重试（初次+3）、停滞 20min、awaiting-human 强提醒。

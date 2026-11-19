@@ -48,6 +48,8 @@ export const TRANSITION_TABLE = Object.freeze({
     pass: 'done',
     fail: 'blocked',
     retry: 'running',
+    // P3-08：continuation 轮次耗尽 → 等人工（不自动 failed）。
+    exhaust: 'awaiting-human',
     cancel: 'cancelled',
   }),
   'awaiting-human': Object.freeze({

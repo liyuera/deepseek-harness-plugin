@@ -171,6 +171,7 @@ export function buildValueSchemas({ z } = {}) {
       // P3-07：claim 工具写入的结果与时间；旧记录没有，optional。
       claim: z.unknown().optional(),
       claimedAt: z.number().optional(),
+      correctionRounds: z.number().int().nonnegative().optional(),
     }),
     // P3-01：通知 outbox（spec §8.8 / §12.1），键 `${projectId}/${dedupeKey}`。
     notificationValueSchema: z.looseObject({
