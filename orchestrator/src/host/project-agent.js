@@ -178,6 +178,22 @@ export function createProjectAgentService({
   }
 
   return {
+    /** Best-effort startup/upgrade repair: detach/title persisted planners without prompting them. */
+    async reconcilePlanners() {
+      if (typeof store.listProjects !== 'function') return
+      let projects
+      try {
+        projects = store.listProjects()
+      } catch {
+        return
+      }
+      for (const project of Array.isArray(projects) ? projects : []) {
+        if (typeof project?.plannerSessionId !== 'string' || project.plannerSessionId === '') continue
+        await detachFromWorkspaces(project.plannerSessionId)
+        await renamePlanner(project.plannerSessionId, project)
+      }
+    },
+
     /**
      * Return the live project planner, creating it lazily. Reuses persisted id
      * when it can be resolved; always ensures the sandbox pin on the live agent.

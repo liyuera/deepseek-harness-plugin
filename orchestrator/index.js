@@ -79,6 +79,9 @@ export function apply(ctx) {
         }
         const ensureDriver = createDriverEnsurer({ agents, sessionController, workspaceRegistry, log: (message) => ctx.logger?.warn?.(message) })
         const projectAgent = createProjectAgentService({ store, agents, sessionController, workspaceRegistry })
+        // Upgrade path: older builds attached planners to workspaces. Repair in
+        // the background without prompting them; failures are best-effort.
+        void projectAgent.reconcilePlanners().catch(() => {})
         const ensurePlanner = (projectId) => projectAgent.ensureProjectAgent(projectId)
         /**
          * Queue one planning prompt on the live project planner. The planner is

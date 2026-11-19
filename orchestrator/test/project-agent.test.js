@@ -6,6 +6,7 @@ function fixture({ project, workspace, resolveByPath, liveAgents = new Map(), cr
   const projects = new Map([[project.id, { ...project }]])
   const store = {
     getProject: (id) => projects.get(id),
+    listProjects: () => [...projects.values()],
     updateProject: async (id, patch) => {
       const current = projects.get(id)
       if (current === undefined) return { ok: false, code: 'unknown-project' }
@@ -15,9 +16,11 @@ function fixture({ project, workspace, resolveByPath, liveAgents = new Map(), cr
     },
   }
   const created = []
+  const renamed = []
   const sessionController = {
     async create (request) { created.push(request); return { sessionId: createResult } },
     async resolveAgent (sessionId) { return resolveAgentResult === undefined ? undefined : resolveAgentResult(sessionId) },
+    async rename (request) { renamed.push(request); return { title: request.title, seq: 0 } },
   }
   const agents = {
     get: (id) => liveAgents.get(id),
@@ -33,7 +36,7 @@ function fixture({ project, workspace, resolveByPath, liveAgents = new Map(), cr
     wait: { attempts: 2, intervalMs: 0 },
     delay: async () => {},
   })
-  return { service, store, projects, created, liveAgents, sessionController }
+  return { service, store, projects, created, renamed, liveAgents, sessionController }
 }
 
 const agent = (id, appends) => ({
@@ -179,4 +182,25 @@ test('project agent: detaches a persisted planner from a workspace session list'
   assert.deepEqual(created, [])
   assert.equal(workspace.detachCalls, 1)
   assert.deepEqual(workspace.sessionIds, [])
+})
+
+
+test('project agent: startup reconciliation detaches/titles persisted planners without creating', async () => {
+  const appends = []
+  const workspace = {
+    id: 'ws-1', path: '/tmp/demo', sessionIds: ['s-old'],
+    detachCalls: 0,
+    async detachSession (sessionId) { this.detachCalls += 1; this.sessionIds = this.sessionIds.filter(id => id !== sessionId) },
+  }
+  const liveAgents = new Map([['s-old', agent('s-old', appends)]])
+  const { service, created, renamed } = fixture({
+    project: { id: 'p9', name: 'Demo', cwd: '/tmp/demo', plannerSessionId: 's-old', plannerSandboxPinned: true },
+    workspace,
+    liveAgents,
+  })
+  await service.reconcilePlanners()
+  assert.equal(workspace.detachCalls, 1)
+  assert.deepEqual(workspace.sessionIds, [])
+  assert.deepEqual(created, [])
+  assert.deepEqual(renamed, [{ sessionId: 's-old', title: '[编排] Demo' }])
 })
