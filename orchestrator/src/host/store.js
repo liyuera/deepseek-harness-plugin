@@ -149,6 +149,30 @@ export function createStore(domain, options = {}) {
     return { ok: true, node: next }
   }
 
+  /**
+   * 项目级读-改-写在写队列内完成（P5-03 多项目/并发 reserve 竞态）：`apply(existing)`
+   * 返回 patch 对象（或 null = 不改）；返回归一化后的项目。
+   */
+  async function mutateProject(projectId, apply) {
+    if (typeof apply !== 'function') return fail('invalid-arguments', 'apply 必须是函数')
+    return withWrite(async () => {
+      const existing = getProject(projectId)
+      if (existing === undefined) return fail('unknown-project', `项目不存在：${projectId}`)
+      const patch = apply(existing)
+      if (patch === null || patch === undefined) return { ok: true, project: existing, unchanged: true, patch: null }
+      const parsed = PROJECT_SCHEMA.parse({ ...existing, ...patch })
+      if (!parsed.ok) return parsed
+      const next = { ...parsed.value, updatedAt: Date.now(), createdAt: existing.createdAt }
+      try {
+        await projects.put(projectId, next)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, project: next, patch }
+    })
+  }
+
   async function updateProject(projectId, patch) {
     if (typeof projectId !== 'string' || projectId === '') return fail('unknown-project', '项目不存在')
     return withWrite(async () => {
@@ -163,7 +187,7 @@ export function createStore(domain, options = {}) {
         return storageFailed(error)
       }
       await bumpWriteSeq()
-      return { ok: true, project: next }
+      return { ok: true, project: next, patch }
     })
   }
 
@@ -595,7 +619,7 @@ export function createStore(domain, options = {}) {
   }
 
   return {
-    openProject, updateProject, listProjects, getProject,
+    openProject, updateProject, mutateProject, listProjects, getProject,
     putNode, getNode, listNodes, deleteNode,
     putEdge, listEdges, setNodeCollapsed, setNodeChat, setNodeActiveSession, setNodeStalled,
     putAttempt, getAttempt, listAttempts, getActiveAttemptBySession, setAttemptClaim,

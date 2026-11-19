@@ -59,24 +59,34 @@ export function createGovernor({ store, now = Date.now, notify } = {}) {
      * attempt 前预留预算；不足 → 暂停项目并返回 `budget-exhausted`。
      */
     async reserveAttempt({ projectId, estimateTokens = 0 } = {}) {
-      const project = store.getProject(projectId)
-      if (project === undefined) return fail('unknown-project', `项目不存在：${projectId}`)
-      const reserved = reserveBudget({ project, estimateTokens })
-      if (!reserved.ok) {
+      if (typeof store.mutateProject !== 'function') {
+        const project = store.getProject(projectId)
+        if (project === undefined) return fail('unknown-project', `项目不存在：${projectId}`)
+        const reserved = reserveBudget({ project, estimateTokens })
+        if (!reserved.ok) {
+          const paused = await pause({ projectId, code: 'budget-exhausted', message: `预算不足：${reserved.reasons.join(', ')}` })
+          return { ok: false, code: 'budget-exhausted', reasons: reserved.reasons, paused: paused.ok === true }
+        }
+        const updated = await store.updateProject(projectId, { budgetUsed: reserved.budgetUsed })
+        return updated.ok ? { ok: true, budgetUsed: updated.project.budgetUsed } : updated
+      }
+      const result = await store.mutateProject(projectId, (project) => {
+        const reserved = reserveBudget({ project, estimateTokens })
+        if (!reserved.ok) return { budgetExhausted: true, reasons: reserved.reasons }
+        return { budgetUsed: reserved.budgetUsed }
+      })
+      if (result.ok !== true) return result
+      if (result.project === undefined) return result
+      const marker = isRecord(result.patch) ? result.patch : {}
+      if (marker.budgetExhausted === true) {
         const paused = await pause({
           projectId,
           code: 'budget-exhausted',
-          message: `预算不足：${reserved.reasons.join(', ')}`,
+          message: `预算不足：${(marker.reasons ?? []).join(', ')}`,
         })
-        return {
-          ok: false,
-          code: 'budget-exhausted',
-          reasons: reserved.reasons,
-          paused: paused.ok === true,
-        }
+        return { ok: false, code: 'budget-exhausted', reasons: marker.reasons, paused: paused.ok === true }
       }
-      const updated = await store.updateProject(projectId, { budgetUsed: reserved.budgetUsed })
-      return updated.ok ? { ok: true, budgetUsed: updated.project.budgetUsed } : updated
+      return { ok: true, budgetUsed: result.project.budgetUsed }
     },
 
     /** attempt 结束结算（tokens/activeMs/dayTokens + 释放预留）。 */

@@ -32,6 +32,7 @@ const inertSignal = () => new AbortController().signal
  * @param {(cwd: string) => Promise<{ok: boolean, sessionId?: string, code?: string}>} deps.ensureDriver
  * @param {() => number} [deps.now]
  * @param {number} [deps.tickMs]
+ * @param {number} [deps.capacity] 运行时 maxActiveSubagents（传给 scheduler 做容量上限）
  * @param {object} [deps.turnPortOptions] 传给 createSessionTurnPort（pollIntervalMs/timeoutMs，测试用）
  * @returns {{engineService: object, controller: object, resumeAll: Function, dispose: () => void}}
  */
@@ -43,6 +44,7 @@ export function createHostEngine({
   ensureDriver,
   now = Date.now,
   tickMs,
+  capacity,
   turnPortOptions,
 } = {}) {
   if (store === null || typeof store !== 'object' || typeof store.getProject !== 'function') {
@@ -161,7 +163,7 @@ export function createHostEngine({
     }
   }
   const schedulerOf = (projectId) => createScheduler({
-    loadState: () => tickStateOf(projectId),
+    loadState: () => ({ ...tickStateOf(projectId), ...(Number.isInteger(capacity) ? { capacity } : {}) }),
     transition: (nodeId, change) => store.transition(projectId, nodeId, change),
   })
 
