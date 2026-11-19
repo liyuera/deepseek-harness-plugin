@@ -86,6 +86,17 @@ export function createStore(domain, options = {}) {
       && (nodeId === undefined || nodeId === null || attempt.nodeId === nodeId))
     .sort((a, b) => a.nodeId.localeCompare(b.nodeId) || a.attemptNo - b.attemptNo)
   const getAttempt = (projectId, nodeId, attemptNo) => attempts.get(attemptKey(projectId, nodeId, attemptNo))
+  /**
+   * 按会话查进行中的 attempt（claim 工具绑定用）：同会话已结束的 attempt 不算。
+   */
+  const getActiveAttemptBySession = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return undefined
+    return rows(attempts)
+      .map(([, value]) => value)
+      .filter((attempt) => attempt.sessionId === sessionId
+        && (attempt.endedAt === null || attempt.endedAt === undefined))
+      .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))[0]
+  }
   const listNotifications = (projectId) => rows(notifications)
     .map(([, value]) => value)
     .filter(notice => notice.projectId === projectId)
@@ -327,8 +338,13 @@ export function createStore(domain, options = {}) {
       if (existing !== undefined && existing.attemptId !== parsed.value.attemptId) {
         return fail('attempt-conflict', `attemptNo ${parsed.value.attemptNo} 已绑定 attempt ${existing.attemptId}`)
       }
+      // claim 由工具单独写入；收尾 putAttempt 不带 claim 时必须保留旧值（回放绑定）。
+      const claim = parsed.value.claim ?? existing?.claim
+      const claimedAt = parsed.value.claimedAt ?? existing?.claimedAt
       const next = {
         ...parsed.value,
+        ...(claim === undefined ? {} : { claim }),
+        ...(claimedAt === undefined ? {} : { claimedAt }),
         createdAt: existing === undefined ? parsed.value.createdAt : existing.createdAt,
         updatedAt: Date.now(),
       }
@@ -345,6 +361,27 @@ export function createStore(domain, options = {}) {
       }
       await bumpWriteSeq()
       return { ok: true, attempt: next, summarized }
+    })
+  }
+
+  /**
+   * claim 工具写入口（P3-07）：只更新 attempt 的 claim/claimedAt，不动节点状态。
+   * 验收仍由引擎在 turn 结束后跑（claim 不是 done）。
+   */
+  async function setAttemptClaim(projectId, nodeId, attemptNo, claim) {
+    return withWrite(async () => {
+      const key = attemptKey(projectId, nodeId, attemptNo)
+      const existing = attempts.get(key)
+      if (existing === undefined) return fail('unknown-attempt', `attempt 不存在：${nodeId}/${attemptNo}`)
+      const parsed = ATTEMPT_SCHEMA.parse({ ...existing, claim, claimedAt: Date.now() })
+      if (!parsed.ok) return parsed
+      try {
+        await attempts.put(key, parsed.value)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, attempt: parsed.value }
     })
   }
 
@@ -483,7 +520,7 @@ export function createStore(domain, options = {}) {
     openProject, updateProject, listProjects, getProject,
     putNode, getNode, listNodes, deleteNode,
     putEdge, listEdges, setNodeCollapsed, setNodeChat, setNodeActiveSession,
-    putAttempt, getAttempt, listAttempts,
+    putAttempt, getAttempt, listAttempts, getActiveAttemptBySession, setAttemptClaim,
     putNotification, getNotification, listNotifications, ackNotification,
     transition,
     health: () => ({

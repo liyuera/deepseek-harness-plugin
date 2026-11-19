@@ -7,7 +7,7 @@
  *   2. `storageDomain` + `agents` 可用时打开 `orchestrator` 存储域
  *      （`src/host/domain-open.js`：单飞 + `already-open` 重试 + 卸载关闭）；
  *   3. 建唯一 writer `createStore(domain)`（`src/host/store.js`）；
- *   4. 注册 agent 工具 `orch_project` / `orch_node` / `orch_status`
+ *   4. 注册 agent 工具 `orch_project` / `orch_node` / `orch_status` / `orch_scan` / `orch_plan` / `orch_submit_result`
  *      （`src/host/tools.js`；工作区从 `exec.agent.session.header.cwd` 现取，
  *      不信任工具参数）；
  *   5. 装配每项目主控 Session 服务（`src/host/project-agent.js`）：

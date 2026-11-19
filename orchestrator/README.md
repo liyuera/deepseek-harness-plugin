@@ -40,7 +40,7 @@ dsh plugin --profile desktop add link:/Users/liyu/Documents/www/DeepSeek/deepsee
 - **全局项目总览（P2.5）**：`GET /api/orchestrator/projects` 读所有项目与工作区；按工作区分组、项目卡显示节点/完成/待人工统计；新建项目显式选 workspace cwd；进入项目不需要 session，项目读写也不再按 on-screen 会话的 workspace 过滤。空项目提供「生成计划」：为项目创建/复用一个**项目主控会话**（cwd-only 独立 Session，cwd=项目目录，显式 pin workspace-write；不加入 workspace 会话列表，从项目顶栏「主控会话」重新打开），agent 调 `orch_scan`/`orch_plan`，审批仍回编排台。
 - **原生 Chat 悬浮面板**：404px、right16/top70/bottom16；「对话」tab 体是 `sessions.retain(SubagentAddress)` + `SessionProvider` + `renderFactorySlot('conversation.content', {variant:'embedded'})` 的 **100% 宿主 Chat**（消息列表/composer/停止/Markdown/工具卡片都由 DSH 渲染，插件不自绘）；「详情」tab 是本节点只读详情；选中 `sys:plan-approval-v*` 时展示 **P2 计划审批面**（checks / scope / 首波 / 预算 + 批准/驳回）。
 - **节点会话**：选中节点后「对话」/双击 → `POST /api/orchestrator/session/open` 懒创建；宿主用 `subagents.startActivation` 建 `workspace-write` 子会话并显式 pin 沙箱，`chatSessionId/chatParentSessionId/chatSandboxPinned` 落库复用。收起面板 → FAB（`data-orch-panel` 保持 mounted，不 release）；关闭/离开面板才 release。
-- **写入口（P2 五个工具）**：`orch_project`（create/list/open/status）、`orch_node`（create/update/delete + 边）、`orch_status`（紧凑树）、`orch_scan`（工作区画像）、`orch_plan`（v0.5 计划提交）。全部按调用会话 cwd 校验归属；`chat*` 会话字段只允许 session/open 服务写。
+- **写入口（六个工具）**：`orch_project`（create/list/open）、`orch_node`（create/update/delete）、`orch_status`（紧凑树）、`orch_scan`（工作区画像）、`orch_plan`（v0.5 计划提交）、`orch_submit_result`（P3-07：task/review 节点会话提交 claim，只绑定当前 attempt、不直接写 done）。全部按调用会话 cwd 校验归属；`chat*` 会话字段只允许 session/open 服务写；终态（done/failed/cancelled）只能引擎写。
 - **P2 计划闭环**：`orch_plan` 先跑 V1–V21 子集校验（kind/cat/父子/scope/验收/边/环/上限）；校验失败**不写任何节点**。通过后 planVersion+1、节点落为 draft、项目 `awaiting-approval`，并生成 `sys:plan-approval-vN`（awaiting-human，画布会强提醒）。人工在详情 tab 批准 → 全部非系统叶子 `ready`、项目 `running`、写 `approvedPlanVersion`；驳回 → 门禁 `cancelled`、项目回 `planning`。
 - **DX/AX/i18n**：`window.orchestratorUI`（0.5.0，见下；`getSurface().depthGuides === false`、`getReminders()`）；画布 shadow DOM 内 `role=tree/treeitem`、roving tabindex、方向键导航、aria-live、边 `aria-hidden`；面板 tabs `tablist/tab/tabpanel` 键盘可达；`locale.register('orchestrator', {zh,en})`，语言切换画布/详情同步。
 
@@ -102,7 +102,7 @@ npm run baseline              # 基线证据模块可加载性冒烟（实现已
 ## 限制（P1 已知边界）
 
 - **全局入口的边界**：项目按 workspace cwd 绑定；新建项目只能选 host 已注册的工作区（不提供任意目录输入）。节点「对话」在没有同工作区 on-screen 会话时会自动创建一个普通驱动会话（可能在侧栏出现一条会话记录），这是为了不让节点对话重新耦合回「先开会话」。
-- **无执行引擎**：P3-01–P3-06 已落存储 v2（attempt/通知表、有界保留）、确定性状态机（迁移表 + 三键 CAS）、基线证据（纯 Node 快照/比对，不调 git）、checks runner（cmd/glob/file、env 净化、超时、输出末 200 行）、调度骨架（就绪/波次/容量/冲突/租约门禁，单飞 tick 只写 `queued`）与 attempt 执行器（会话/prompt/claim/验收/证据三绑定，端口注入），但**宿主侧还没接 sendTurn（P3-07 claim 工具）与 engine 路由/计时器（P3-13）**：真实 app 里不会自动派发跑模型，详情里的「最近执行/证据」仍是稳定占位。
+- **无执行引擎**：P3-01–P3-07 已落存储 v2（attempt/通知表、有界保留）、确定性状态机（迁移表 + 三键 CAS）、基线证据（纯 Node 快照/比对，不调 git）、checks runner（cmd/glob/file、env 净化、超时、输出末 200 行）、调度骨架（就绪/波次/容量/冲突/租约门禁，单飞 tick 只写 `queued`）、attempt 执行器（会话/prompt/claim/验收/证据三绑定，端口注入）与 claim 工具（`orch_submit_result` 会话绑定、`orch_node` 终态拒绝），但**宿主侧还没接 sendTurn 端口与 engine 路由/计时器（P3-13）**：真实 app 里不会自动派发跑模型，详情里的「最近执行/证据」仍是稳定占位。
 - **审批（P2 已接）**：详情审批面走 `POST /api/orchestrator/action`（approve-plan / reject-plan，带 `expectedVersion=planVersion`），成功后刷新 state；计划/门禁之外的暂停/停止项目按钮仍是占位反馈。
 - **选中不持久化**：选中节点只在内存；刷新/关闭主面板后重新选节点继续聊。折叠/拖拽位置也不入库。
 - **原型拷贝需同步**：画布 stage 模板/CSS 与 `docs/superpowers/mocks/orchestrator-ui.html`（v0.4 冻结）同源，改原型需同步 `client.js`；`src/shared/*` 在 `client.js` 里是逐字内联副本，改 shared 忘记同步会让 `test/client-drift.test.js` / `test/ax-contract.test.js` 变红。

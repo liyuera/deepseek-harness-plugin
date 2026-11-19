@@ -305,6 +305,10 @@ check('attempt record parses and rejects a broken key/shape', () => {
   expectRejected(attempt, { ...attemptRecord, retention: 'weird' }, 'unknown retention')
   // store 的摘要化记录也必须可打开
   assert.deepEqual(attempt.parse({ ...attemptRecord, retention: 'summary' }), { ...attemptRecord, retention: 'summary' })
+  // P3-07：claim 工具写入的 claim/claimedAt
+  const claimed = attempt.parse({ ...attemptRecord, claim: { status: 'done', summary: '完成' }, claimedAt: 1793994000000 })
+  assert.equal(claimed.claim.summary, '完成')
+  assert.equal(claimed.claimedAt, 1793994000000)
 })
 
 check('notification record parses and rejects a broken key', () => {

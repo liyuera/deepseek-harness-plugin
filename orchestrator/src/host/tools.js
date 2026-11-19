@@ -26,11 +26,14 @@
  * clients that validate it, and as machine-readable documentation).
  */
 import { NODE_KINDS, NODE_STATUSES, stripHostManagedFields } from './domain.js'
+import { validateClaim } from './engine/claim.js'
 import { createPlanService, scanWorkspace } from './plan.js'
 import path from 'node:path'
 
 const NODE_KIND_NAMES = [...NODE_KINDS]
 const NODE_STATUS_NAMES = [...NODE_STATUSES]
+/** 引擎独占的终态：agent 工具不能直接写（spec §8.10.1；模型只能 claim）。 */
+const ENGINE_TERMINAL_STATUSES = new Set(['done', 'failed', 'cancelled'])
 
 const fail = (code, message) => ({ ok: false, code, message })
 
@@ -140,6 +143,15 @@ export const TOOL_PARAMETERS = Object.freeze({
   scan: objectSchema({
     path: { type: 'string', description: '可选：工作区内的相对目录（默认当前工作区根）' },
   }),
+  submitResult: objectSchema({
+    status: { type: 'string', enum: ['done', 'blocked'], description: 'done 完成 / blocked 受阻' },
+    summary: { type: 'string', description: '做了什么（≤500 字）' },
+    changedFiles: { type: 'array', items: { type: 'string' }, description: '改动的文件（相对工作区）' },
+    deviations: { type: 'array', items: { type: 'string' }, description: '偏离/越界的说明' },
+    failedChecks: { type: 'array', items: { type: 'string' }, description: '失败/未完成的验收项' },
+    evidence: { type: 'object', description: '结构化证据（可选）' },
+    code: { type: 'string', description: 'blocked 的原因码' },
+  }, ['status', 'summary']),
   plan: objectSchema({
     projectId: { type: 'string', description: '所属项目 id' },
     mode: { type: 'string', enum: ['merge', 'replace-subtree'], description: 'P2 仅支持 merge' },
@@ -159,6 +171,7 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   status: '编排台项目状态：返回项目、节点、边与统计（total/done/running）。',
   scan: '编排台工作区勘察：返回技术栈/包管理器/目录/测试/README/git 分支等有界画像（不跑子进程、不读凭据）。',
   plan: '编排台计划提交：v0.5 计划校验（V1–V21 子集）→ merge 落库 → planVersion+1 → 生成 sys:plan-approval-vN 人工审批门禁；校验失败不写任何节点。',
+  submitResult: '编排台节点执行结果：在 task/review 节点会话里提交 claim（status/summary/changedFiles…）。claim 只触达验收流程，不直接写 done；终态由引擎写。',
 })
 
 /**
@@ -252,6 +265,9 @@ export function makeToolHandlers({ store, planService: providedPlanService } = {
         // update 保留原记录值），避免伪造 chat ids 绕过 startActivation/sandbox pin。
         const body = stripHostManagedFields(input.node)
         if (!isPlainObject(body)) return fail('invalid-arguments', 'node 必须是对象')
+        if (typeof body.status === 'string' && ENGINE_TERMINAL_STATUSES.has(body.status)) {
+          return fail('needs-engine', '终态只能由引擎写入；请用 orch_submit_result 提交结果')
+        }
         if (action === 'update') {
           if (!nonEmptyString(body.id)) return fail('invalid-arguments', 'update 需要 node.id')
           const existing = store.getNode(projectId, body.id)
@@ -318,6 +334,41 @@ export function makeToolHandlers({ store, planService: providedPlanService } = {
       }
       const scanned = scanWorkspace(target)
       return scanned.ok ? { ok: true, data: scanned.workspace } : scanned
+    },
+
+    /**
+     * 提交节点 claim（P3-07）：只在「有进行中 attempt 的 task/review 节点会话」里可用。
+     * 只写 attempt.claim；节点状态由引擎在 turn 结束后验收推进。
+     *
+     * @param {{status?: string, summary?: string, changedFiles?: string[], deviations?: string[], failedChecks?: string[], evidence?: object, code?: string}} args
+     * @param {{cwd: string, sessionId?: string}} workspace
+     */
+    async submitResult(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      if (!nonEmptyString(current.sessionId)) return fail('not-authorized', '缺少会话身份')
+
+      const active = store.getActiveAttemptBySession(current.sessionId)
+      if (active === undefined) return fail('no-active-attempt', '当前会话没有进行中的 attempt')
+      const node = store.getNode(active.projectId, active.nodeId)
+      if (node === undefined) return fail('unknown-node', `节点不存在：${active.nodeId}`)
+      if (node.kind !== 'task' && node.kind !== 'review') {
+        return fail('not-claimable-node', '只有 task/review 节点会话可以提交结果')
+      }
+
+      const verdict = validateClaim(isPlainObject(args) ? args : {})
+      if (!verdict.ok) return { ok: false, code: 'bad-output', message: verdict.message }
+      const saved = await store.setAttemptClaim(active.projectId, active.nodeId, active.attemptNo, verdict.claim)
+      if (!saved.ok) return saved
+      return {
+        ok: true,
+        data: {
+          attemptId: active.attemptId,
+          nodeId: active.nodeId,
+          status: 'accepted',
+          result: verdict.claim,
+        },
+      }
     },
 
     /**
@@ -407,5 +458,7 @@ export function makeToolDefinitions({ store, workspaceOf, planService } = {}) {
       (args, workspace) => handlers.scan(args, workspace)),
     define('orch_plan', TOOL_DESCRIPTIONS.plan, TOOL_PARAMETERS.plan,
       (args, workspace) => handlers.plan(args, workspace)),
+    define('orch_submit_result', TOOL_DESCRIPTIONS.submitResult, TOOL_PARAMETERS.submitResult,
+      (args, workspace) => handlers.submitResult(args, workspace)),
   ]
 }

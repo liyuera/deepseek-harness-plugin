@@ -265,6 +265,9 @@ export const ATTEMPT_SCHEMA = {
         failure: isObject(value.failure) ? value.failure : null,
         cost: normalizeCost(value.cost),
         evidence: isObject(value.evidence) ? value.evidence : null,
+        // P3-07：claim 工具写入的结构化结果（attempt 收尾时保留，供回放绑定）。
+        ...(isObject(value.claim) ? { claim: value.claim } : {}),
+        ...(Number.isFinite(value.claimedAt) ? { claimedAt: value.claimedAt } : {}),
         retention: value.retention === 'summary' ? 'summary' : 'full',
         createdAt: Number.isFinite(value.createdAt) ? value.createdAt : now,
         updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : now,
