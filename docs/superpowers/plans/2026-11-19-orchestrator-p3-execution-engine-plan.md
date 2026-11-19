@@ -1,6 +1,6 @@
 # 编排台 P3 开发任务：自动执行引擎
 
-> 状态：**计划，未开始**。P2.5（全局项目总览）已交付并自动验收，P3 从「批准的 ready 叶子」开始接管。
+> 状态：**进行中**。P2.5（全局项目总览）已交付并自动验收；P3-00/P3-01 已交付，P3-02 起未开始。
 > 契约：`docs/superpowers/specs/2026-11-17-orchestrator-design.md` §8 / §8.10 / §10 / §13；本文只拆任务，冲突以 spec 为准。
 > 入口条件：项目 `status=running` 且 `approvedPlanVersion` 存在；叶子 `ready`；驱动会话 live 或可恢复。
 
@@ -31,6 +31,8 @@
 | P3-03 | **基线证据** | `src/host/engine/baseline.js`：纯 Node 遍历 + 文件 sha256、`baselineId`、scope glob、symlink/`.git`/ignored 口径 | — | 越界/未变/删除/symlink/.git/忽略目录用例；不调用 git |
 | P3-04 | **checks runner** | `src/host/engine/checks.js`：cmd/glob/file 检查、净化 env、cwd、超时、输出末 200 行、结构化结果 | — | 超时/非 0/输出截断/env 不泄漏 `DSH_HOME`/provider key 测试 |
 | P3-05 | **调度骨架** | `src/host/engine/scheduler.js`：就绪条件、wave/criticalPath、capacity、scope 冲突、驱动租约前置；tick 单飞，只写 `queued` 不执行 | P3-02/03/04 | 就绪/波次/容量/冲突/租约离线测试；重复 tick 不重复排队 |
+
+> **P3-01 ✅ 已实现（2026-11-19）**：`domain-schema.js` v2（`compatibleVersions:[1]`，新增 `attempts/notifications` 表）；project 增 `statusReason/budgetUsed`、node 增 `activeSessionId/lastAttemptId/estimate/retryPolicy/expectedDuration`；`domain.js` 新增 `ATTEMPT_SCHEMA/NOTIFICATION_SCHEMA` 与写路径默认值归一；`store.js` 新增 attempt/通知 CRUD + 有界保留（attempt 每节点 5 次完整、更早摘要；通知每项目 2000 条，超限先淘汰已 ack→已投递→最旧 pending）。验收：新增 17 条单测（`test/domain-v2.test.js`、`test/store-attempts.test.js`），`npm test` **235/235**；schema verifier **16/16**；真实 v1 存储文件（6 项目 / 174 节点 / 181 边）在 v2 schema 下 0 条 invalid、`attempts/notifications` 按空表打开。
 
 ### P3B 最小自动执行（一个 task 跑通）
 

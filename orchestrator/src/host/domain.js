@@ -19,18 +19,102 @@ export const NODE_STATUSES = new Set(['draft', 'ready', 'running', 'awaiting-hum
  */
 export const CHAT_SESSION_FIELDS = Object.freeze(['chatSessionId', 'chatParentSessionId', 'chatSandboxPinned'])
 
-/** 返回去掉会话绑定字段的浅拷贝（非对象原样返回）。 */
-export function stripChatSessionFields(node) {
+/**
+ * 执行引擎绑定字段（P3）：`activeSessionId` / `lastAttemptId` 由 attempt 执行器
+ * 与状态机写入。和 chat 字段一样不能由 agent 节点写入口伪造，否则可以谎报
+ * 会话/attempt 绑定、绕过引擎的截图与证据校验。
+ */
+export const ENGINE_SESSION_FIELDS = Object.freeze(['activeSessionId', 'lastAttemptId'])
+
+/** 所有由宿主侧服务（而不是 agent 节点写入）维护的节点字段。 */
+export const HOST_MANAGED_FIELDS = Object.freeze([...CHAT_SESSION_FIELDS, ...ENGINE_SESSION_FIELDS])
+
+/** 返回去掉宿主管理字段的浅拷贝（非对象原样返回）。 */
+export function stripHostManagedFields(node) {
   if (node === null || typeof node !== 'object' || Array.isArray(node)) return node
   const next = { ...node }
-  for (const key of CHAT_SESSION_FIELDS) delete next[key]
+  for (const key of HOST_MANAGED_FIELDS) delete next[key]
   return next
 }
+
+/** @deprecated 使用 {@link stripHostManagedFields}；保留旧名供既有调用方过渡。 */
+export const stripChatSessionFields = stripHostManagedFields
 const ABSOLUTE = /^(?:\/|[A-Za-z]:[\\/])/
 
 const fail = (code, message, details) => ({ ok: false, code, message, ...(details === undefined ? {} : { details }) })
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 const nonEmpty = v => typeof v === 'string' && v.trim() !== ''
+
+/** P3-01：项目预算计数（spec §5.1 / §5.5 三个计数口径）。 */
+export const BUDGET_USED_FIELDS = Object.freeze([
+  'attemptsRecorded', 'attemptsRetryCounted', 'attemptsBudgetCounted',
+  'tokensIn', 'tokensOut', 'activeMs', 'reservedTokens', 'dayTokensUsed',
+])
+/** attempt 触发来源（spec §5.5）。 */
+export const ATTEMPT_TRIGGERS = Object.freeze(['initial', 'retry', 'retry-new-session', 'resume', 'repair', 'manual'])
+/** attempt 结束原因（spec §5.5）。 */
+export const ATTEMPT_STOP_REASONS = Object.freeze([
+  'completed', 'aborted', 'error', 'max-tokens', 'timeout', 'user-abort', 'interrupted',
+])
+/** 节点级重试策略（spec §5.7 / §8.5；具体分类由 P3-09 消费）。 */
+export const RETRY_POLICY_KINDS = Object.freeze(['auto', 'manual', 'none'])
+
+const nonNegative = v => (Number.isFinite(v) && v >= 0 ? v : 0)
+
+/** 预算计数：只保留已知字段，非法/缺失按 0；返回新对象（可安全被引擎累加）。 */
+export function emptyBudgetUsed() {
+  const budget = {}
+  for (const field of BUDGET_USED_FIELDS) budget[field] = 0
+  return budget
+}
+
+function normalizeBudgetUsed(value) {
+  const source = isObject(value) ? value : {}
+  const budget = {}
+  for (const field of BUDGET_USED_FIELDS) budget[field] = nonNegative(source[field])
+  return budget
+}
+
+/** `{code,message,at,by}`；缺 code 视为没有原因（paused/blocked 的必填校验在状态机）。 */
+function normalizeStatusReason(value) {
+  if (!isObject(value) || !nonEmpty(value.code)) return null
+  return {
+    code: value.code,
+    message: typeof value.message === 'string' ? value.message : '',
+    at: Number.isFinite(value.at) ? value.at : null,
+    by: nonEmpty(value.by) ? value.by : null,
+  }
+}
+
+/** 节点估算：新 `estimate` 对象优先，旧 `estimateFiles` 作为 files 的回退。 */
+function normalizeEstimate(value, fallbackFiles) {
+  const source = isObject(value) ? value : {}
+  const files = source.files !== undefined ? source.files : fallbackFiles
+  return {
+    files: Number.isFinite(files) && files >= 0 ? files : null,
+    minutes: Number.isFinite(source.minutes) && source.minutes > 0 ? source.minutes : null,
+    tokens: Number.isFinite(source.tokens) && source.tokens >= 0 ? Math.round(source.tokens) : null,
+  }
+}
+
+function normalizeRetryPolicy(value) {
+  if (!isObject(value)) return null
+  return {
+    kind: RETRY_POLICY_KINDS.includes(value.kind) ? value.kind : 'auto',
+    consumesAttempt: value.consumesAttempt === false ? false : true,
+    backoffMs: nonNegative(value.backoffMs),
+    maxAttempts: Number.isInteger(value.maxAttempts) && value.maxAttempts > 0 ? value.maxAttempts : null,
+  }
+}
+
+function normalizeCost(value) {
+  const source = isObject(value) ? value : {}
+  return {
+    tokensIn: nonNegative(source.tokensIn),
+    tokensOut: nonNegative(source.tokensOut),
+    ms: nonNegative(source.ms),
+  }
+}
 
 export const PROJECT_SCHEMA = {
   parse(value) {
@@ -53,6 +137,9 @@ export const PROJECT_SCHEMA = {
           ? value.plannerSessionId
           : null,
         plannerSandboxPinned: typeof value.plannerSandboxPinned === 'boolean' ? value.plannerSandboxPinned : null,
+        // P3：暂停/阻塞原因与预算累计；v1 记录缺失时归一为空值。
+        statusReason: normalizeStatusReason(value.statusReason),
+        budgetUsed: normalizeBudgetUsed(value.budgetUsed),
         settings: isObject(value.settings) ? value.settings : {},
         createdAt: Number.isFinite(value.createdAt) ? value.createdAt : Date.now(),
         updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : Date.now(),
@@ -100,6 +187,14 @@ export const NODE_SCHEMA = {
         chatParentSessionId: nonEmpty(value.chatParentSessionId) ? value.chatParentSessionId : null,
         // 节点会话的 sandbox 降权是否已写入：true/false 是实测结论，null = 未知（旧记录）。
         chatSandboxPinned: value.chatSandboxPinned === true ? true : value.chatSandboxPinned === false ? false : null,
+        // P3：执行引擎字段；v1 记录缺失时归一为空值。
+        activeSessionId: nonEmpty(value.activeSessionId) ? value.activeSessionId : null,
+        lastAttemptId: nonEmpty(value.lastAttemptId) ? value.lastAttemptId : null,
+        estimate: normalizeEstimate(value.estimate, value.estimateFiles),
+        retryPolicy: normalizeRetryPolicy(value.retryPolicy),
+        expectedDuration: Number.isFinite(value.expectedDuration) && value.expectedDuration > 0
+          ? value.expectedDuration
+          : null,
         createdAt: Number.isFinite(value.createdAt) ? value.createdAt : Date.now(),
         updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : Date.now(),
       },
@@ -115,6 +210,82 @@ export const EDGE_SCHEMA = {
     const type = value.type === undefined ? 'depends' : value.type
     if (!['depends', 'informs', 'blocks', 'verifies', 'consumes'].includes(type)) return fail('invalid-edge', `未知边类型：${String(type)}`)
     return { ok: true, value: { id: value.id, projectId: value.projectId, from: value.from, to: value.to, type } }
+  },
+}
+
+/**
+ * attempt 记录（spec §5.5）。主键 `${projectId}/${nodeId}/${attemptNo}`，由 store 负责；
+ * 这里只做写入边界归一化：必填三键 + attemptNo，其余字段缺失给安全默认。
+ * `retention` 由 store 的保留策略改写（full → summary），写入方一般不需要传。
+ */
+export const ATTEMPT_SCHEMA = {
+  parse(value) {
+    if (!isObject(value)) return fail('invalid-attempt', 'attempt 必须是对象')
+    if (!nonEmpty(value.attemptId)) return fail('invalid-attempt', 'attempt.attemptId 必填')
+    if (!nonEmpty(value.projectId)) return fail('invalid-attempt', 'attempt.projectId 必填')
+    if (!nonEmpty(value.nodeId)) return fail('invalid-attempt', 'attempt.nodeId 必填')
+    if (!Number.isInteger(value.attemptNo) || value.attemptNo < 1) {
+      return fail('invalid-attempt', 'attempt.attemptNo 必须是正整数')
+    }
+    const trigger = value.trigger === undefined ? 'initial' : value.trigger
+    if (!ATTEMPT_TRIGGERS.includes(trigger)) return fail('invalid-attempt', `未知 attempt.trigger：${String(trigger)}`)
+    const stopReason = value.stopReason === undefined || value.stopReason === null ? null : value.stopReason
+    if (stopReason !== null && !ATTEMPT_STOP_REASONS.includes(stopReason)) {
+      return fail('invalid-attempt', `未知 attempt.stopReason：${String(stopReason)}`)
+    }
+    const now = Date.now()
+    return {
+      ok: true,
+      value: {
+        attemptId: value.attemptId,
+        projectId: value.projectId,
+        nodeId: value.nodeId,
+        attemptNo: value.attemptNo,
+        trigger,
+        nodeVersion: Number.isInteger(value.nodeVersion) && value.nodeVersion > 0 ? value.nodeVersion : null,
+        sessionId: nonEmpty(value.sessionId) ? value.sessionId : null,
+        turnStart: Number.isFinite(value.turnStart) ? value.turnStart : null,
+        turnEnd: Number.isFinite(value.turnEnd) ? value.turnEnd : null,
+        startedAt: Number.isFinite(value.startedAt) ? value.startedAt : now,
+        endedAt: Number.isFinite(value.endedAt) ? value.endedAt : null,
+        stopReason,
+        result: isObject(value.result) ? value.result : null,
+        failure: isObject(value.failure) ? value.failure : null,
+        cost: normalizeCost(value.cost),
+        evidence: isObject(value.evidence) ? value.evidence : null,
+        retention: value.retention === 'summary' ? 'summary' : 'full',
+        createdAt: Number.isFinite(value.createdAt) ? value.createdAt : now,
+        updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : now,
+      },
+    }
+  },
+}
+
+/**
+ * 通知 outbox（spec §8.8 / §12.1）。主键 `${projectId}/${dedupeKey}`，由 store 负责；
+ * 同一 dedupeKey 重复写入是更新（保留首次 createdAt），用于「同一原因只提醒一次」。
+ */
+export const NOTIFICATION_SCHEMA = {
+  parse(value) {
+    if (!isObject(value)) return fail('invalid-notification', 'notification 必须是对象')
+    if (!nonEmpty(value.dedupeKey)) return fail('invalid-notification', 'notification.dedupeKey 必填')
+    if (!nonEmpty(value.projectId)) return fail('invalid-notification', 'notification.projectId 必填')
+    if (!nonEmpty(value.kind)) return fail('invalid-notification', 'notification.kind 必填')
+    const now = Date.now()
+    return {
+      ok: true,
+      value: {
+        dedupeKey: value.dedupeKey,
+        projectId: value.projectId,
+        nodeId: nonEmpty(value.nodeId) ? value.nodeId : null,
+        kind: value.kind,
+        message: typeof value.message === 'string' ? value.message : '',
+        createdAt: Number.isFinite(value.createdAt) ? value.createdAt : now,
+        deliveredAt: Number.isFinite(value.deliveredAt) ? value.deliveredAt : null,
+        ackedAt: Number.isFinite(value.ackedAt) ? value.ackedAt : null,
+        updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : now,
+      },
+    }
   },
 }
 

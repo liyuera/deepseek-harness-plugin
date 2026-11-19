@@ -1,18 +1,44 @@
-/** storageDomain 适配 + 写队列 + 项目/节点/边 CRUD（唯一 writer；不 import @deepseek-ai/*）。 */
-import { EDGE_SCHEMA, NODE_SCHEMA, PROJECT_SCHEMA, validateGraph } from './domain.js'
+/** storageDomain 适配 + 写队列 + 项目/节点/边/attempt/通知 CRUD（唯一 writer；不 import @deepseek-ai/*）。 */
+import {
+  ATTEMPT_SCHEMA,
+  EDGE_SCHEMA,
+  NODE_SCHEMA,
+  NOTIFICATION_SCHEMA,
+  PROJECT_SCHEMA,
+  validateGraph,
+} from './domain.js'
+
+/** 每节点保留完整证据的 attempt 条数（spec §5.5：最近 5 次完整，更早只留摘要）。 */
+export const ATTEMPT_FULL_KEEP = 5
+/** 每项目保留的通知条数（spec §12.1）。 */
+export const NOTIFICATION_LIMIT = 2000
+/** 摘要化后 result.summary 的最大字符数（spec §5.5：结果摘要 ≤4000 字）。 */
+export const RESULT_SUMMARY_MAX = 4000
+/** 摘要化后 result.changedFiles 的最大条数（有界保留，避免摘要仍无界）。 */
+export const RESULT_FILES_MAX = 200
 
 const nodeKey = (projectId, nodeId) => `${projectId}/${nodeId}`
 const edgeKey = (projectId, edgeId) => `${projectId}/${edgeId}`
+const attemptKey = (projectId, nodeId, attemptNo) => `${projectId}/${nodeId}/${attemptNo}`
+const notificationKey = (projectId, dedupeKey) => `${projectId}/${dedupeKey}`
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const fail = (code, message) => ({ ok: false, code, message })
 const storageFailed = (error) => fail(
   'storage-failed',
   `存储写入失败：${error instanceof Error ? error.message : String(error)}`,
 )
 
-export function createStore(domain) {
+export function createStore(domain, options = {}) {
   if (domain === undefined || domain === null || typeof domain.table !== 'function') {
     throw new TypeError('createStore(domain) requires an opened storage domain')
   }
+  // 保留上限默认取 spec 值；测试注入更小的值以免写 2000+ 条。
+  const attemptFullKeep = Number.isInteger(options?.attemptFullKeep) && options.attemptFullKeep > 0
+    ? options.attemptFullKeep
+    : ATTEMPT_FULL_KEEP
+  const notificationLimit = Number.isInteger(options?.notificationLimit) && options.notificationLimit > 0
+    ? options.notificationLimit
+    : NOTIFICATION_LIMIT
 
   // 真实 storageDomain 契约（dsh-storage-domain@0.2.2-rc.2）：
   //  - get/entries/keys 同步，但 entries() 返回「单次迭代器」（消费一次即尽，不是数组）；
@@ -30,6 +56,9 @@ export function createStore(domain) {
   const projects = domain.table('projects')
   const nodes = domain.table('nodes')
   const edges = domain.table('edges')
+  // P3-01：v2 新表。v1 文件打开时 backend 已把它们初始化为空表。
+  const attempts = domain.table('attempts')
+  const notifications = domain.table('notifications')
   // meta 表在真实 storageDomain 里可能尚未注册（table('meta') 会 throw）。
   // write:seq 只是观测用序号：meta 不可用则整体跳过，store 其余功能不受影响。
   let meta = null
@@ -48,6 +77,19 @@ export function createStore(domain) {
   const listEdges = (projectId) => rows(edges)
     .map(([, value]) => value)
     .filter(edge => edge.projectId === projectId)
+
+  // attempt/通知的读路径同样立即物化；attempt 按 nodeId+attemptNo 稳定排序。
+  const listAttempts = (projectId, nodeId) => rows(attempts)
+    .map(([, value]) => value)
+    .filter(attempt => attempt.projectId === projectId
+      && (nodeId === undefined || nodeId === null || attempt.nodeId === nodeId))
+    .sort((a, b) => a.nodeId.localeCompare(b.nodeId) || a.attemptNo - b.attemptNo)
+  const getAttempt = (projectId, nodeId, attemptNo) => attempts.get(attemptKey(projectId, nodeId, attemptNo))
+  const listNotifications = (projectId) => rows(notifications)
+    .map(([, value]) => value)
+    .filter(notice => notice.projectId === projectId)
+    .sort((a, b) => a.createdAt - b.createdAt || a.dedupeKey.localeCompare(b.dedupeKey))
+  const getNotification = (projectId, dedupeKey) => notifications.get(notificationKey(projectId, dedupeKey))
 
   const bumpWriteSeq = async () => {
     if (meta === null) return
@@ -214,10 +256,191 @@ export function createStore(domain) {
     })
   }
 
+  // -------------------------------------------------------------------------
+  // P3-01：attempts（每节点最近 N 次完整证据，更早的摘要化）
+  // -------------------------------------------------------------------------
+
+  /** 把一次完整 attempt 压成摘要：丢掉文件清单/checks/大段 result。 */
+  const summarizeAttempt = (attempt) => ({
+    ...attempt,
+    retention: 'summary',
+    result: isRecord(attempt.result) ? {
+      status: typeof attempt.result.status === 'string' ? attempt.result.status : null,
+      summary: typeof attempt.result.summary === 'string' ? attempt.result.summary.slice(0, RESULT_SUMMARY_MAX) : '',
+      changedFiles: Array.isArray(attempt.result.changedFiles)
+        ? attempt.result.changedFiles.slice(0, RESULT_FILES_MAX)
+        : [],
+    } : attempt.result,
+    evidence: isRecord(attempt.evidence)
+      ? { baselineId: typeof attempt.evidence.baselineId === 'string' ? attempt.evidence.baselineId : null, summary: true }
+      : attempt.evidence,
+    updatedAt: Date.now(),
+  })
+
+  const retainAttempts = async (projectId, nodeId) => {
+    const all = listAttempts(projectId, nodeId)
+    let over = all.length - attemptFullKeep
+    if (over <= 0) return 0
+    let summarized = 0
+    for (const attempt of all) {
+      if (over <= 0) break
+      over -= 1
+      if (attempt.retention === 'summary') continue
+      await attempts.put(attemptKey(projectId, nodeId, attempt.attemptNo), summarizeAttempt(attempt))
+      summarized += 1
+    }
+    return summarized
+  }
+
+  /**
+   * 记录一次 attempt。同一 (nodeId, attemptNo) 允许用同一 attemptId 更新
+   * （开始时先落 record，结束时补 turn/结果），换成别的 attemptId 视为冲突。
+   */
+  async function putAttempt(input) {
+    const parsed = ATTEMPT_SCHEMA.parse(input)
+    if (!parsed.ok) return parsed
+    return withWrite(async () => {
+      if (getProject(parsed.value.projectId) === undefined) {
+        return fail('unknown-project', `项目不存在：${parsed.value.projectId}`)
+      }
+      if (getNode(parsed.value.projectId, parsed.value.nodeId) === undefined) {
+        return fail('unknown-node', `节点不存在：${parsed.value.nodeId}`)
+      }
+      const key = attemptKey(parsed.value.projectId, parsed.value.nodeId, parsed.value.attemptNo)
+      const existing = attempts.get(key)
+      if (existing !== undefined && existing.attemptId !== parsed.value.attemptId) {
+        return fail('attempt-conflict', `attemptNo ${parsed.value.attemptNo} 已绑定 attempt ${existing.attemptId}`)
+      }
+      const next = {
+        ...parsed.value,
+        createdAt: existing === undefined ? parsed.value.createdAt : existing.createdAt,
+        updatedAt: Date.now(),
+      }
+      try {
+        await attempts.put(key, next)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      let summarized = 0
+      try {
+        summarized = await retainAttempts(parsed.value.projectId, parsed.value.nodeId)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, attempt: next, summarized }
+    })
+  }
+
+  // -------------------------------------------------------------------------
+  // P3-01：notifications outbox（同 dedupeKey 去重；每项目有界保留）
+  // -------------------------------------------------------------------------
+
+  /**
+   * 超出上限时先淘汰最旧的已 ack，再淘汰最旧的已投递，最后才淘汰 pending，
+   * 避免把还没送出去的通知静默丢掉。
+   */
+  const retainNotifications = async (projectId) => {
+    const all = listNotifications(projectId)
+    let over = all.length - notificationLimit
+    if (over <= 0) return 0
+    const doomed = new Set()
+    const passes = [
+      notice => notice.ackedAt !== null && notice.ackedAt !== undefined,
+      notice => notice.deliveredAt !== null && notice.deliveredAt !== undefined,
+      () => true,
+    ]
+    for (const pass of passes) {
+      for (const notice of all) {
+        if (over <= 0) break
+        if (doomed.has(notice.dedupeKey) || !pass(notice)) continue
+        doomed.add(notice.dedupeKey)
+        over -= 1
+      }
+      if (over <= 0) break
+    }
+    let evicted = 0
+    for (const dedupeKey of doomed) {
+      await notifications.delete(notificationKey(projectId, dedupeKey))
+      evicted += 1
+    }
+    return evicted
+  }
+
+  /**
+   * 写/更新一条通知。未传 `deliveredAt`/`ackedAt` 时保留旧值（重复提醒只更新文案），
+   * 首次 createdAt 不被覆盖。
+   */
+  async function putNotification(input) {
+    const raw = isRecord(input) ? input : {}
+    const parsed = NOTIFICATION_SCHEMA.parse(raw)
+    if (!parsed.ok) return parsed
+    return withWrite(async () => {
+      if (getProject(parsed.value.projectId) === undefined) {
+        return fail('unknown-project', `项目不存在：${parsed.value.projectId}`)
+      }
+      const key = notificationKey(parsed.value.projectId, parsed.value.dedupeKey)
+      const existing = notifications.get(key)
+      const next = {
+        ...parsed.value,
+        createdAt: existing === undefined ? parsed.value.createdAt : existing.createdAt,
+        deliveredAt: raw.deliveredAt !== undefined ? parsed.value.deliveredAt : (existing?.deliveredAt ?? null),
+        ackedAt: raw.ackedAt !== undefined ? parsed.value.ackedAt : (existing?.ackedAt ?? null),
+        updatedAt: Date.now(),
+      }
+      try {
+        await notifications.put(key, next)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      let evicted = 0
+      try {
+        evicted = await retainNotifications(parsed.value.projectId)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, notification: next, evicted }
+    })
+  }
+
+  /** 标记通知已读；ack 隐含已投递。重复 ack 幂等（保留首次时间）。 */
+  async function ackNotification(projectId, dedupeKey, at = Date.now()) {
+    if (typeof projectId !== 'string' || projectId === '' || typeof dedupeKey !== 'string' || dedupeKey === '') {
+      return fail('unknown-notification', '通知不存在')
+    }
+    return withWrite(async () => {
+      const key = notificationKey(projectId, dedupeKey)
+      const existing = notifications.get(key)
+      if (existing === undefined) return fail('unknown-notification', `通知不存在：${dedupeKey}`)
+      const next = {
+        ...existing,
+        deliveredAt: existing.deliveredAt ?? at,
+        ackedAt: existing.ackedAt ?? at,
+        updatedAt: Date.now(),
+      }
+      try {
+        await notifications.put(key, next)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, notification: next }
+    })
+  }
+
   return {
     openProject, updateProject, listProjects, getProject,
     putNode, getNode, listNodes, deleteNode,
     putEdge, listEdges, setNodeCollapsed, setNodeChat,
-    health: () => ({ openedAt, projects: rows(projects).length, nodes: rows(nodes).length }),
+    putAttempt, getAttempt, listAttempts,
+    putNotification, getNotification, listNotifications, ackNotification,
+    health: () => ({
+      openedAt,
+      projects: rows(projects).length,
+      nodes: rows(nodes).length,
+      attempts: rows(attempts).length,
+      notifications: rows(notifications).length,
+    }),
   }
 }

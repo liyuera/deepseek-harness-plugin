@@ -129,6 +129,56 @@ const edgeRecord = {
   type: 'depends',
 }
 
+/** P3-01：带执行字段的 project（v1 记录不带这些字段，上面的 projectRecord 即 v1 形态）。 */
+const projectV2Record = {
+  ...projectRecord,
+  status: 'paused',
+  statusReason: { code: 'budget-exhausted', message: '预算耗尽', at: 1793994000000, by: 'human' },
+  budgetUsed: {
+    attemptsRecorded: 3,
+    attemptsRetryCounted: 1,
+    attemptsBudgetCounted: 2,
+    tokensIn: 100,
+    tokensOut: 20,
+    activeMs: 1000,
+    reservedTokens: 0,
+    dayTokensUsed: 120,
+  },
+}
+
+/** P3-01：带执行字段的节点。 */
+const nodeV2Record = {
+  ...rootRecord,
+  activeSessionId: 'session-1',
+  lastAttemptId: 'attempt-1',
+  estimate: { files: 2, minutes: 10, tokens: 1800 },
+  retryPolicy: { kind: 'auto', consumesAttempt: true, backoffMs: 0, maxAttempts: null },
+  expectedDuration: 60000,
+}
+
+/** P3-01：attempt 记录（键 `${projectId}/${nodeId}/${attemptNo}`）。 */
+const attemptRecord = {
+  attemptId: 'attempt-1',
+  projectId: 'proj-ab12-1',
+  nodeId: 'root',
+  attemptNo: 1,
+  trigger: 'initial',
+  startedAt: 1793994000000,
+  retention: 'full',
+}
+
+/** P3-01：通知 outbox 记录（键 `${projectId}/${dedupeKey}`）。 */
+const notificationRecord = {
+  dedupeKey: 'awaiting:root:gate',
+  projectId: 'proj-ab12-1',
+  nodeId: 'root',
+  kind: 'awaiting-human',
+  message: '节点等待人工处理',
+  createdAt: 1793994000000,
+  deliveredAt: null,
+  ackedAt: null,
+}
+
 function expectRejected(schema, value, label) {
   const result = schema.safeParse(value)
   assert.equal(result.success, false, `${label} must be rejected`)
@@ -142,11 +192,15 @@ const spec = buildDomainSpec({ z, defineDomain, schemas })
 
 check('domain spec: name/version/tables', () => {
   assert.equal(spec.name, 'orchestrator')
-  assert.equal(spec.version, 1)
-  assert.deepEqual(Object.keys(spec.tables).sort(), ['edges', 'meta', 'nodes', 'projects'])
+  assert.equal(spec.version, 2)
+  assert.deepEqual(Object.keys(spec.tables).sort(), ['attempts', 'edges', 'meta', 'nodes', 'notifications', 'projects'])
   for (const name of Object.keys(spec.tables)) {
     assert.equal(typeof spec.tables[name].valueSchema?.parse, 'function', `${name}.valueSchema.parse must exist`)
   }
+})
+
+check('domain spec accepts v1 files (compatibleVersions)', () => {
+  assert.deepEqual([...(spec.compatibleVersions ?? [])], [1])
 })
 
 check('defineDomain accepts the spec', () => {
@@ -189,6 +243,31 @@ check('node schema accepts chatSandboxPinned states and legacy records without i
   assert.equal(Object.hasOwn(parsed, 'chatSandboxPinned'), false)
 })
 
+check('legacy v1 project/node records still open (P3 fields optional)', () => {
+  const project = spec.tables.projects.valueSchema.parse(projectRecord)
+  const node = spec.tables.nodes.valueSchema.parse(rootRecord)
+  for (const field of ['statusReason', 'budgetUsed']) {
+    assert.equal(Object.hasOwn(project, field), false, `v1 project must not gain ${field}`)
+  }
+  for (const field of ['activeSessionId', 'lastAttemptId', 'estimate', 'retryPolicy', 'expectedDuration']) {
+    assert.equal(Object.hasOwn(node, field), false, `v1 node must not gain ${field}`)
+  }
+})
+
+check('P3 project fields parse (statusReason/budgetUsed)', () => {
+  const project = spec.tables.projects.valueSchema
+  assert.deepEqual(project.parse(projectV2Record), projectV2Record)
+  expectRejected(project, { ...projectV2Record, statusReason: { message: '缺少 code' } }, 'statusReason without code')
+  expectRejected(project, { ...projectV2Record, budgetUsed: { tokensIn: -1 } }, 'negative budget counter')
+})
+
+check('P3 node fields parse (activeSessionId/lastAttemptId/estimate/retryPolicy/expectedDuration)', () => {
+  const node = spec.tables.nodes.valueSchema
+  assert.deepEqual(node.parse(nodeV2Record), nodeV2Record)
+  expectRejected(node, { ...nodeV2Record, expectedDuration: -1 }, 'negative expectedDuration')
+  expectRejected(node, { ...nodeV2Record, activeSessionId: '' }, 'empty activeSessionId')
+})
+
 check('node schema rejects unknown kind / missing projectId / envelope', () => {
   const node = spec.tables.nodes.valueSchema
   expectRejected(node, { ...rootRecord, kind: 'not-a-kind' }, 'unknown node kind')
@@ -203,6 +282,27 @@ check('edge record parses and rejects unknown type', () => {
   const edge = spec.tables.edges.valueSchema
   assert.deepEqual(edge.parse(edgeRecord), edgeRecord)
   expectRejected(edge, { ...edgeRecord, type: 'wat' }, 'unknown edge type')
+})
+
+check('attempt record parses and rejects a broken key/shape', () => {
+  const attempt = spec.tables.attempts.valueSchema
+  assert.deepEqual(attempt.parse(attemptRecord), attemptRecord)
+  const { attemptNo, ...withoutNo } = attemptRecord
+  void attemptNo
+  expectRejected(attempt, withoutNo, 'attempt without attemptNo')
+  expectRejected(attempt, { ...attemptRecord, attemptNo: 0 }, 'attemptNo 0')
+  expectRejected(attempt, { ...attemptRecord, retention: 'weird' }, 'unknown retention')
+  // store 的摘要化记录也必须可打开
+  assert.deepEqual(attempt.parse({ ...attemptRecord, retention: 'summary' }), { ...attemptRecord, retention: 'summary' })
+})
+
+check('notification record parses and rejects a broken key', () => {
+  const notification = spec.tables.notifications.valueSchema
+  assert.deepEqual(notification.parse(notificationRecord), notificationRecord)
+  const { dedupeKey, ...withoutKey } = notificationRecord
+  void dedupeKey
+  expectRejected(notification, withoutKey, 'notification without dedupeKey')
+  expectRejected(notification, { ...notificationRecord, kind: '' }, 'empty notification kind')
 })
 
 check('meta schema accepts the store write sequence', () => {

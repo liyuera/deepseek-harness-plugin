@@ -19,10 +19,12 @@
  *
  * Table layout (keys are owned by `store.js`):
  *
- *   projects  key = projectId              value = PROJECT_SCHEMA.parse().value
- *   nodes     key = `${projectId}/${nodeId}` value = NODE_SCHEMA.parse().value
- *   edges     key = `${projectId}/${edgeId}` value = EDGE_SCHEMA.parse().value
- *   meta      key = 'write:seq'            value = a bare number (see below)
+ *   projects      key = projectId                    value = PROJECT_SCHEMA.parse().value
+ *   nodes         key = `${projectId}/${nodeId}`     value = NODE_SCHEMA.parse().value
+ *   edges         key = `${projectId}/${edgeId}`     value = EDGE_SCHEMA.parse().value
+ *   attempts      key = `${projectId}/${nodeId}/${attemptNo}` value = ATTEMPT_SCHEMA.parse().value
+ *   notifications key = `${projectId}/${dedupeKey}`  value = NOTIFICATION_SCHEMA.parse().value
+ *   meta          key = 'write:seq'                  value = a bare number (see below)
  *
  * `store.js` only knows the four tables through `domain.table(name)`; the
  * declaration here is the durable boundary, so it must accept exactly what the
@@ -32,10 +34,13 @@
 import { NODE_KINDS, NODE_STATUSES } from './domain.js'
 
 export const DOMAIN_NAME = 'orchestrator'
-export const DOMAIN_VERSION = 1
+/** P3-01：v2 = P3 执行引擎的持久字段与 attempts/notifications 表。 */
+export const DOMAIN_VERSION = 2
+/** v1 记录（没有 P3 字段、没有新表）必须仍可打开；新表由 backend 初始化为空。 */
+export const COMPATIBLE_VERSIONS = Object.freeze([1])
 
 /** Declared table names, in declaration order. */
-export const TABLE_NAMES = Object.freeze(['projects', 'nodes', 'edges', 'meta'])
+export const TABLE_NAMES = Object.freeze(['projects', 'nodes', 'edges', 'attempts', 'notifications', 'meta'])
 
 const EDGE_TYPES = Object.freeze(['depends', 'informs', 'blocks', 'verifies', 'consumes'])
 const NODE_KIND_NAMES = Object.freeze([...NODE_KINDS])
@@ -53,7 +58,7 @@ const NODE_STATUS_NAMES = Object.freeze([...NODE_STATUSES])
  * rather than serving a half record.
  *
  * @param {{z: object}} deps the host zod namespace (`import { z } from 'zod'`)
- * @returns {{projectValueSchema: object, nodeValueSchema: object, edgeValueSchema: object, metaValueSchema: object}}
+ * @returns {{projectValueSchema: object, nodeValueSchema: object, edgeValueSchema: object, attemptValueSchema: object, notificationValueSchema: object, metaValueSchema: object}}
  */
 export function buildValueSchemas({ z } = {}) {
   if (z === null || typeof z !== 'object' || typeof z.looseObject !== 'function') {
@@ -74,6 +79,23 @@ export function buildValueSchemas({ z } = {}) {
       planApprovals: z.array(z.unknown()).optional(),
       plannerSessionId: z.string().min(1).nullable().optional(),
       plannerSandboxPinned: z.boolean().nullable().optional(),
+      // P3-01：暂停/阻塞原因与预算累计；v1 记录没有，optional 兼容。
+      statusReason: z.looseObject({
+        code: z.string().min(1),
+        message: z.string().optional(),
+        at: z.number().nullable().optional(),
+        by: z.string().nullable().optional(),
+      }).nullable().optional(),
+      budgetUsed: z.looseObject({
+        attemptsRecorded: z.number().nonnegative().optional(),
+        attemptsRetryCounted: z.number().nonnegative().optional(),
+        attemptsBudgetCounted: z.number().nonnegative().optional(),
+        tokensIn: z.number().nonnegative().optional(),
+        tokensOut: z.number().nonnegative().optional(),
+        activeMs: z.number().nonnegative().optional(),
+        reservedTokens: z.number().nonnegative().optional(),
+        dayTokensUsed: z.number().nonnegative().optional(),
+      }).optional(),
       settings: z.unknown().optional(),
       updatedAt: z.number().optional(),
       createdAt: z.number(),
@@ -106,6 +128,21 @@ export function buildValueSchemas({ z } = {}) {
       chatParentSessionId: z.string().min(1).nullable(),
       // Task 4 修复轮：可选以兼容修复前落库的节点记录（缺失 = null/未知）。
       chatSandboxPinned: z.boolean().nullable().optional(),
+      // P3-01：执行引擎字段；v1 记录没有，optional 兼容。
+      activeSessionId: z.string().min(1).nullable().optional(),
+      lastAttemptId: z.string().min(1).nullable().optional(),
+      estimate: z.looseObject({
+        files: z.number().nonnegative().nullable().optional(),
+        minutes: z.number().positive().nullable().optional(),
+        tokens: z.number().nonnegative().nullable().optional(),
+      }).optional(),
+      retryPolicy: z.looseObject({
+        kind: z.string().optional(),
+        consumesAttempt: z.boolean().optional(),
+        backoffMs: z.number().nonnegative().optional(),
+        maxAttempts: z.number().positive().nullable().optional(),
+      }).nullable().optional(),
+      expectedDuration: z.number().positive().nullable().optional(),
       createdAt: z.number(),
       updatedAt: z.number(),
     }),
@@ -115,6 +152,24 @@ export function buildValueSchemas({ z } = {}) {
       from: z.string().min(1),
       to: z.string().min(1),
       type: z.enum(EDGE_TYPES),
+    }),
+    // P3-01：attempt 记录（spec §5.5）。只有核心键必填；证据/结果随 retention
+    // 策略被裁剪，所以这里保持 loose，拒绝缺失主键/序号的损坏记录。
+    attemptValueSchema: z.looseObject({
+      attemptId: z.string().min(1),
+      projectId: z.string().min(1),
+      nodeId: z.string().min(1),
+      attemptNo: z.number().int().positive(),
+      startedAt: z.number(),
+      retention: z.enum(['full', 'summary']),
+    }),
+    // P3-01：通知 outbox（spec §8.8 / §12.1），键 `${projectId}/${dedupeKey}`。
+    notificationValueSchema: z.looseObject({
+      dedupeKey: z.string().min(1),
+      projectId: z.string().min(1),
+      kind: z.string().min(1),
+      message: z.string(),
+      createdAt: z.number(),
     }),
     // `store.js` records the write sequence as a BARE NUMBER
     // (`meta.put('write:seq', n + 1)`). The brief sketched `{ seq: z.number() }`;
@@ -147,10 +202,15 @@ export function buildDomainSpec({ z, defineDomain, schemas } = {}) {
   return defineDomain({
     name: DOMAIN_NAME,
     version: DOMAIN_VERSION,
+    // v1 文件（没有 attempts/notifications 表、project/node 缺新字段）仍可打开：
+    // backend 初始化缺失表为空表，zod 的 optional 字段保持缺失或原样返回。
+    compatibleVersions: COMPATIBLE_VERSIONS,
     tables: {
       projects: { valueSchema: built.projectValueSchema },
       nodes: { valueSchema: built.nodeValueSchema },
       edges: { valueSchema: built.edgeValueSchema },
+      attempts: { valueSchema: built.attemptValueSchema },
+      notifications: { valueSchema: built.notificationValueSchema },
       meta: { valueSchema: built.metaValueSchema },
     },
   })

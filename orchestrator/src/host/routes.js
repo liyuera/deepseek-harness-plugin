@@ -41,7 +41,7 @@
  * one through the ordinary session controller).
  */
 
-import { stripChatSessionFields } from './domain.js'
+import { stripHostManagedFields } from './domain.js'
 
 import { buildPlanDraftPrompt } from './plan-prompt.js'
 
@@ -400,7 +400,7 @@ export function makeRouteHandlers({
       if (!isPlainObject(payload.node)) return staticError(400, 'invalid-arguments', 'node 必须是对象')
       // 会话绑定字段只能由节点会话服务写：普通节点写入口一律剥离（create 落 null，
       // update 保留原记录值），避免伪造 chat ids 绕过 startActivation/sandbox pin。
-      const nodeInput = stripChatSessionFields(payload.node)
+      const nodeInput = stripHostManagedFields(payload.node)
 
       let input
       if (payload.action === 'update') {

@@ -25,7 +25,7 @@
  * still declares the accepted shape and `additionalProperties:false` (for
  * clients that validate it, and as machine-readable documentation).
  */
-import { NODE_KINDS, NODE_STATUSES, stripChatSessionFields } from './domain.js'
+import { NODE_KINDS, NODE_STATUSES, stripHostManagedFields } from './domain.js'
 import { createPlanService, scanWorkspace } from './plan.js'
 import path from 'node:path'
 
@@ -250,7 +250,7 @@ export function makeToolHandlers({ store, planService: providedPlanService } = {
       if (action === 'create' || action === 'update') {
         // 会话绑定字段只能由节点会话服务写：普通节点写入口一律剥离（create 落 null，
         // update 保留原记录值），避免伪造 chat ids 绕过 startActivation/sandbox pin。
-        const body = stripChatSessionFields(input.node)
+        const body = stripHostManagedFields(input.node)
         if (!isPlainObject(body)) return fail('invalid-arguments', 'node 必须是对象')
         if (action === 'update') {
           if (!nonEmptyString(body.id)) return fail('invalid-arguments', 'update 需要 node.id')

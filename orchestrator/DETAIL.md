@@ -11,11 +11,11 @@
 | 模块 | 职责 | 关键约束 |
 | --- | --- | --- |
 | `index.js` | 装配：`inject ['tools','connection','agents','subagents']` → `storageDomain`+`agents` 子注入 → 开域 → store → 五个工具 → **八条** `connection.fetch` 路由 → 节点会话服务 → `session/open` / `session/ensure` | 可选服务缺席只降级（warn）不拖挂 `apply`；卸载先摘路由再关域；`ensureDriver` 用 `workspaceRegistry` + `sessionController` 为无会话的项目工作区准备普通 driver |
-| `src/host/domain.js` | 类型/状态/边类型常量、`PROJECT/NODE/EDGE_SCHEMA.parse`、`validateGraph`（唯一根、父子环、跨项目、依赖环）、`stripChatSessionFields` | 纯逻辑，不 import `@deepseek-ai/*` |
-| `src/host/domain-schema.js` | storageDomain 的 zod 声明：`orchestrator` v1，表 `projects/nodes/edges/meta` | 用 `z.looseObject` 让持久值原样返回；不静态 import zod（Electron-as-node 校验用注入） |
+| `src/host/domain.js` | 类型/状态/边类型常量、`PROJECT/NODE/EDGE/ATTEMPT/NOTIFICATION_SCHEMA.parse`、`validateGraph`（唯一根、父子环、跨项目、依赖环）、`stripHostManagedFields` | 纯逻辑，不 import `@deepseek-ai/*`；P3 字段（`statusReason/budgetUsed/activeSessionId/lastAttemptId/estimate/retryPolicy/expectedDuration`）在这里归一化默认值 |
+| `src/host/domain-schema.js` | storageDomain 的 zod 声明：`orchestrator` v2（`compatibleVersions:[1]`），表 `projects/nodes/edges/attempts/notifications/meta` | 用 `z.looseObject` 让持久值原样返回；v1 记录缺新字段/new 表时仍可打开；不静态 import zod（Electron-as-node 校验用注入） |
 | `src/host/domain-open.js` | 域生命周期：单飞打开、`already-open` 10×100ms 重试、per-fiber 缓存、幂等关闭 | 重载竞争时旧 fiber 关闭 vs 新 fiber 打开 |
-| `src/host/store.js` | 唯一 writer：storageDomain 适配、写队列串行化、项目/节点/边 CRUD、整图校验、`chat*` 会话字段写入 | `entries()` 单次迭代器必须立即物化；读→校验→写整体留在队列 |
-| `src/host/tools.js` | `orch_project` / `orch_node` / `orch_status` / `orch_scan` / `orch_plan` 定义与纯 handler | 工作区来自 `exec.agent.session.header.cwd`；未知参数/字段自行拒绝（宿主普通注册不预校验）；`chatSessionId/chatParentSessionId/chatSandboxPinned` 从节点写入口剥离 |
+| `src/host/store.js` | 唯一 writer：storageDomain 适配、写队列串行化、项目/节点/边 CRUD、整图校验、`chat*` 会话字段写入、attempt/通知 CRUD + 有界保留（attempt 每节点最近 5 次完整、通知每项目 2000 条） | `entries()` 单次迭代器必须立即物化；读→校验→写整体留在队列 |
+| `src/host/tools.js` | `orch_project` / `orch_node` / `orch_status` / `orch_scan` / `orch_plan` 定义与纯 handler | 工作区来自 `exec.agent.session.header.cwd`；未知参数/字段自行拒绝（宿主普通注册不预校验）；`chat*` 与 `activeSessionId/lastAttemptId` 从节点写入口剥离 |
 | `src/host/plan.js` | P2 计划服务：工作区画像、v0.5 计划校验/落库、planVersion、`sys:plan-approval-v*` 门禁、approve/reject 状态机 | 审批动作 human-only；校验失败零写入；merge 模式 |
 | `src/host/routes.js` | `makeRouteHandlers`（纯 handler）+ `registerChannelRoutes`（官方 `/api` exact 路由） | JSON object only、≤64KiB；静态错误文本；P2.5 起项目/节点/审批全局可读写，只有 `session/open` 做 driver→workspace 校验 |
 | `src/host/project-agent.js` | `createProjectAgentService`：每项目一个 cwd-only 主控 Session（cwd=项目目录，不加入 workspace 会话列表；旧版本挂过 workspace 的会被 detach），创建/恢复后强制 `sandbox/mode=workspace-write`，标题 `[编排] 项目名`，把 `plannerSessionId/plannerSandboxPinned` 落库；pin 失败即拒绝使用 | 并发单飞；pin 失败返回 `planner-sandbox-unpinned`；不静默使用未固定会话 |
@@ -71,19 +71,21 @@ GET /api/orchestrator/state?projectId=[&sessionId]
 
 ## 3. 存储域
 
-- 域：`storageDomain` 名 `orchestrator`，version `1`；存储介质由宿主 `storageDomain` 管理（desktop 下为 `~/.dsh/storages/orchestrator.json`；域数据目录权限由宿主保证，不在插件内另建文件）。
+- 域：`storageDomain` 名 `orchestrator`，**version `2`**（`compatibleVersions:[1]`，v1 文件直接打开；首次写入后文件头升为 2）；存储介质由宿主 `storageDomain` 管理（desktop 下为 `~/.dsh/storages/orchestrator.json`；域数据目录权限由宿主保证，不在插件内另建文件）。
 - 表（key → value）：
 
 | 表 | key | value |
 | --- | --- | --- |
-| `projects` | `projectId` | `{id,name,cwd,planVersion,createdAt}` |
-| `nodes` | `${projectId}/${nodeId}` | 标准化节点（含 `chatSessionId/chatParentSessionId/chatSandboxPinned` 会话绑定） |
-| `edges` | `${projectId}/${edgeId}` | `{id,projectId,from,to,type}`，`type ∈ depends/informs/blocks/verifies` |
+| `projects` | `projectId` | 标准化项目（P3 起含 `statusReason/budgetUsed/settings`） |
+| `nodes` | `${projectId}/${nodeId}` | 标准化节点（含会话绑定 `chat*` 与 P3 执行字段 `activeSessionId/lastAttemptId/checks/estimate/retryPolicy/expectedDuration`） |
+| `edges` | `${projectId}/${edgeId}` | `{id,projectId,from,to,type}`，`type ∈ depends/informs/blocks/verifies/consumes` |
+| `attempts` | `${projectId}/${nodeId}/${attemptNo}` | attempt 记录（spec §5.5）；每节点最近 5 次保留完整证据，更早的 `retention:'summary'`（证据只剩 `baselineId`、result 摘要 ≤4000 字/≤200 文件） |
+| `notifications` | `${projectId}/${dedupeKey}` | 通知 outbox（`deliveredAt/ackedAt`）；同 dedupeKey upsert，每项目 2000 条上限，超限先淘汰已 ack → 已投递 → 最旧 pending |
 | `meta` | `write:seq` | 裸数字（观测用；表可能未注册，缺失不影响业务） |
 
-- 写路径：`store.js` 是所有写入的唯一入口；每个写操作在 `withWrite` 队列内「读当前图 → 合并待写 → `validateGraph` → `put`」，避免并发写各自基于旧快照通过校验。
-- 读路径：`entries()` 单次迭代器立即物化为数组；`state` handler 返回 `{project,nodes,edges}`。
-- 版本/迁移：`version:1`；后续加字段用 `z.looseObject` 容忍，破坏性变更需升 version。P5 才做重载恢复与 200 节点存储压测。
+- 写路径：`store.js` 是所有写入的唯一入口；每个写操作在 `withWrite` 队列内「读当前图 → 合并待写 → `validateGraph` → `put`」，避免并发写各自基于旧快照通过校验。attempt 同 `(nodeId,attemptNo)` 只允许同 `attemptId` 更新（开始/结束两次写），换 id 返回 `attempt-conflict`。
+- 读路径：`entries()` 单次迭代器立即物化为数组；`state` handler 返回 `{project,nodes,edges}`；attempt 按 `nodeId/attemptNo` 稳定排序，通知按 `createdAt/dedupeKey` 稳定排序。
+- 版本/迁移：v2 只做兼容读取 —— 新字段在 zod 里 optional（打开不失败）、在写路径 `PROJECT/NODE_SCHEMA` 里补默认值；v1 缺失的 `attempts/notifications` 表由 backend 初始化为空表。旧项目/节点在下一次写入时自然升级为 v2 形状。P5 才做重载恢复与 200 节点存储压测。
 
 ## 4. Slots（宿主客户端）
 
