@@ -62,9 +62,26 @@ export function apply(ctx) {
         }
         const store = createStore(handle.domain)
         const agents = readService(storageCtx, 'agents')
-        const sessionController = readService(ctx, 'sessionController')
-        // Do not cache optional services at cold-start: workspaceRegistry may
-        // become active after this plugin's fiber. Resolve it per call instead.
+        // Do not cache optional services at cold-start: sessionController and
+        // workspaceRegistry may become active after this plugin's fiber. Resolve
+        // them per call instead.
+        const sessionController = {
+          create (request) {
+            const controller = readService(ctx, 'sessionController')
+            if (typeof controller?.create !== 'function') throw new Error('session-controller-unavailable')
+            return controller.create(request)
+          },
+          async resolveAgent (sessionId) {
+            const controller = readService(ctx, 'sessionController')
+            if (typeof controller?.resolveAgent !== 'function') return undefined
+            return controller.resolveAgent(sessionId)
+          },
+          async rename (request) {
+            const controller = readService(ctx, 'sessionController')
+            if (typeof controller?.rename !== 'function') return undefined
+            return controller.rename(request)
+          },
+        }
         const workspaceRegistry = {
           list () {
             try {
