@@ -133,6 +133,19 @@ test('重复对账同目标状态幂等（noop）', () => {
   assert.equal(verdict.noop, true)
 })
 
+test('queued→running：新 attempt 可以接管旧 lastAttemptId（不是迟到）', () => {
+  const verdict = evaluateTransition({
+    node: nodeOf({ status: 'queued', lastAttemptId: 'attempt-1' }),
+    to: 'running',
+    event: 'start',
+    attemptId: 'attempt-2',
+  })
+  assert.equal(verdict.ok, true)
+  assert.equal(verdict.late, undefined)
+  const next = transitionNode(nodeOf({ status: 'queued', lastAttemptId: 'attempt-1' }), { to: 'running', attemptId: 'attempt-2' })
+  assert.equal(next.lastAttemptId, 'attempt-2')
+})
+
 test('迟到事件：attemptId 与当前绑定不符时只回 late，不参与迁移', () => {
   const current = nodeOf({ status: 'running', lastAttemptId: 'attempt-2' })
   const late = evaluateTransition({

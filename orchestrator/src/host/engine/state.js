@@ -32,6 +32,7 @@ export const ACTIVE_STATES = Object.freeze(['queued', 'running', 'verifying'])
  *   - `awaiting-human→blocked`（普通门禁驳回/超时）：`human-reject` / `gate-timeout`
  *   - `awaiting-human→cancelled`（计划门禁驳回）：`plan-reject`
  *   - `failed→ready`（人工/phase 显式重试，见 §8.10.4）：`manual-retry`
+ *   - `blocked→failed`（崩溃重试 4 次耗尽，见 §8.10.4）：`give-up`
  */
 export const TRANSITION_TABLE = Object.freeze({
   draft: Object.freeze({ 'plan-approve': 'ready', cancel: 'cancelled' }),
@@ -58,7 +59,8 @@ export const TRANSITION_TABLE = Object.freeze({
     'gate-timeout': 'blocked',
     'plan-reject': 'cancelled',
   }),
-  blocked: Object.freeze({ unblock: 'ready', cancel: 'cancelled' }),
+  // P3-09：崩溃重试耗尽 → failed(crash)，不再自动进调度。
+  blocked: Object.freeze({ unblock: 'ready', 'give-up': 'failed', cancel: 'cancelled' }),
   done: Object.freeze({ stale: 'stale', overturn: 'blocked' }),
   stale: Object.freeze({ requeue: 'queued', cancel: 'cancelled' }),
   failed: Object.freeze({ 'manual-retry': 'ready', cancel: 'cancelled' }),
@@ -115,8 +117,10 @@ export function evaluateTransition({ node, to, event, attemptId, expectedStatus,
     return fail('invalid-transition', `未知迁移事件：${String(event)}`, { from, event })
   }
 
-  // 迟到事件优先于 CAS：attempt 绑定已换人时，旧 attempt 的结果只回 late。
-  if (nonEmpty(attemptId) && nonEmpty(node.lastAttemptId) && node.lastAttemptId !== attemptId) {
+  // 迟到事件优先于 CAS：只有在 attempt 进行中（running/verifying）才按绑定判迟到；
+  // queued→running 的 start 是「新 attempt 接管旧绑定」的合法路径，不算迟到。
+  const inFlight = from === 'running' || from === 'verifying'
+  if (inFlight && nonEmpty(attemptId) && nonEmpty(node.lastAttemptId) && node.lastAttemptId !== attemptId) {
     return { ok: true, from, to, late: true }
   }
   // 重复对账：已经在目标状态，视为已应用（幂等，不写库）。

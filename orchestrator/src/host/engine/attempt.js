@@ -29,6 +29,7 @@ import { baseline, compare } from './baseline.js'
 import { runChecks } from './checks.js'
 import { validateClaim } from './claim.js'
 import { buildAttemptPrompt, buildContinuationPrompt } from './prompt.js'
+import { MAX_ATTEMPTS, decideRetry } from './retry.js'
 
 /** spec §8.10.2：单节点验收 continuation 轮次上限（每轮 = 一个 continuation turn）。 */
 export const DEFAULT_CORRECTION_ROUNDS = 5
@@ -100,7 +101,12 @@ export function createAttemptExecutor({
     // 1. 节点会话（首次创建 / 复用 continuable 会话）
     let session
     try {
-      session = await ensureSession({ projectId: project.id, nodeId, driverSessionId })
+      session = await ensureSession({
+        projectId: project.id,
+        nodeId,
+        driverSessionId,
+        forceNewSession: trigger === 'retry-new-session',
+      })
     } catch (error) {
       session = { ok: false, code: 'session-error', message: errorMessage(error) }
     }
@@ -422,7 +428,82 @@ export function createAttemptExecutor({
     })
   }
 
-  return { run }
+  /**
+   * 带崩溃重试的执行入口（P3-09）：失败 → blocked，按失败码决定
+   * - `auto`：同会话优先重试；连续失败达到 sessionReuse 阈值后 retry-new-session；
+   * - 4 次仍失败 → `failed(crash)`（blocked --give-up--> failed）；
+   * - `manual`/`none`：不自动重试，直接返回失败结果。
+   *
+   * @param {{project: object, nodeId: string, driverSessionId: string, signal?: AbortSignal, trigger?: string, maxAttempts?: number, sessionReuse?: object}} input
+   * @returns {Promise<object>} `run()` 结果 + `retries`（实际重试次数）
+   */
+  async function runWithRetry({
+    project,
+    nodeId,
+    driverSessionId,
+    signal,
+    trigger = 'initial',
+    maxAttempts = MAX_ATTEMPTS,
+    sessionReuse,
+  } = {}) {
+    let attemptTrigger = trigger
+    let retries = 0
+    for (;;) {
+      const result = await run({ project, nodeId, driverSessionId, signal, trigger: attemptTrigger })
+      if (result.ok || result.status !== 'blocked') return { ...result, retries }
+
+      const attempts = store.listAttempts(project.id, nodeId)
+      const decision = decideRetry({
+        attempts,
+        failure: { code: result.code },
+        maxAttempts,
+        sessionReuse: sessionReuse ?? (isRecord(project) && isRecord(project.settings) ? project.settings.sessionReuse : undefined),
+      })
+
+      if (!decision.retry) {
+        if (decision.action === 'failed') {
+          const failed = await store.transition(project.id, nodeId, {
+            to: 'failed',
+            event: 'give-up',
+            expectedStatus: 'blocked',
+          })
+          if (!failed.ok) return { ...result, retries, retryError: failed.code }
+          return {
+            ...result,
+            ok: false,
+            status: 'failed',
+            code: 'crash',
+            retries,
+            attempts: attempts.length,
+          }
+        }
+        return { ...result, retries }
+      }
+
+      // 回到派发队列：blocked → ready → queued（下一轮 run 只接受 queued）。
+      const ready = await store.transition(project.id, nodeId, {
+        to: 'ready', event: 'unblock', expectedStatus: 'blocked',
+      })
+      if (!ready.ok) return { ...result, retries, retryError: ready.code }
+      const queued = await store.transition(project.id, nodeId, {
+        to: 'queued', event: 'dispatch', expectedStatus: 'ready',
+      })
+      if (!queued.ok) return { ...result, retries, retryError: queued.code }
+
+      if (decision.trigger === 'retry-new-session' && typeof store.setNodeChat === 'function') {
+        // 清旧 chat 绑定，让 sessions 服务在 forceNewSession 时新建会话。
+        await store.setNodeChat(project.id, nodeId, {
+          chatSessionId: null,
+          chatParentSessionId: null,
+          chatSandboxPinned: null,
+        })
+      }
+      retries += 1
+      attemptTrigger = decision.trigger
+    }
+  }
+
+  return { run, runWithRetry }
 }
 
 function turnValues(turn) {

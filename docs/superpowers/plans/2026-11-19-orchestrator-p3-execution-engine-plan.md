@@ -1,6 +1,6 @@
 # 编排台 P3 开发任务：自动执行引擎
 
-> 状态：**进行中**。P2.5（全局项目总览）已交付并自动验收；P3A（P3-01–P3-05）与 P3B（P3-06–P3-08）已交付，P3C（P3-09 重试/crash）起未开始。
+> 状态：**进行中**。P2.5（全局项目总览）已交付并自动验收；P3A（P3-01–P3-05）、P3B（P3-06–P3-08）与 P3C-09 已交付，P3-10（停滞/看门狗）起未开始。
 > 契约：`docs/superpowers/specs/2026-11-17-orchestrator-design.md` §8 / §8.10 / §10 / §13；本文只拆任务，冲突以 spec 为准。
 > 入口条件：项目 `status=running` 且 `approvedPlanVersion` 存在；叶子 `ready`；驱动会话 live 或可恢复。
 
@@ -40,6 +40,7 @@
 > **P3-06 ✅ 已实现（2026-11-19）**：`src/host/engine/attempt.js`（queued→running→会话→prompt→sendTurn→claim→verifying→基线比对+checks→done/blocked；attempt start/finish 两次落库，节点写 `activeSessionId/lastAttemptId`；中止/超时/坏输出/会话不可用分别 blocked）、`claim.js`、`prompt.js`（nonce 数据隔离）；store 增 `setNodeActiveSession`。宿主侧 `sendTurn` 端口留待 P3-07（`orch_submit_result` claim 工具 + `subagents.sendMessage`），engine 路由/计时器留 P3-13。验收：`test/engine-attempt.test.js` **12/12**（happy path 三绑定、prompt nonce、坏输出、checks 失败、claim blocked、用户中止、会话不可用、turn 报错、会话复用/attemptNo 递增、非 queued 不执行），`npm test` **290/290**。
 > **P3-07 ✅ 已实现（2026-11-19）**：`orch_submit_result` 工具（只在有进行中 attempt 的 task/review 节点会话可用；按 `getActiveAttemptBySession` 绑定 attempt，claim 落 `attempt.claim/claimedAt`，不写节点终态）；`orch_node` 拒绝 agent 写终态（`needs-engine`）；attempt 收尾 `putAttempt` 保留 claim（tool result 可回放）。preset 工具白名单/guard 属 §13.5，宿主侧 preset 装配随 P3-13/P5。验收：`test/engine-claim-tool.test.js` **9/9**（会话绑定、无 attempt 拒绝、claim 落库/回放、坏 claim、gate 拒绝/review 允许、缺会话身份、终态写拒绝、定义注册与未知参数），`npm test` **299/299**；schema verifier 16/16。
 > **P3-08 ✅ 已实现（2026-11-19）**：新增 `src/host/engine/acceptance.js`（`evaluateAcceptance` 加权完成率 + `required` 全过 + threshold；`claimMismatch` 谎报拆穿）；`attempt.js` 不达标改为**同一会话 continuation**（`maxCorrectionRounds` 默认 5，`correctionRounds` 计数、不新增 attemptNo），耗尽 `verifying→awaiting-human`（新事件 `exhaust`）+ 写通知，attempt 记 `correction-exhausted`；continuation prompt 走 nonce 数据块。验收：新增 `test/engine-acceptance.test.js` **7/7**（加权/required/threshold、谎报、同会话修复后 done、耗尽 awaiting-human + 通知、continuation 报 blocked、threshold<1），`npm test` **306/306**；schema verifier **16/16**。
+> **P3-09 ✅ 已实现（2026-11-19）**：新增 `src/host/engine/retry.js`（失败码 `FAILURE_POLICIES` auto/manual/none + `consumesAttempt`；`decideRetry` 初次+3、同会话优先、2 次后 `retry-new-session`、耗尽 `failed(crash)`）；`attempt.runWithRetry` 失败后 `blocked→ready→queued` 重跑（`setNodeChat` 清旧会话 + `ensureSession({forceNewSession})`），耗尽 `blocked--give-up-->failed`；状态机补 `give-up` 并修正「新 attempt 接管 lastAttemptId 不算迟到」。验收：`test/engine-retry.test.js` **7/7**（分类、决策阈值、timeout 后重试成功、4 次崩溃 failed、retry-new-session 清会话、user-abort/会话不可用不重试、give-up 迁移），`npm test` **314/314**。
 
 ### P3B 最小自动执行（一个 task 跑通）
 
