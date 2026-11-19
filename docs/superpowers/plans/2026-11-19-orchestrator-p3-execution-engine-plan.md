@@ -1,6 +1,6 @@
 # 编排台 P3 开发任务：自动执行引擎
 
-> 状态：**进行中**。P2.5（全局项目总览）已交付并自动验收；P3A（P3-01–P3-05）已交付，P3B（P3-06 attempt 执行器）起未开始。
+> 状态：**进行中**。P2.5（全局项目总览）已交付并自动验收；P3A（P3-01–P3-05）与 P3B-06 已交付，P3-07（claim 工具）起未开始。
 > 契约：`docs/superpowers/specs/2026-11-17-orchestrator-design.md` §8 / §8.10 / §10 / §13；本文只拆任务，冲突以 spec 为准。
 > 入口条件：项目 `status=running` 且 `approvedPlanVersion` 存在；叶子 `ready`；驱动会话 live 或可恢复。
 
@@ -37,6 +37,7 @@
 > **P3-03 ✅ 已实现（2026-11-19）**：基线实现从 `scripts/baseline-probe.mjs` 迁入 `src/host/engine/baseline.js`（旧脚本退化为 re-export 兼容入口）；`compare()` 新增 `deleted/diffStat`，`files` 只含 scope 内新增/修改（删除不再混入）；scope glob 覆盖 `**`/`*`/`?`；仍**不调用 git**（filter 反证测试保留）。验收：`test/baseline.test.js` **19/19**（新增未变/删除/`?`/diffStat 用例），`npm test` **254/254**。
 > **P3-04 ✅ 已实现（2026-11-19）**：`src/host/engine/checks.js`（cmd/glob/file 三类检查、`sanitizeEnv` 去 DSH/厂商密钥、cwd、超时 SIGKILL、输出末 200 行、结构化结果、file 防越界）与 `src/host/engine/glob.js`（基线 scope 与 checks 共用 `**`/`*`/`?` 口径）。验收：`test/engine-checks.test.js` **10/10**（通过/非 0/expectExit/超时/输出截断/ env 不泄漏/cwd/glob any-all/file 存在与内容/防穿越/未知类型/批量汇总），`npm test` **264/264**。
 > **P3-05 ✅ 已实现（2026-11-19）**：`src/host/engine/scheduler.js`（`executorOf`、`computeWaves`/`criticalPath`、`scopesOverlap`、容量 `min(maxWorkers, maxActiveSubagents-2)`、驱动租约/项目门禁；`planTick` 纯函数计划 + `createScheduler().tick()` 单飞且只写 `queued`）。验收：`test/engine-scheduler.test.js` **14/14**（就绪/依赖未完成/依赖受阻、stale requeue、波次排序、容量与 capacity 上限、scope 同批与 active 冲突、驱动离线/租约过期、项目门禁、orchestrator/门禁叶子不排队、祖先 draft/cancelled/gate-pending、单飞跳过、重复 tick 不重复排队、CAS 失败不抛错），`npm test` **278/278**。
+> **P3-06 ✅ 已实现（2026-11-19）**：`src/host/engine/attempt.js`（queued→running→会话→prompt→sendTurn→claim→verifying→基线比对+checks→done/blocked；attempt start/finish 两次落库，节点写 `activeSessionId/lastAttemptId`；中止/超时/坏输出/会话不可用分别 blocked）、`claim.js`、`prompt.js`（nonce 数据隔离）；store 增 `setNodeActiveSession`。宿主侧 `sendTurn` 端口留待 P3-07（`orch_submit_result` claim 工具 + `subagents.sendMessage`），engine 路由/计时器留 P3-13。验收：`test/engine-attempt.test.js` **12/12**（happy path 三绑定、prompt nonce、坏输出、checks 失败、claim blocked、用户中止、会话不可用、turn 报错、会话复用/attemptNo 递增、非 queued 不执行），`npm test` **290/290**。
 
 ### P3B 最小自动执行（一个 task 跑通）
 

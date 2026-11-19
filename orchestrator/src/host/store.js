@@ -257,6 +257,21 @@ export function createStore(domain, options = {}) {
     })
   }
 
+  /**
+   * 记录节点当前执行会话（P3-06：attempt 与节点会话绑定）。
+   * `activeSessionId` 是引擎字段，不在 agent 节点写入口（已由 stripHostManagedFields 剥离）。
+   */
+  async function setNodeActiveSession(projectId, nodeId, sessionId) {
+    return withWrite(async () => {
+      const node = getNode(projectId, nodeId)
+      if (node === undefined) return fail('unknown-node', `节点不存在：${nodeId}`)
+      const next = typeof sessionId === 'string' && sessionId !== '' ? sessionId : null
+      const parsed = NODE_SCHEMA.parse({ ...node, activeSessionId: next })
+      if (!parsed.ok) return parsed
+      return writeNode(parsed.value)
+    })
+  }
+
   // -------------------------------------------------------------------------
   // P3-01：attempts（每节点最近 N 次完整证据，更早的摘要化）
   // -------------------------------------------------------------------------
@@ -467,7 +482,7 @@ export function createStore(domain, options = {}) {
   return {
     openProject, updateProject, listProjects, getProject,
     putNode, getNode, listNodes, deleteNode,
-    putEdge, listEdges, setNodeCollapsed, setNodeChat,
+    putEdge, listEdges, setNodeCollapsed, setNodeChat, setNodeActiveSession,
     putAttempt, getAttempt, listAttempts,
     putNotification, getNotification, listNotifications, ackNotification,
     transition,

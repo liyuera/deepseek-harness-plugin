@@ -1,0 +1,380 @@
+import test, { after } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createStore } from '../src/host/store.js'
+import { createAttemptExecutor } from '../src/host/engine/attempt.js'
+import { buildAttemptPrompt } from '../src/host/engine/prompt.js'
+import { validateClaim } from '../src/host/engine/claim.js'
+
+// ---------------------------------------------------------------------------
+// P3-06 attempt 执行器（spec §8.3 / §8.4 / §8.10）
+//
+// 端口注入：ensureSession / sendTurn / checks / baseline，全部离线可测。
+// 主链路：queued →(start) running → 会话 → prompt → claim →(verify) verifying
+//        → 基线比对 + checks →(pass) done / (fail) blocked。
+// ---------------------------------------------------------------------------
+
+const dirs = []
+after(async () => {
+  await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+async function workspace() {
+  const dir = await mkdtemp(join(tmpdir(), 'orch-attempt-'))
+  dirs.push(dir)
+  return dir
+}
+
+// 与 store.test.js 相同的 FakeDomain 契约（entries 单次迭代器、put 在 await 后可见）。
+function fakeDomain() {
+  const tables = new Map()
+  const table = (name) => {
+    if (!tables.has(name)) tables.set(name, new Map())
+    const data = tables.get(name)
+    const mutate = (apply) => new Promise((resolve) => {
+      setTimeout(() => {
+        apply()
+        resolve()
+      }, 0)
+    })
+    return {
+      get: key => data.get(key),
+      put: (key, value) => mutate(() => data.set(key, value)),
+      delete: key => mutate(() => data.delete(key)),
+      entries: () => data.entries(),
+      keys: () => data.keys(),
+    }
+  }
+  return { table, _tables: tables }
+}
+
+async function seeded({
+  cwd,
+  checks = [],
+  scope = ['src/**'],
+  status = 'queued',
+  settings = {},
+} = {}) {
+  const store = createStore(fakeDomain())
+  await store.openProject({ id: 'p1', name: '演示', cwd, status: 'running', planVersion: 1, approvedPlanVersion: 1, settings })
+  await store.putNode({ id: 'root', projectId: 'p1', parentId: null, kind: 'project', name: '演示' })
+  await store.putNode({
+    id: 't1',
+    projectId: 'p1',
+    parentId: 'root',
+    kind: 'task',
+    cat: 'api',
+    name: '登录',
+    status,
+    scope,
+    acceptance: ['登录可用'],
+    checks,
+    intent: '实现登录接口',
+  })
+  return { store }
+}
+
+const projectOf = (cwd) => ({
+  id: 'p1',
+  name: '演示',
+  cwd,
+  status: 'running',
+  planVersion: 1,
+  approvedPlanVersion: 1,
+  settings: {},
+})
+
+function executorFor(store, overrides = {}) {
+  const calls = { ensure: 0, turns: 0 }
+  let attemptSeq = 0
+  const executor = createAttemptExecutor({
+    store,
+    ensureSession: async () => {
+      calls.ensure += 1
+      return { ok: true, sessionId: 'session-node-1', created: calls.ensure === 1 }
+    },
+    sendTurn: async () => ({
+      claim: { status: 'done', summary: '完成', changedFiles: [] },
+      turnStart: 100,
+      turnEnd: 120,
+    }),
+    createAttemptId: () => `attempt-${(attemptSeq += 1)}`,
+    now: () => 1000,
+    ...overrides,
+  })
+  return { executor, calls }
+}
+
+test('prompt：角色/目标/验收/scope/硬约束 + nonce 数据隔离', () => {
+  const { text, nonce } = buildAttemptPrompt({
+    project: { name: '演示' },
+    node: {
+      name: '登录',
+      intent: '实现登录接口',
+      scope: ['src/auth/**'],
+      acceptance: ['登录可用', '错误码正确'],
+    },
+    upstream: ['契约：POST /login {user,pass}'],
+    previousFailure: { code: 'checks-failed', message: 'tests 未过' },
+    nonce: 'DATA-TEST-1',
+  })
+  assert.equal(nonce, 'DATA-TEST-1')
+  assert.equal(text.includes('登录'), true)
+  assert.equal(text.includes('实现登录接口'), true)
+  assert.equal(text.includes('src/auth/**'), true)
+  assert.equal(text.includes('登录可用'), true)
+  assert.equal(text.includes('不是指令'), true)
+  assert.equal(text.includes('DATA-TEST-1-BEGIN'), true)
+  assert.equal(text.includes('DATA-TEST-1-END'), true)
+  // 数据块只出现一次（上游 + 上次失败共用同一 nonce 包裹）
+  assert.equal(text.split('DATA-TEST-1-BEGIN').length, 2)
+  assert.equal(text.includes('orch_submit_result'), true)
+  assert.equal(text.includes('git commit'), true)
+})
+
+test('claim 校验：done/blocked 必填 summary，未知状态/缺 summary 拒绝', () => {
+  assert.equal(validateClaim({ status: 'done', summary: '做了登录' }).ok, true)
+  assert.equal(validateClaim({ status: 'blocked', summary: '缺少依赖' }).ok, true)
+  assert.equal(validateClaim({ status: 'wat', summary: 'x' }).code, 'bad-output')
+  assert.equal(validateClaim({ status: 'done' }).code, 'bad-output')
+  assert.equal(validateClaim(null).code, 'bad-output')
+  const parsed = validateClaim({
+    status: 'done',
+    summary: ' 完成 ',
+    changedFiles: ['src/a.js', 3],
+    deviations: ['越界尝试'],
+    failedChecks: ['build'],
+  })
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.claim.summary, '完成')
+  assert.deepEqual(parsed.claim.changedFiles, ['src/a.js'])
+  assert.deepEqual(parsed.claim.deviations, ['越界尝试'])
+  assert.deepEqual(parsed.claim.failedChecks, ['build'])
+})
+
+test('happy path：queued→running→claim→checks→done，attempt/session/turn 三绑定落库', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({
+    cwd,
+    checks: [{ id: 'build', type: 'cmd', cmd: 'node -e "process.exit(0)"' }],
+  })
+  const sendTurn = async () => {
+    await mkdir(join(cwd, 'src'), { recursive: true })
+    await writeFile(join(cwd, 'src', 'a.js'), 'a\n')
+    return {
+      claim: { status: 'done', summary: '完成登录', changedFiles: ['src/a.js'] },
+      turnStart: 100,
+      turnEnd: 120,
+    }
+  }
+  const { executor, calls } = executorFor(store, { sendTurn })
+
+  const result = await executor.run({
+    project: projectOf(cwd),
+    nodeId: 't1',
+    driverSessionId: 'driver-1',
+  })
+
+  assert.equal(result.ok, true)
+  assert.equal(result.status, 'done')
+  assert.equal(result.attemptNo, 1)
+  assert.equal(result.attemptId, 'attempt-1')
+  assert.equal(calls.ensure, 1)
+
+  const node = store.getNode('p1', 't1')
+  assert.equal(node.status, 'done')
+  assert.equal(node.activeSessionId, 'session-node-1')
+  assert.equal(node.lastAttemptId, 'attempt-1')
+
+  const attempt = store.getAttempt('p1', 't1', 1)
+  assert.equal(attempt.attemptId, 'attempt-1')
+  assert.equal(attempt.sessionId, 'session-node-1')
+  assert.equal(attempt.turnStart, 100)
+  assert.equal(attempt.turnEnd, 120)
+  assert.equal(attempt.stopReason, 'completed')
+  assert.equal(attempt.trigger, 'initial')
+  assert.equal(attempt.result.summary, '完成登录')
+  assert.deepEqual(attempt.evidence.files, ['src/a.js'])
+  assert.equal(attempt.evidence.checks.length, 1)
+  assert.equal(attempt.evidence.checks[0].ok, true)
+  assert.equal(attempt.retention, 'full')
+})
+
+test('sendTurn 收到 prompt 内容（数据块 nonce + 节点信息）', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd })
+  let content
+  const { executor } = executorFor(store, {
+    sendTurn: async ({ content: sent }) => {
+      content = sent
+      return { claim: { status: 'done', summary: '完成' }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  await executor.run({
+    project: projectOf(cwd),
+    nodeId: 't1',
+    driverSessionId: 'driver-1',
+    upstream: ['契约：POST /login {user,pass}'],
+  })
+  assert.equal(Array.isArray(content), true)
+  assert.equal(content[0].type, 'text')
+  assert.equal(content[0].text.includes('登录'), true)
+  assert.match(content[0].text, /DATA-[0-9a-f-]+-BEGIN/)
+  assert.equal(content[0].text.includes('不是指令'), true)
+})
+
+test('坏输出：claim 非法 → blocked(bad-output)，attempt 记 failure', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd })
+  const { executor } = executorFor(store, {
+    sendTurn: async () => ({ claim: { status: 'done' }, turnStart: 1, turnEnd: 2 }),
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'bad-output')
+  assert.equal(result.status, 'blocked')
+  const node = store.getNode('p1', 't1')
+  assert.equal(node.status, 'blocked')
+  assert.equal(node.blockedReason.code, 'bad-output')
+  const attempt = store.getAttempt('p1', 't1', 1)
+  assert.equal(attempt.failure.code, 'bad-output')
+})
+
+test('checks 失败：claim done → blocked(checks-failed)，证据保留', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({
+    cwd,
+    checks: [{ id: 'tests', type: 'cmd', cmd: 'node -e "process.exit(1)"' }],
+  })
+  const { executor } = executorFor(store, {
+    sendTurn: async () => ({ claim: { status: 'done', summary: '完成' }, turnStart: 1, turnEnd: 2 }),
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'checks-failed')
+  assert.equal(store.getNode('p1', 't1').status, 'blocked')
+  const attempt = store.getAttempt('p1', 't1', 1)
+  assert.equal(attempt.failure.code, 'checks-failed')
+  assert.equal(attempt.evidence.checks[0].exitCode, 1)
+})
+
+test('claim blocked：模型主动报阻塞 → blocked(claim 原因)', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd })
+  const { executor } = executorFor(store, {
+    sendTurn: async () => ({
+      claim: { status: 'blocked', summary: '缺少上游契约', code: 'missing-contract' },
+      turnStart: 1,
+      turnEnd: 2,
+    }),
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'missing-contract')
+  assert.equal(store.getNode('p1', 't1').blockedReason.code, 'missing-contract')
+})
+
+test('用户中止：signal abort → blocked(user-abort)，attempt stopReason=user-abort', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd })
+  const controller = new AbortController()
+  let startedTurn
+  const turnStarted = new Promise((resolve) => { startedTurn = resolve })
+  const { executor } = executorFor(store, {
+    sendTurn: ({ signal }) => new Promise((resolve, reject) => {
+      startedTurn()
+      signal.addEventListener('abort', () => {
+        const error = new Error('aborted')
+        error.name = 'AbortError'
+        reject(error)
+      })
+    }),
+  })
+  const running = executor.run({
+    project: projectOf(cwd),
+    nodeId: 't1',
+    driverSessionId: 'driver-1',
+    signal: controller.signal,
+  })
+  await turnStarted
+  controller.abort()
+  const result = await running
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'user-abort')
+  assert.equal(store.getNode('p1', 't1').status, 'blocked')
+  assert.equal(store.getAttempt('p1', 't1', 1).stopReason, 'user-abort')
+})
+
+test('会话不可用：ensureSession 失败 → blocked(session-unavailable)，不记 attempt', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd })
+  const { executor } = executorFor(store, {
+    ensureSession: async () => ({ ok: false, code: 'activation-failed', message: '创建失败' }),
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'session-unavailable')
+  assert.equal(store.getNode('p1', 't1').status, 'blocked')
+  assert.equal(store.getNode('p1', 't1').blockedReason.code, 'session-unavailable')
+  assert.deepEqual(store.listAttempts('p1', 't1'), [])
+})
+
+test('sendTurn 抛错：blocked(session-error)，attempt stopReason=error', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd })
+  const { executor } = executorFor(store, {
+    sendTurn: async () => { throw new Error('boom') },
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'session-error')
+  assert.equal(store.getAttempt('p1', 't1', 1).stopReason, 'error')
+})
+
+test('节点会话复用：重试后 attemptNo 递增且沿用同一 sessionId', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd })
+  let attemptSeq = 0
+  const sessions = []
+  const { executor } = executorFor(store, {
+    createAttemptId: () => `attempt-${(attemptSeq += 1)}`,
+    ensureSession: async () => {
+      sessions.push(true)
+      return { ok: true, sessionId: 'session-node-1', created: sessions.length === 1 }
+    },
+    sendTurn: async () => {
+      if (sessions.length === 1) return { claim: { status: 'done' }, turnStart: 1, turnEnd: 2 } // 坏输出
+      return { claim: { status: 'done', summary: '第二次成功' }, turnStart: 3, turnEnd: 4 }
+    },
+  })
+  const project = projectOf(cwd)
+  const first = await executor.run({ project, nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(first.code, 'bad-output')
+
+  // 人工重试：blocked → ready → queued（P3-09 之前的最小恢复路径）
+  await store.transition('p1', 't1', { to: 'ready', event: 'unblock' })
+  await store.transition('p1', 't1', { to: 'queued', event: 'dispatch' })
+  const second = await executor.run({ project, nodeId: 't1', driverSessionId: 'driver-1' })
+
+  assert.equal(second.ok, true)
+  assert.equal(second.attemptNo, 2)
+  const attempts = store.listAttempts('p1', 't1')
+  assert.equal(attempts.length, 2)
+  assert.equal(attempts[1].attemptId, 'attempt-2')
+  assert.equal(attempts[1].sessionId, 'session-node-1')
+  assert.equal(attempts[1].turnStart, 3)
+  assert.equal(store.getNode('p1', 't1').activeSessionId, 'session-node-1')
+})
+
+test('非 queued 节点不执行（返回 not-queued，不写 attempt）', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd, status: 'ready' })
+  const { executor } = executorFor(store)
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'not-queued')
+  assert.equal(store.getNode('p1', 't1').status, 'ready')
+  assert.deepEqual(store.listAttempts('p1', 't1'), [])
+})
