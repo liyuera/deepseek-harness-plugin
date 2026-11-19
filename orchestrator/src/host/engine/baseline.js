@@ -20,6 +20,7 @@
 import { createHash } from 'node:crypto'
 import { readFile, lstat, readlink, readdir, realpath } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
+import { compileScope } from './glob.js'
 
 const sha256 = (value) => createHash('sha256').update(value).digest('hex')
 
@@ -126,39 +127,6 @@ async function gitMeta(cwd) {
     hooksHash: sha256(hooks.join('\n')),
     infoExcludeHash: sha256(await readOr(join(gitDir, 'info', 'exclude'))),
   }
-}
-
-const REGEXP_SPECIAL = /[.+^${}()|[\]\\]/g
-
-/** 简单 glob → 全串正则：`**` 跨目录，`*` 不跨 `/`，`?` 单字符；反斜杠归一化成 `/`。 */
-function globToRegExp(glob) {
-  const pattern = String(glob).replace(/\\/g, '/')
-  let source = ''
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i]
-    if (ch === '*') {
-      if (pattern[i + 1] === '*') {
-        source += '.*'
-        i++
-      } else {
-        source += '[^/]*'
-      }
-    } else if (ch === '?') {
-      source += '[^/]'
-    } else {
-      source += ch.replace(REGEXP_SPECIAL, '\\$&')
-    }
-  }
-  return new RegExp(`^${source}$`)
-}
-
-/** `scope` 是 glob 数组，缺省 `[]`（= 什么都不属于本节点）。 */
-function compileScope(scope) {
-  const patterns = (Array.isArray(scope) ? scope : scope == null ? [] : [scope])
-    .filter((glob) => typeof glob === 'string' && glob.length > 0)
-  if (patterns.length === 0) return () => false
-  const matchers = patterns.map(globToRegExp)
-  return (path) => matchers.some((matcher) => matcher.test(path))
 }
 
 /**
