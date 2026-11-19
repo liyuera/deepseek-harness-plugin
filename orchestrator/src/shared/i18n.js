@@ -147,6 +147,16 @@ export const ORCH_DICT_ZH = Object.freeze({
   'hub.status.running': '运行中',
   'hub.status.paused': '已暂停',
   'hub.status.done': '已完成',
+  'plan.title': '生成编排计划',
+  'plan.intro': '会在项目自己的 workspace 里打开一个规划会话；agent 只拆解计划，不改代码，提交后仍需你审批。',
+  'plan.requirement': '需求',
+  'plan.placeholder': '例如：为会员中心新增资料接口，包含契约、实现与测试',
+  'plan.submit': '开始规划',
+  'plan.cancel': '取消',
+  'plan.starting': '正在发起…',
+  'plan.started': '已打开规划会话；生成后回编排台刷新',
+  'plan.openFailed': '规划已发起，但会话导航不可用，请到项目工作区会话查看',
+  'plan.emptyAction': '生成计划',
 })
 
 /** English dictionary（key 集与中文完全一致）。 */
@@ -281,4 +291,14 @@ export const ORCH_DICT_EN = Object.freeze({
   'hub.status.running': 'Running',
   'hub.status.paused': 'Paused',
   'hub.status.done': 'Done',
+  'plan.title': 'Generate orchestration plan',
+  'plan.intro': 'Opens a planning conversation in the project workspace; the agent only drafts the plan and does not change code. You still approve it.',
+  'plan.requirement': 'Requirement',
+  'plan.placeholder': 'e.g. Add a member profile API with contract, implementation, and tests',
+  'plan.submit': 'Start planning',
+  'plan.cancel': 'Cancel',
+  'plan.starting': 'Starting…',
+  'plan.started': 'Planning conversation opened; return and refresh after it finishes',
+  'plan.openFailed': 'Planning started, but session navigation is unavailable; check the project workspace conversation',
+  'plan.emptyAction': 'Generate plan',
 })

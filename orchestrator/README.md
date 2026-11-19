@@ -37,7 +37,7 @@ dsh plugin --profile desktop add link:/Users/liyu/Documents/www/DeepSeek/deepsee
 ## 能力（P1 范围）
 
 - **画布**：24k×18k 无限画布、点阵网格；树布局（v0.5 起**不再画层级参考线/列标题**，深度只决定缩进；卡片 268、水平 84、垂直 26、自适应实测高）；六态（default/hover/active/disabled/loading/focused）+ 选中三轴 `data-state/data-selected/data-rel`；选中关系高亮（上游 amber 实线 / 下游 accent 双线 / 兄弟 violet 虚线 / 无关 `rel-dim`）；折叠胶囊外挂不裁；小地图、图例、项目卡、工具栏（搜索/筛选/工具组）、缩放条、提示条、toast。v0.5 节点卡片显示 attempt 序号/最近失败原因，`stalled` 显示「停滞」，`awaiting-human` 用画布顶部 `role=alert` 横幅 + 面板警示条 + 红色徽标三重强提醒（折叠子树也计入）。
-- **全局项目总览（P2.5）**：`GET /api/orchestrator/projects` 读所有项目与工作区；按工作区分组、项目卡显示节点/完成/待人工统计；新建项目显式选 workspace cwd；进入项目不需要 session，项目读写也不再按 on-screen 会话的 workspace 过滤。
+- **全局项目总览（P2.5）**：`GET /api/orchestrator/projects` 读所有项目与工作区；按工作区分组、项目卡显示节点/完成/待人工统计；新建项目显式选 workspace cwd；进入项目不需要 session，项目读写也不再按 on-screen 会话的 workspace 过滤。空项目提供「生成计划」：在项目 workspace 打开规划会话，agent 调 `orch_scan`/`orch_plan`，审批仍回编排台。
 - **原生 Chat 悬浮面板**：404px、right16/top70/bottom16；「对话」tab 体是 `sessions.retain(SubagentAddress)` + `SessionProvider` + `renderFactorySlot('conversation.content', {variant:'embedded'})` 的 **100% 宿主 Chat**（消息列表/composer/停止/Markdown/工具卡片都由 DSH 渲染，插件不自绘）；「详情」tab 是本节点只读详情；选中 `sys:plan-approval-v*` 时展示 **P2 计划审批面**（checks / scope / 首波 / 预算 + 批准/驳回）。
 - **节点会话**：选中节点后「对话」/双击 → `POST /api/orchestrator/session/open` 懒创建；宿主用 `subagents.startActivation` 建 `workspace-write` 子会话并显式 pin 沙箱，`chatSessionId/chatParentSessionId/chatSandboxPinned` 落库复用。收起面板 → FAB（`data-orch-panel` 保持 mounted，不 release）；关闭/离开面板才 release。
 - **写入口（P2 五个工具）**：`orch_project`（create/list/open/status）、`orch_node`（create/update/delete + 边）、`orch_status`（紧凑树）、`orch_scan`（工作区画像）、`orch_plan`（v0.5 计划提交）。全部按调用会话 cwd 校验归属；`chat*` 会话字段只允许 session/open 服务写。
@@ -69,7 +69,7 @@ orchestrator/
     store.js               storageDomain 适配 + 写队列 + 项目/节点/边 CRUD（唯一 writer）
     tools.js               orch_project / orch_node / orch_status
     plan.js                P2 计划服务：工作区勘察、计划校验/落库、审批状态机
-    routes.js              connection.fetch 七条 exact 路由：全局项目/状态/新建 + 节点 + 审批 + 节点会话 driver/open
+    routes.js              connection.fetch 八条 exact 路由：全局项目/状态/新建 + 节点 + 审批 + 节点会话 driver/open + 规划会话 draft
     sessions.js            节点会话创建/复用 + workspace-write pin + chatSessionId 落库
     driver.js              全局节点对话的 driver 解析/创建（项目 workspace 无 live 会话时）
   src/shared/              client 内联逻辑的 Node 可测副本（ax/detail/dx/i18n/kind-contract/

@@ -1,6 +1,6 @@
 # 编排台 P2.5 人工验收清单（全局项目总览 / 入口与工作区会话解耦）
 
-> 版本：P2.5 · 参考设计：`docs/superpowers/specs/2026-11-17-orchestrator-design.md` §11.1 / §11.19 · 自动化：`cd orchestrator && npm test`（208/208）。
+> 版本：P2.5 · 参考设计：`docs/superpowers/specs/2026-11-17-orchestrator-design.md` §11.1 / §11.19 · 自动化：`cd orchestrator && npm test`（209/209）。
 > 目标：编排台是公共功能；从侧栏进入不要求先打开工作区会话，项目跨工作区可见/可建/可进。
 
 ## 0. 前置

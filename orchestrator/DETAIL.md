@@ -10,7 +10,7 @@
 
 | 模块 | 职责 | 关键约束 |
 | --- | --- | --- |
-| `index.js` | 装配：`inject ['tools','connection','agents','subagents']` → `storageDomain`+`agents` 子注入 → 开域 → store → 五个工具 → **七条** `connection.fetch` 路由 → 节点会话服务 → `session/open` / `session/ensure` | 可选服务缺席只降级（warn）不拖挂 `apply`；卸载先摘路由再关域；`ensureDriver` 用 `workspaceRegistry` + `sessionController` 为无会话的项目工作区准备普通 driver |
+| `index.js` | 装配：`inject ['tools','connection','agents','subagents']` → `storageDomain`+`agents` 子注入 → 开域 → store → 五个工具 → **八条** `connection.fetch` 路由 → 节点会话服务 → `session/open` / `session/ensure` | 可选服务缺席只降级（warn）不拖挂 `apply`；卸载先摘路由再关域；`ensureDriver` 用 `workspaceRegistry` + `sessionController` 为无会话的项目工作区准备普通 driver |
 | `src/host/domain.js` | 类型/状态/边类型常量、`PROJECT/NODE/EDGE_SCHEMA.parse`、`validateGraph`（唯一根、父子环、跨项目、依赖环）、`stripChatSessionFields` | 纯逻辑，不 import `@deepseek-ai/*` |
 | `src/host/domain-schema.js` | storageDomain 的 zod 声明：`orchestrator` v1，表 `projects/nodes/edges/meta` | 用 `z.looseObject` 让持久值原样返回；不静态 import zod（Electron-as-node 校验用注入） |
 | `src/host/domain-open.js` | 域生命周期：单飞打开、`already-open` 10×100ms 重试、per-fiber 缓存、幂等关闭 | 重载竞争时旧 fiber 关闭 vs 新 fiber 打开 |
@@ -128,6 +128,7 @@ spec §11.16 的 `orchestrator:selection/panel/theme` CustomEvent **P1 未实现
 | `POST /api/orchestrator/action` | `{action:'approve-plan'|'reject-plan',projectId,expectedVersion,note?,reason?}` | 项目/节点/plan 摘要 |
 | `POST /api/orchestrator/session/open` | `{sessionId,projectId,nodeId}` | `{parentSessionId,childSessionId,mode,created,sandboxPinned}` |
 | `POST /api/orchestrator/session/ensure` | `{projectId}` | `{driverSessionId}` |
+| `POST /api/orchestrator/plan/draft` | `{projectId, requirement}` | `{driverSessionId}`；host 在项目 workspace 的会话中排队规划提示词 |
 
 ## 6. P3 接入点（P2 之后）
 

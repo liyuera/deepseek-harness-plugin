@@ -29,6 +29,7 @@
  *   POST /api/orchestrator/action                  body { action:'approve-plan'|'reject-plan', projectId, ... }
  *   POST /api/orchestrator/session/open            body { sessionId, projectId, nodeId }
  *   POST /api/orchestrator/session/ensure          body { projectId } -> { driverSessionId }
+ *   POST /api/orchestrator/plan/draft              body { projectId, requirement } -> { driverSessionId }
  *
  * `session/open` delegates creation to the injected `openSession` (Task 4
  * `createNodeSessionService(...).openForNode`); `session/ensure` delegates to
@@ -37,6 +38,8 @@
  */
 
 import { stripChatSessionFields } from './domain.js'
+
+import { buildPlanDraftPrompt } from './plan-prompt.js'
 
 const JSON_HEADERS = Object.freeze({
   'content-type': 'application/json; charset=utf-8',
@@ -115,6 +118,7 @@ export function makeRouteHandlers({
   planService,
   listWorkspaces = () => [],
   ensureDriver,
+  promptSession,
 } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeRouteHandlers({ store }) requires the opened project store')
@@ -281,6 +285,49 @@ export function makeRouteHandlers({
       })
       if (!created.ok) return storeError(400, created)
       return ok({ project: created.project })
+    },
+
+    /**
+     * Start planning for a project in its own workspace: ensure a live driver,
+     * then queue a plan prompt to that conversation. The agent calls
+     * `orch_scan`/`orch_plan`; approval remains the normal human gate.
+     *
+     * @param {{body?: object}} input
+     */
+    async planDraft({ body } = {}) {
+      const payload = isPlainObject(body) ? body : {}
+      const found = globalProject(payload.projectId)
+      if (found.error !== undefined) return found.error
+      const requirement = nonEmptyString(payload.requirement) ? payload.requirement.trim().slice(0, 4000) : ''
+      if (requirement === '') return staticError(400, 'invalid-requirement', 'requirement 必填')
+      if (typeof ensureDriver !== 'function') {
+        return staticError(500, 'driver-service-unavailable', '驱动会话服务不可用')
+      }
+      if (typeof promptSession !== 'function') {
+        return staticError(500, 'prompt-service-unavailable', '规划会话服务不可用')
+      }
+      let ensured
+      try {
+        ensured = await ensureDriver(found.project.cwd)
+      } catch {
+        return staticError(500, 'internal-error', '编排台服务内部错误')
+      }
+      if (ensured === null || ensured === undefined || ensured.ok !== true) {
+        return staticError(503, 'driver-unavailable', '项目工作区暂时没有可用会话')
+      }
+      let prompted
+      try {
+        prompted = await promptSession({
+          sessionId: ensured.sessionId,
+          text: buildPlanDraftPrompt(found.project, requirement),
+        })
+      } catch {
+        return staticError(500, 'internal-error', '编排台服务内部错误')
+      }
+      if (prompted === null || prompted === undefined || prompted.ok !== true) {
+        return staticError(503, 'prompt-failed', '规划会话暂时不可用')
+      }
+      return ok({ driverSessionId: ensured.sessionId })
     },
 
     /**
@@ -517,6 +564,7 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
     ['/api/orchestrator/node', ['POST'], 'node'],
     ['/api/orchestrator/session/open', ['POST'], 'sessionOpen'],
     ['/api/orchestrator/session/ensure', ['POST'], 'sessionEnsure'],
+    ['/api/orchestrator/plan/draft', ['POST'], 'planDraft'],
     ['/api/orchestrator/action', ['POST'], 'action'],
   ]
   const registered = routeSpecs

@@ -176,6 +176,7 @@ window.__ModuleLoader__.load({
       state: '/api/orchestrator/state',
       sessionOpen: '/api/orchestrator/session/open',
       sessionEnsure: '/api/orchestrator/session/ensure',
+      planDraft: '/api/orchestrator/plan/draft',
       action: '/api/orchestrator/action',
     }
     /** 列表/状态读取的 client 超时；`session/open` 要等宿主首轮（≤90s），用更长的。 */
@@ -449,7 +450,17 @@ window.__ModuleLoader__.load({
       "hub.status.awaitingApproval": "待审批",
       "hub.status.running": "运行中",
       "hub.status.paused": "已暂停",
-      "hub.status.done": "已完成"
+      "hub.status.done": "已完成",
+      "plan.title": "生成编排计划",
+      "plan.intro": "会在项目自己的 workspace 里打开一个规划会话；agent 只拆解计划，不改代码，提交后仍需你审批。",
+      "plan.requirement": "需求",
+      "plan.placeholder": "例如：为会员中心新增资料接口，包含契约、实现与测试",
+      "plan.submit": "开始规划",
+      "plan.cancel": "取消",
+      "plan.starting": "正在发起…",
+      "plan.started": "已打开规划会话；生成后回编排台刷新",
+      "plan.openFailed": "规划已发起，但会话导航不可用，请到项目工作区会话查看",
+      "plan.emptyAction": "生成计划"
     }
     const ORCH_DICT_EN = {
       "ax.tree": "Orchestrator task tree",
@@ -577,7 +588,17 @@ window.__ModuleLoader__.load({
       "hub.status.awaitingApproval": "Awaiting approval",
       "hub.status.running": "Running",
       "hub.status.paused": "Paused",
-      "hub.status.done": "Done"
+      "hub.status.done": "Done",
+      "plan.title": "Generate orchestration plan",
+      "plan.intro": "Opens a planning conversation in the project workspace; the agent only drafts the plan and does not change code. You still approve it.",
+      "plan.requirement": "Requirement",
+      "plan.placeholder": "e.g. Add a member profile API with contract, implementation, and tests",
+      "plan.submit": "Start planning",
+      "plan.cancel": "Cancel",
+      "plan.starting": "Starting…",
+      "plan.started": "Planning conversation opened; return and refresh after it finishes",
+      "plan.openFailed": "Planning started, but session navigation is unavailable; check the project workspace conversation",
+      "plan.emptyAction": "Generate plan"
     }
     // ORCH_I18N_INLINE_END
 
@@ -4913,19 +4934,28 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 
     /** 画布空态：数据未就绪 / 无项目 / 项目无节点（画布骨架不挂载）。 */
     function CanvasEmptyState(props) {
-      const { phase, detail, onRefresh } = props
+      const { phase, detail, onRefresh, onStartPlan } = props
       return h('div', { className: 'orch-canvas-empty', 'data-orch-surface': 'canvas', 'data-orch-stage': 'canvas', 'data-orch-state': phase },
         h('div', { className: 'orch-empty' },
           h('strong', null, detail.title),
           h('span', null, detail.text),
-          detail.refresh === true
-            ? h('button', {
-              type: 'button',
-              className: 'orch-btn',
-              'data-orch-act': 'refresh',
-              onClick: onRefresh,
-            }, svgIcon('refresh', 12), '刷新')
-            : null))
+          h('div', { className: 'orch-empty-actions' },
+            detail.plan === true && typeof onStartPlan === 'function'
+              ? h('button', {
+                type: 'button',
+                className: 'orch-btn orch-btn-primary',
+                'data-orch-act': 'start-plan',
+                onClick: onStartPlan,
+              }, svgIcon('spark', 12), t('plan.emptyAction'))
+              : null,
+            detail.refresh === true
+              ? h('button', {
+                type: 'button',
+                className: 'orch-btn',
+                'data-orch-act': 'refresh',
+                onClick: onRefresh,
+              }, svgIcon('refresh', 12), '刷新')
+              : null)))
     }
     /**
      * 200 节点合成 fixture —— 只给显式调试开关（`localStorage['orch:debug']='1'`）下的
@@ -5229,6 +5259,55 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       )
     }
 
+    /** 新项目的计划起点：在项目 workspace 发起一个只做规划的会话。 */
+    function PlanDraftForm({ project, busy, error, onSubmit, onCancel }) {
+      const [requirement, setRequirement] = React.useState('')
+      const submit = (event) => {
+        event.preventDefault()
+        const text = requirement.trim()
+        if (busy || text === '') return
+        onSubmit(text)
+      }
+      return h('div', {
+        className: 'orch-plan-draft',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': t('plan.title'),
+        'data-orch-plan-draft': 'true',
+      },
+      h('form', { className: 'orch-plan-card', onSubmit: submit },
+        h('div', { className: 'orch-plan-title' }, t('plan.title')),
+        h('div', { className: 'orch-plan-project' },
+          h('strong', null, project.name),
+          h('code', null, project.cwd)),
+        h('div', { className: 'orch-note' }, t('plan.intro')),
+        h('div', { className: 'orch-field' },
+          h('label', null, t('plan.requirement')),
+          h('textarea', {
+            rows: 4,
+            value: requirement,
+            placeholder: t('plan.placeholder'),
+            disabled: busy,
+            autoFocus: true,
+            onChange: (event) => { setRequirement(event.target.value) },
+          })),
+        error === null || error === undefined
+          ? null
+          : h('div', { className: 'orch-form-error', role: 'alert' }, error),
+        h('div', { className: 'orch-plan-actions' },
+          h('button', {
+            type: 'submit',
+            className: 'orch-btn orch-btn-primary',
+            disabled: busy || requirement.trim() === '',
+          }, svgIcon('spark', 13), busy ? t('plan.starting') : t('plan.submit')),
+          h('button', {
+            type: 'button',
+            className: 'orch-btn',
+            disabled: busy,
+            onClick: onCancel,
+          }, t('plan.cancel')))))
+    }
+
     /** 主面板顶栏：总览 ↔ 项目；项目视图提供「全部项目」返回。 */
     function OrchestratorBar({ view, project, counts, onBack, onRefresh, onNewProject, creating }) {
       const inProject = view === 'project' && project !== null && project !== undefined
@@ -5319,6 +5398,10 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const [creatingProject, setCreatingProject] = React.useState(false)
       const [createBusy, setCreateBusy] = React.useState(false)
       const [createError, setCreateError] = React.useState(null)
+      /** 新项目空态的「生成计划」表单。 */
+      const [planDraftOpen, setPlanDraftOpen] = React.useState(false)
+      const [planDraftBusy, setPlanDraftBusy] = React.useState(false)
+      const [planDraftError, setPlanDraftError] = React.useState(null)
       /** nodeId → { parentSessionId, childSessionId }（本页打开过的节点会话绑定）。 */
       const [targets, setTargets] = React.useState({})
       /** 正在等 session/open 的节点 id（同时只允许一个）。 */
@@ -5331,6 +5414,17 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       /** light DOM toast（`data-orch-toast`）：画布 `onNotice` 推来的可见反馈，2.6s 自动消失。 */
       const [toast, setToast] = React.useState(null)
       const toastNonceRef = React.useRef(0)
+      /**
+       * 画布可见反馈入口（Task 6d）：主面板 light DOM toast。重复文案用 nonce 重置计时，
+       * 保证连点同一个按钮也每次都能看到提示。
+       */
+      const showToast = React.useCallback((text) => {
+        const message = text === null || text === undefined ? '' : String(text).trim()
+        if (message === '') return
+        toastNonceRef.current += 1
+        diag.lastNotice = message
+        setToast({ text: message, nonce: toastNonceRef.current })
+      }, [])
       /** 宿主题（toast 用原型色板的浅/深两套，和画布一致）。 */
       const hostTheme = useHostTheme()
       /** 画布调试 fixture（`window.orchestratorDebug.perf(count)`；null = 真实数据）。 */
@@ -5464,6 +5558,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         setSelectedProjectId(projectId)
         setCreatingProject(false)
         setCreateError(null)
+        setPlanDraftOpen(false)
+        setPlanDraftError(null)
         dispatchPanel({ type: 'deselect' })
         setData(previous => ({ ...previous, view: 'project', phase: 'project-loading', error: null }))
       }, [])
@@ -5475,6 +5571,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         setSelectedProjectId(null)
         setCreatingProject(false)
         setCreateError(null)
+        setPlanDraftOpen(false)
+        setPlanDraftError(null)
         dispatchPanel({ type: 'deselect' })
         setData(previous => ({
           ...previous,
@@ -5527,6 +5625,51 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         setCreateError(null)
       }, [createBusy])
 
+      /** 空项目 → 打开「生成计划」表单。 */
+      const startPlanDraft = React.useCallback(() => {
+        setPlanDraftOpen(true)
+        setPlanDraftError(null)
+      }, [])
+
+      const cancelPlanDraft = React.useCallback(() => {
+        if (planDraftBusy) return
+        setPlanDraftOpen(false)
+        setPlanDraftError(null)
+      }, [planDraftBusy])
+
+      /** 在项目 workspace 发起规划会话；agent 只拆计划，审批仍回编排台。 */
+      const createPlanDraft = React.useCallback(async (requirement) => {
+        const project = data.project
+        if (project === null || planDraftBusy) return
+        setPlanDraftBusy(true)
+        setPlanDraftError(null)
+        try {
+          const body = await postJson(API.planDraft, {
+            projectId: project.id,
+            requirement,
+          })
+          if (body.ok !== true) {
+            setPlanDraftError(errorText(body))
+            return
+          }
+          const driverSessionId = typeof body.data?.driverSessionId === 'string' ? body.data.driverSessionId : ''
+          if (driverSessionId === '') {
+            setPlanDraftError('规划已发起，但响应缺少 driverSessionId')
+            return
+          }
+          setPlanDraftOpen(false)
+          const workspace = uiWorkspaceService
+          if (workspace === null || workspace === undefined || typeof workspace.openSession !== 'function') {
+            setPlanDraftError(t('plan.openFailed'))
+            return
+          }
+          workspace.openSession(driverSessionId)
+          showToast(t('plan.started'))
+        } finally {
+          setPlanDraftBusy(false)
+        }
+      }, [data.project, planDraftBusy, showToast])
+
       // 诊断镜像（只读调试快照；不写 console、不落盘）。
       React.useEffect(() => {
         diag.dataPhase = data.phase
@@ -5559,18 +5702,6 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         if (typeof nodeId !== 'string' || nodeId === '') return
         dispatchPanel({ type: 'select', nodeId })
         if (tab === 'detail') dispatchPanel({ type: 'set-tab', tab: 'detail' })
-      }, [])
-
-      /**
-       * 画布可见反馈入口（Task 6d）：主面板 light DOM toast。重复文案用 nonce 重置计时，
-       * 保证连点同一个按钮也每次都能看到提示。
-       */
-      const showToast = React.useCallback((text) => {
-        const message = text === null || text === undefined ? '' : String(text).trim()
-        if (message === '') return
-        toastNonceRef.current += 1
-        diag.lastNotice = message
-        setToast({ text: message, nonce: toastNonceRef.current })
       }, [])
 
       /**
@@ -5985,7 +6116,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           ? data.error ?? '未知错误'
           : data.phase === 'idle'
             ? '切换到编排台后读取项目。'
-            : '让 agent 用 orch_plan 提交计划，或点「刷新」重读。'
+            : '点「生成计划」让 agent 在项目工作区拆解任务，或点「刷新」重读。'
       const emptyRefresh = data.phase === 'project-error' || data.phase === 'project-loading' || data.phase === 'ready'
 
       return h('div', {
@@ -6043,9 +6174,19 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             })
             : h(CanvasEmptyState, {
               phase: emptyPhase,
-              detail: { title: emptyTitle, text: emptyText, refresh: emptyRefresh },
+              detail: { title: emptyTitle, text: emptyText, refresh: emptyRefresh, plan: data.phase === 'ready' },
               onRefresh: refresh,
+              onStartPlan: data.phase === 'ready' ? startPlanDraft : null,
             }),
+          planDraftOpen && data.project !== null
+            ? h(PlanDraftForm, {
+              project: data.project,
+              busy: planDraftBusy,
+              error: planDraftError,
+              onSubmit: createPlanDraft,
+              onCancel: cancelPlanDraft,
+            })
+            : null,
           h(ChatFab, {
             visible: fabVisible,
             expanded: !panelHidden,
@@ -6588,6 +6729,22 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-hub-lead-text h2{margin:0;font-size:19px;line-height:26px;font-weight:680;letter-spacing:-.01em;color:var(--orch-text)}
 .orch-hub-lead-text p{margin:3px 0 0;font-size:12px;line-height:18px;color:var(--orch-text-2)}
 .orch-hub-actions{display:flex;align-items:center;gap:8px}
+.orch-empty-actions{display:flex;align-items:center;gap:8px;margin-top:5px}
+/* P2.5 闭环：新项目空态 → 在项目 workspace 发起规划会话 */
+.orch-plan-draft{position:absolute;inset:0;z-index:80;display:flex;align-items:center;justify-content:center;
+  padding:24px;background:color-mix(in srgb,var(--orch-bg) 58%,transparent);backdrop-filter:blur(2px)}
+.orch-plan-card{width:min(560px,100%);max-height:100%;overflow:auto;display:flex;flex-direction:column;gap:12px;
+  padding:18px;border:1px solid var(--orch-border);border-radius:14px;background:var(--orch-surface);
+  box-shadow:0 24px 64px rgba(16,24,40,.22)}
+.orch-plan-title{font-size:15px;font-weight:680;line-height:22px;color:var(--orch-text)}
+.orch-plan-project{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:8px;
+  background:var(--orch-bg);border:1px solid var(--orch-border)}
+.orch-plan-project strong{font-size:12px;color:var(--orch-text)}
+.orch-plan-project code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;color:var(--orch-text-3);overflow-wrap:anywhere}
+.orch-plan-card textarea{min-height:112px;resize:vertical;border:1px solid var(--orch-border);border-radius:8px;
+  background:var(--orch-bg);color:var(--orch-text);font:inherit;font-size:12px;line-height:1.6;padding:8px 9px;outline:none}
+.orch-plan-card textarea:focus{border-color:var(--orch-accent)}
+.orch-plan-actions{display:flex;align-items:center;gap:8px;justify-content:flex-end}
 .orch-btn-primary{background:var(--orch-accent);border-color:var(--orch-accent);color:#fff}
 .orch-btn-primary:hover{filter:brightness(1.04);color:#fff;border-color:var(--orch-accent)}
 .orch-create{display:flex;flex-direction:column;gap:12px;padding:16px;border:1px solid var(--orch-border);
