@@ -460,7 +460,10 @@ window.__ModuleLoader__.load({
       "plan.starting": "正在发起…",
       "plan.started": "已打开规划会话；生成后回编排台刷新",
       "plan.openFailed": "规划已发起，但会话导航不可用，请到项目工作区会话查看",
-      "plan.emptyAction": "生成计划"
+      "plan.emptyAction": "生成计划",
+      "hub.planner": "主控会话",
+      "hub.plannerOpened": "已打开项目主控会话",
+      "hub.plannerUnavailable": "项目主控会话暂不可用"
     }
     const ORCH_DICT_EN = {
       "ax.tree": "Orchestrator task tree",
@@ -598,7 +601,10 @@ window.__ModuleLoader__.load({
       "plan.starting": "Starting…",
       "plan.started": "Planning conversation opened; return and refresh after it finishes",
       "plan.openFailed": "Planning started, but session navigation is unavailable; check the project workspace conversation",
-      "plan.emptyAction": "Generate plan"
+      "plan.emptyAction": "Generate plan",
+      "hub.planner": "Project agent",
+      "hub.plannerOpened": "Opened the project agent session",
+      "hub.plannerUnavailable": "The project agent session is unavailable"
     }
     // ORCH_I18N_INLINE_END
 
@@ -5322,7 +5328,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
     }
 
     /** 主面板顶栏：总览 ↔ 项目；项目视图提供「全部项目」返回。 */
-    function OrchestratorBar({ view, project, counts, onBack, onRefresh, onNewProject, creating }) {
+    function OrchestratorBar({ view, project, counts, onBack, onRefresh, onNewProject, onOpenPlanner, creating }) {
       const inProject = view === 'project' && project !== null && project !== undefined
       const nodeCounts = counts ?? { nodes: 0, done: 0, awaitingHuman: 0 }
       return h('header', { className: 'orch-head', 'data-orch-head': view },
@@ -5338,6 +5344,15 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           h('strong', null, inProject ? project.name : t('hub.title')),
           h('span', null, inProject ? project.cwd : t('hub.subtitle'))),
         h('div', { className: 'orch-head-actions' },
+          inProject && typeof project.plannerSessionId === 'string' && project.plannerSessionId !== ''
+            ? h('button', {
+              type: 'button',
+              className: 'orch-btn',
+              'data-orch-act': 'open-planner',
+              title: t('hub.planner'),
+              onClick: onOpenPlanner,
+            }, svgIcon('chat', 12), t('hub.planner'))
+            : null,
           inProject
             ? h('span', { className: 'orch-head-counts' },
               `${nodeCounts.nodes} ${t('hub.nodes')} · ${nodeCounts.done} ${t('hub.done')}`)
@@ -5641,6 +5656,26 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       }, [createBusy])
 
       /** 空项目 → 打开「生成计划」表单。 */
+      /** 打开项目主控会话（cwd-only，可能不在 workspace 会话列表里）。 */
+      const openPlannerSession = React.useCallback(() => {
+        const project = data.project
+        if (project === null || typeof project.plannerSessionId !== 'string' || project.plannerSessionId === '') {
+          showToast(t('hub.plannerUnavailable'))
+          return
+        }
+        const workspace = uiWorkspaceService
+        if (workspace === null || workspace === undefined || typeof workspace.openSession !== 'function') {
+          showToast(t('hub.plannerUnavailable'))
+          return
+        }
+        try {
+          workspace.openSession(project.plannerSessionId)
+          showToast(t('hub.plannerOpened'))
+        } catch {
+          showToast(t('hub.plannerUnavailable'))
+        }
+      }, [data.project, showToast])
+
       const startPlanDraft = React.useCallback(() => {
         setPlanDraftOpen(true)
         setPlanDraftError(null)
@@ -6157,6 +6192,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         onBack: backToProjects,
         onRefresh: refresh,
         onNewProject: startCreateProject,
+        onOpenPlanner: openPlannerSession,
       }),
       inOverview
         ? h(ProjectHub, {

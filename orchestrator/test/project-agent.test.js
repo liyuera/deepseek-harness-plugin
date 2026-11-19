@@ -23,8 +23,10 @@ function fixture({ project, workspace, resolveByPath, liveAgents = new Map(), cr
     get: (id) => liveAgents.get(id),
     list: () => [...liveAgents.values()],
   }
+  const workspaces = workspace === undefined ? [] : [workspace]
   const workspaceRegistry = {
     resolveByPath: async (path) => (resolveByPath === undefined ? undefined : resolveByPath(path, workspace)),
+    list: () => workspaces,
   }
   const service = createProjectAgentService({
     store, agents, sessionController, workspaceRegistry,
@@ -58,19 +60,19 @@ test('project agent: creates a cwd-only planner and pins workspace-write', async
   assert.equal(projects.get('p1').plannerSandboxPinned, true)
 })
 
-test('project agent: attaches to a matching workspace but keeps exact cwd', async () => {
+test('project agent: stays cwd-only even when the directory is a workspace (no workspace session list)', async () => {
   const appends = []
   const liveAgents = new Map([['s-new', agent('s-new', appends)]])
   const { service, created } = fixture({
     project: { id: 'p2', name: 'Demo', cwd: '/tmp/demo' },
-    workspace: { id: 'ws-1', path: '/tmp/demo' },
+    workspace: { id: 'ws-1', path: '/tmp/demo', sessionIds: [] },
     resolveByPath: () => ({ id: 'ws-1', path: '/tmp/demo' }),
     liveAgents,
     createResult: 's-new',
   })
   const result = await service.ensureProjectAgent('p2')
   assert.equal(result.ok, true)
-  assert.deepEqual(created, [{ workspaceId: 'ws-1' }])
+  assert.deepEqual(created, [{ cwd: '/tmp/demo' }])
 })
 
 test('project agent: reuses a persisted live planner and re-pins it', async () => {
@@ -151,4 +153,30 @@ test('project agent: unknown project', async () => {
   const result = await service.ensureProjectAgent('nope')
   assert.equal(result.ok, false)
   assert.equal(result.code, 'unknown-project')
+})
+
+
+test('project agent: detaches a persisted planner from a workspace session list', async () => {
+  const appends = []
+  const workspace = {
+    id: 'ws-1',
+    path: '/tmp/demo',
+    sessionIds: ['s-old'],
+    detachCalls: 0,
+    async detachSession (sessionId) {
+      this.detachCalls += 1
+      this.sessionIds = this.sessionIds.filter(id => id !== sessionId)
+    },
+  }
+  const liveAgents = new Map([['s-old', agent('s-old', appends)]])
+  const { service, created } = fixture({
+    project: { id: 'p8', name: 'Demo', cwd: '/tmp/demo', plannerSessionId: 's-old', plannerSandboxPinned: true },
+    workspace,
+    liveAgents,
+  })
+  const result = await service.ensureProjectAgent('p8')
+  assert.equal(result.ok, true)
+  assert.deepEqual(created, [])
+  assert.equal(workspace.detachCalls, 1)
+  assert.deepEqual(workspace.sessionIds, [])
 })

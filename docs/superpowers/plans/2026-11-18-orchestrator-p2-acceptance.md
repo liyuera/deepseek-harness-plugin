@@ -1,7 +1,7 @@
 # 编排台 P2 人工验收清单（计划闭环）
 
 > 版本：P2（spec v0.5.0）· 参考设计：`docs/superpowers/specs/2026-11-17-orchestrator-design.md` §6/§7/§8.10/§13 · 原型：`docs/superpowers/mocks/orchestrator-ui.html` v0.5.0
-> 自动化已绿：`cd orchestrator && npm test`（216/216；P2.5 全局总览已合入）。本清单只列必须在真机 GUI 上人工看/点的项。
+> 自动化已绿：`cd orchestrator && npm test`（217/217；P2.5 全局总览已合入）。本清单只列必须在真机 GUI 上人工看/点的项。
 
 ## 0. 前置
 

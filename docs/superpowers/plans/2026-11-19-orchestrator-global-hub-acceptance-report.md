@@ -11,7 +11,7 @@
 
 未重复执行：真实新建项目提交（会留下测试项目）、计划审批全流程（P2 已验收，P2.5 只涉及全局可调用，已有路由单测）。这两项不是 P2.5 的核心回归。
 
-自动化：`cd orchestrator && node --test test/*.test.js` → **216/216**；domain schema verifier → **10/10**。
+自动化：`cd orchestrator && node --test test/*.test.js` → **217/217**；domain schema verifier → **10/10**。
 
 ## 逐项结果
 
@@ -66,7 +66,7 @@
 2. **顶栏四个模块高度不一致**：搜索框、状态筛选、工具组、返回对话统一为 34px；组内控件对齐为 32px（输入）/26px（chip、工具图标）。复验截图中四组高度一致。
 3. **fallback 返回后的“已在普通对话打开”状态**：增加 module 级 `nativeChatTargets`，fallback 成功后记录 `projectId/nodeId → childSessionId`；返回编排台或再次点「对话」时，聊天面板显示「已在普通对话中打开」+「再次打开普通对话」，而不是继续显示“还没有打开对话”。已在 `main-panel.test.js` 增加源码守卫；该状态需下一次跨工作区 fallback 场景人工复验（本轮未重建会话）。
 
-自动化更新：`node --test test/*.test.js` → **216/216**。
+自动化更新：`node --test test/*.test.js` → **217/217**。
 
 ## 补记：新项目如何开始计划（2026-11-19 13:40）
 
@@ -74,12 +74,12 @@
 
 - 空项目画布显示「生成计划」按钮；
 - 点击打开表单：项目名/cwd + 需求输入；
-- 提交后 `POST /api/orchestrator/plan/draft`：host 确保/创建一个**项目主控 Session**（cwd=项目目录；如果目录等于 workspace 路径则挂 workspace，便于侧栏发现），创建后显式 `sandbox/mode=workspace-write`，再向该会话排队规划提示词；
+- 提交后 `POST /api/orchestrator/plan/draft`：host 确保/创建一个 **cwd-only 项目主控 Session**（cwd=项目目录，不加入 workspace 会话列表），创建后显式 `sandbox/mode=workspace-write`，再向该会话排队规划提示词；项目顶栏提供「主控会话」重新打开入口。
 - 提示词要求 agent 调 `orch_scan`、`orch_plan`（v0.5 组合、叶子验收/写范围），明确“不实现代码、不自行批准”；
 - 客户端随后 `uiWorkspace.openSession(driverSessionId)` 打开规划会话；生成后回编排台刷新即可看到计划与审批门禁。
 - `plannerSessionId/plannerSandboxPinned` 落库；pin 失败返回 `planner-sandbox-unpinned`，不会把提示词发给未固定沙箱的会话。
 
-自动化：新增 `plan/draft` 路由测试、prompt 内容断言、`project-agent` 7 条单测；`node --test` → **216/216**。UI 表单与点击路径已接入，但本轮没有在空项目上完整跑完一次真实规划（会真实调用模型/写计划），留给下一次手工验收。
+自动化：新增 `plan/draft` 路由测试、prompt 内容断言、`project-agent` 7 条单测；`node --test` → **217/217**。UI 表单与点击路径已接入，但本轮没有在空项目上完整跑完一次真实规划（会真实调用模型/写计划），留给下一次手工验收。
 
 ## 人工验收清单更新建议
 

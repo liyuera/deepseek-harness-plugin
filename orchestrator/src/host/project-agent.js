@@ -115,24 +115,46 @@ export function createProjectAgentService({
     return result !== null && result !== undefined && result.ok === true
   }
 
+  /**
+   * The project planner is intentionally workspace-less: it is a project agent,
+   * not a member of the workspace session list. Its cwd is the write boundary,
+   * and the orchestrator opens it by id. Detach an older planner if a previous
+   * build attached it to a workspace.
+   */
+  const detachFromWorkspaces = async (sessionId) => {
+    let list
+    try {
+      list = typeof workspaceRegistry?.list === 'function' ? workspaceRegistry.list() : []
+    } catch {
+      list = []
+    }
+    for (const workspace of Array.isArray(list) ? list : []) {
+      if (!Array.isArray(workspace?.sessionIds) || !workspace.sessionIds.includes(sessionId)) continue
+      if (typeof workspace.detachSession !== 'function') continue
+      try {
+        await workspace.detachSession(sessionId)
+      } catch {
+        /* best effort: a stale workspace membership must not break planning */
+      }
+    }
+  }
+
+  const renamePlanner = async (sessionId, project) => {
+    if (typeof sessionController?.rename !== 'function') return
+    try {
+      await sessionController.rename({ sessionId, title: `[编排] ${project.name}` })
+    } catch {
+      /* title is cosmetic; the project still stores the authoritative id */
+    }
+  }
+
   const createPlanner = async (project) => {
     if (typeof sessionController?.create !== 'function') return fail('planner-unavailable', '项目主控会话服务不可用')
-    let workspace
-    try {
-      workspace = typeof workspaceRegistry?.resolveByPath === 'function'
-        ? await workspaceRegistry.resolveByPath(project.cwd)
-        : undefined
-    } catch {
-      workspace = undefined
-    }
-    // Attach only when the workspace directory is exactly the project cwd;
-    // otherwise `workspaceId` would change header.cwd and broaden the boundary.
-    const request = workspace !== undefined && workspace !== null && workspace.path === project.cwd
-      ? { workspaceId: workspace.id }
-      : { cwd: project.cwd }
+    // Always cwd-only: never attach the project agent to the workspace's
+    // conversation list. `cwd` remains the sandbox boundary.
     let created
     try {
-      created = await sessionController.create(request)
+      created = await sessionController.create({ cwd: project.cwd })
     } catch {
       return fail('planner-unavailable', '项目主控会话创建失败')
     }
@@ -148,6 +170,8 @@ export function createProjectAgentService({
       await persist(project.id, { plannerSessionId: sessionId, plannerSandboxPinned: false })
       return fail('planner-sandbox-unpinned', '项目主控会话无法固定 workspace-write')
     }
+    await detachFromWorkspaces(sessionId)
+    await renamePlanner(sessionId, project)
     const written = await persist(project.id, { plannerSessionId: sessionId, plannerSandboxPinned: true })
     if (!written) return fail('storage-failed', '项目主控会话写入失败')
     return { ok: true, sessionId, created: true, sandboxPinned: true }
@@ -174,6 +198,8 @@ export function createProjectAgentService({
           if (existing !== undefined) {
             const pinned = pinSandbox(existing)
             if (!pinned) return fail('planner-sandbox-unpinned', '项目主控会话无法固定 workspace-write')
+            await detachFromWorkspaces(project.plannerSessionId)
+            await renamePlanner(project.plannerSessionId, project)
             if (project.plannerSandboxPinned !== true) {
               await persist(projectId, { plannerSessionId: project.plannerSessionId, plannerSandboxPinned: true })
             }

@@ -157,6 +157,9 @@ export const ORCH_DICT_ZH = Object.freeze({
   'plan.started': '已打开规划会话；生成后回编排台刷新',
   'plan.openFailed': '规划已发起，但会话导航不可用，请到项目工作区会话查看',
   'plan.emptyAction': '生成计划',
+  'hub.planner': '主控会话',
+  'hub.plannerOpened': '已打开项目主控会话',
+  'hub.plannerUnavailable': '项目主控会话暂不可用',
 })
 
 /** English dictionary（key 集与中文完全一致）。 */
@@ -301,4 +304,7 @@ export const ORCH_DICT_EN = Object.freeze({
   'plan.started': 'Planning conversation opened; return and refresh after it finishes',
   'plan.openFailed': 'Planning started, but session navigation is unavailable; check the project workspace conversation',
   'plan.emptyAction': 'Generate plan',
+  'hub.planner': 'Project agent',
+  'hub.plannerOpened': 'Opened the project agent session',
+  'hub.plannerUnavailable': 'The project agent session is unavailable',
 })

@@ -20,7 +20,7 @@
 
 | ID | 任务 | 状态 |
 | --- | --- | --- |
-| P3-00 | **项目主控 Session**：`project.plannerSessionId/plannerSandboxPinned`、`src/host/project-agent.js`、plan/draft 切换到主控会话、cwd-only/workspace 附加、创建后 pin `workspace-write` | ✅ 已实现（P2.6/P3-00：project-agent 7 条单测 + plan/draft 路由测试） |
+| P3-00 | **项目主控 Session**：`project.plannerSessionId/plannerSandboxPinned`、`src/host/project-agent.js`、plan/draft 切换到主控会话、cwd-only（旧挂载自动 detach）、创建后 pin `workspace-write` | ✅ 已实现（P2.6/P3-00：project-agent 8 条单测 + plan/draft 路由测试） |
 
 ### P3A 基础设施（无真实派发）
 

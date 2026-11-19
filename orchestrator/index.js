@@ -80,44 +80,34 @@ export function apply(ctx) {
         const ensureDriver = createDriverEnsurer({ agents, sessionController, workspaceRegistry, log: (message) => ctx.logger?.warn?.(message) })
         const projectAgent = createProjectAgentService({ store, agents, sessionController, workspaceRegistry })
         const ensurePlanner = (projectId) => projectAgent.ensureProjectAgent(projectId)
+        /**
+         * Queue one planning prompt on the live project planner. The planner is
+         * always pinned by project-agent; this only delivers the message and
+         * avoids the Remote prompt-admission path (which is client-scoped in
+         * some profiles). A click maps to exactly one followup.
+         */
         const promptSession = async ({ sessionId, text } = {}) => {
-          if (sessionController === undefined || sessionController === null || typeof sessionController.prompt !== 'function') {
+          let agent
+          try {
+            agent = agents?.get?.(sessionId)
+          } catch {
+            agent = undefined
+          }
+          if (agent?.session === undefined || typeof agent.followup !== 'function') {
             return { ok: false, code: 'prompt-unavailable' }
           }
           try {
-            await sessionController.prompt({
-              requestId: randomUUID(),
-              sessionId,
-              mode: 'queue',
+            agent.followup({
+              id: randomUUID(),
+              role: 'user',
               content: [{ type: 'text', text }],
-            }, new AbortController().signal)
+              source: { kind: 'user', rpcId: randomUUID() },
+            })
             return { ok: true }
           } catch (error) {
             const detail = typeof error?.code === 'string' && error.code !== ''
               ? error.code
               : (typeof error?.name === 'string' ? error.name : 'unknown')
-            // Direct host-side Remote admission can be unavailable in some
-            // profiles; fall back to the live Agent's public followup with the
-            // same durable user message shape.
-            let agent
-            try {
-              agent = agents?.get?.(sessionId)
-            } catch {
-              agent = undefined
-            }
-            if (agent?.session !== undefined && typeof agent.followup === 'function') {
-              try {
-                agent.followup({
-                  id: randomUUID(),
-                  role: 'user',
-                  content: [{ type: 'text', text }],
-                  source: { kind: 'user', rpcId: randomUUID() },
-                })
-                return { ok: true, fallback: 'followup' }
-              } catch {
-                /* fall through to the original static error */
-              }
-            }
             return { ok: false, code: 'prompt-failed', detail }
           }
         }
