@@ -111,5 +111,5 @@ npm run baseline              # P0 基线证据冒烟（scripts/baseline-probe.m
 
 ## 验收
 
-人工验收清单：`docs/superpowers/plans/2026-11-18-orchestrator-p1-acceptance.md`（P1）、`docs/superpowers/plans/2026-11-18-orchestrator-p2-acceptance.md`（P2）、`docs/superpowers/plans/2026-11-19-orchestrator-global-hub-acceptance.md`（P2.5 全局总览）。
+人工验收清单：`docs/superpowers/plans/2026-11-18-orchestrator-p1-acceptance.md`（P1）、`docs/superpowers/plans/2026-11-18-orchestrator-p2-acceptance.md`（P2）、`docs/superpowers/plans/2026-11-19-orchestrator-global-hub-acceptance.md`（P2.5 全局总览）。P2.5 自动验收结果见 `docs/superpowers/plans/2026-11-19-orchestrator-global-hub-acceptance-report.md`。
 模块/数据流/存储/slots/安全边界与 P2 接入点：见 [DETAIL.md](DETAIL.md)。
