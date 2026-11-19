@@ -18,6 +18,12 @@ const isRecord = (value) => value !== null && typeof value === 'object' && !Arra
 const fail = (code, message) => ({ ok: false, code, message })
 const ACTIVE_STATUSES = new Set(['running', 'verifying'])
 const SPEC_FIELDS = new Set(['intent', 'acceptance', 'scope', 'checks', 'contract', 'artifact'])
+/** patch 里出现也必须忽略的引擎/宿主字段（防止提议改写状态与会话）。 */
+const BLOCKED_PATCH_KEYS = new Set([
+  'id', 'projectId', 'status', 'activeSessionId', 'lastAttemptId',
+  'chatSessionId', 'chatParentSessionId', 'chatSandboxPinned',
+  'stalled', 'blockedReason', 'createdAt', 'updatedAt', 'version',
+])
 
 /**
  * @param {object} deps
@@ -41,30 +47,24 @@ export function createPropagationService({ store, now = Date.now, createGateId }
     return root === undefined ? null : root.id
   }
 
-  /** 应用已批准 patch：只合并节点已知字段（NODE_SCHEMA 归一化），spec 字段 bump version。 */
+  /** 应用已批准 patch：只合并节点已知字段（NODE_SCHEMA 归一化），spec 字段 bump version。
+   *  引擎/宿主字段（status/会话/attempt/阻塞）不允许被 patch 改写，且必须原样保留。 */
   async function applyPatch({ projectId, node, proposal }) {
     const patch = isRecord(proposal.patch) ? proposal.patch : {}
     const specTouched = Object.keys(patch).some((key) => SPEC_FIELDS.has(key))
-    const next = {
-      ...node,
-      ...patch,
-      projectId,
-      id: node.id,
+    const next = { ...node }
+    for (const [key, value] of Object.entries(patch)) {
+      if (BLOCKED_PATCH_KEYS.has(key)) continue
+      next[key] = value
     }
+    next.projectId = projectId
+    next.id = node.id
+    next.status = node.status
     if (specTouched) next.version = (Number.isInteger(node.version) ? node.version : 1) + 1
     if (proposal.changeClass === 'contract') {
       next.freezeState = 'pending'
       next.frozenVersion = (Number.isInteger(node.frozenVersion) ? node.frozenVersion : 0) + 1
     }
-    // 引擎/宿主字段不允许被提议 patch 改写
-    delete next.status
-    delete next.activeSessionId
-    delete next.lastAttemptId
-    delete next.chatSessionId
-    delete next.chatParentSessionId
-    delete next.chatSandboxPinned
-    delete next.stalled
-    delete next.blockedReason
     const written = await store.putNode(next)
     return written.ok ? { ok: true, node: written.node } : written
   }

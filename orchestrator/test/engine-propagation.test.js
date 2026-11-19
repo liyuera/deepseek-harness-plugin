@@ -179,3 +179,19 @@ test('decideGate：批准 → 门禁 done + 分支解阻并 stale；驳回 → �
   assert.equal(store.getNode('p1', secondGate.gateId).status, 'cancelled')
   assert.equal(store.getProposal(second.proposalId).effect.gateDecision.action, 'rejected')
 })
+
+test('applyPatch 保留引擎字段：status/会话不被 patch 改写（不回落 draft）', async () => {
+  const { store, proposalService, propagationService } = await seeded()
+  await store.setNodeChat('p1', 't1', { chatSessionId: 'chat-1', chatParentSessionId: 'driver-1', chatSandboxPinned: true })
+  const proposal = await approved(proposalService, {
+    projectId: 'p1', nodeId: 't1', changeClass: 'structure', patch: { readOnly: false, status: 'failed' },
+  })
+  const result = await propagationService.execute({ proposalId: proposal.proposalId })
+  assert.equal(result.mode, 'auto')
+  const node = store.getNode('p1', 't1')
+  assert.equal(node.status, 'done') // 保持原状态，不回落 draft，也不接受 patch.status
+  assert.equal(node.readOnly, false)
+  assert.equal(node.chatSessionId, 'chat-1')
+  assert.equal(node.chatParentSessionId, 'driver-1')
+  assert.equal(node.chatSandboxPinned, true)
+})
