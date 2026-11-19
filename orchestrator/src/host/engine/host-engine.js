@@ -14,6 +14,7 @@ import { createAttemptExecutor } from './attempt.js'
 import { createEngineController } from './controller.js'
 import { createGovernor } from './governance.js'
 import { createNotificationService } from './notifications.js'
+import { LEASE_HEARTBEAT_MS } from './lease.js'
 import { createRecovery } from './recovery.js'
 import { createScheduler } from './scheduler.js'
 import { createSessionTurnPort } from './turn-port.js'
@@ -215,6 +216,19 @@ export function createHostEngine({
     reconcile: ({ projectId }) => recovery.reconcile({ projectId }),
     authorize: ({ projectId, sessionId }) => governor.authorize({ projectId, sessionId }),
     onTick: async ({ projectId }) => {
+      // P5-02：tick 时按 30s 窗口心跳续租（90s 过期前）；失败不阻塞 tick。
+      const project = store.getProject(projectId)
+      const lease = isRecord(project?.driverLease) ? project.driverLease : null
+      if (lease !== null && liveSession(lease.sessionId)) {
+        const lastBeat = Number.isFinite(lease.heartbeatAt) ? lease.heartbeatAt : 0
+        if (timestamp() - lastBeat >= LEASE_HEARTBEAT_MS) {
+          try {
+            await governor.heartbeat({ projectId, sessionId: lease.sessionId })
+          } catch {
+            // 续租失败：下一次 tick 或人工动作时重试
+          }
+        }
+      }
       await watchdog.tick()
       await notifications.flush({ projectId })
     },
