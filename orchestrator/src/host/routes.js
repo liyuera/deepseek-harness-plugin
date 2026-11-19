@@ -1,35 +1,39 @@
 /**
- * Official `connection.fetch` read/write channel for the orchestrator canvas.
+ * Official `connection.fetch` read/write channel for the orchestrator.
+ *
+ * The orchestrator is a **global** surface: projects are not scoped to the
+ * workspace of the browser's on-screen Session. The channel carrier already
+ * enforces Host/Origin/cookie/peer admission; the payload checks below are
+ * about project validity, static errors, and the one place where a Session is
+ * structurally required (opening a node conversation).
  *
  * Two layers, both injectable and Node-testable:
  *
- *   makeRouteHandlers({ store, lookupWorkspace })
- *     pure JSON-body handlers. They own payload-level ownership checks
- *     (sessionId -> live agent -> workspace cwd == project cwd) and return
- *     WHATWG `Response` objects with STATIC error text: host/storage exception
- *     text never reaches a browser. Tests call them directly.
+ *   makeRouteHandlers({ store, lookupWorkspace, openSession, planService,
+ *                       listWorkspaces, ensureDriver })
+ *     pure JSON-body handlers returning WHATWG `Response` objects. Exception
+ *     text from host/storage never reaches a browser.
  *
  *   registerChannelRoutes(connection, handlers)
- *     registers the four exact routes on the official `/api` channel and owns
+ *     registers the seven exact routes on the official `/api` channel and owns
  *     the request-level body contract: JSON object only, <= 64 KiB, static
- *     `invalid-body` / `body-too-large` / `internal-error` responses. The host
- *     carrier has already applied its Host/Origin/cookie/peer-admission fence
- *     before the handler runs (P0-3: only authenticated owner peers reach an
- *     exact route), so the payload check is the second, per-workspace gate.
+ *     `invalid-body` / `body-too-large` / `internal-error` responses.
  *
  * Routes:
  *
- *   GET  /api/orchestrator/state?projectId=<id>   -> { ok, data:{project,nodes,edges} }
- *   POST /api/orchestrator/project                body { sessionId, action, name?, projectId?, cwd? }
- *   POST /api/orchestrator/node                   body { sessionId, action, projectId, node?, nodeId?, cascade? }
- *                                                 (node 里的会话绑定三字段会被剥离，只允许 sessions 服务写)
- *   POST /api/orchestrator/session/open           body { sessionId, projectId, nodeId }
- *                                                 -> { ok, data:{parentSessionId,childSessionId,mode,created,sandboxPinned} }
- *                                                    `sandboxPinned` 是 boolean，或 null（历史记录未知且本次补 pin 失败）
+ *   GET  /api/orchestrator/projects                -> { ok, data:{projects,workspaces} }
+ *   GET  /api/orchestrator/state?projectId=<id>    -> { ok, data:{project,nodes,edges,plan,context} }
+ *        `sessionId` is optional; it only decides `context.inlineChat`.
+ *   POST /api/orchestrator/project                 body { action, name?, cwd?, projectId?, sessionId? }
+ *   POST /api/orchestrator/node                    body { action, projectId, node?, nodeId?, cascade? }
+ *   POST /api/orchestrator/action                  body { action:'approve-plan'|'reject-plan', projectId, ... }
+ *   POST /api/orchestrator/session/open            body { sessionId, projectId, nodeId }
+ *   POST /api/orchestrator/session/ensure          body { projectId } -> { driverSessionId }
  *
  * `session/open` delegates creation to the injected `openSession` (Task 4
- * `createNodeSessionService(...).openForNode`); this module only owns payload
- * authentication, project ownership, and static error rendering.
+ * `createNodeSessionService(...).openForNode`); `session/ensure` delegates to
+ * `ensureDriver` (index.js: live conversation in the project cwd, or create
+ * one through the ordinary session controller).
  */
 
 import { stripChatSessionFields } from './domain.js'
@@ -79,6 +83,7 @@ const SESSION_ERRORS = Object.freeze({
   fatal: [500, '节点会话不可用'],
   'activation-failed': [500, '节点会话创建失败'],
   'storage-failed': [500, '存储写入失败'],
+  'driver-unavailable': [503, '项目工作区暂时没有可用会话'],
 })
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: JSON_HEADERS })
@@ -103,7 +108,14 @@ const storeError = (status, result) => staticError(status, result.code, STORE_ME
  *   then answers a static 500.
  * @returns {{state: Function, project: Function, node: Function, sessionOpen: Function}}
  */
-export function makeRouteHandlers({ store, lookupWorkspace, openSession, planService } = {}) {
+export function makeRouteHandlers({
+  store,
+  lookupWorkspace = () => undefined,
+  openSession,
+  planService,
+  listWorkspaces = () => [],
+  ensureDriver,
+} = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeRouteHandlers({ store }) requires the opened project store')
   }
@@ -145,52 +157,127 @@ export function makeRouteHandlers({ store, lookupWorkspace, openSession, planSer
     return { project }
   }
 
+  /** Global project lookup (the orchestrator is a global surface; ids are not caller-scoped). */
+  const globalProject = (projectId) => {
+    if (!nonEmptyString(projectId)) return { error: staticError(400, 'invalid-project-id', 'projectId 必填') }
+    const project = store.getProject(projectId)
+    if (project === undefined) return { error: staticError(404, 'unknown-project', '项目不存在') }
+    return { project }
+  }
+
+  /** Known workspace paths; creation is limited to registered workspaces (the client picks one). */
+  const knownWorkspaces = () => {
+    let entries
+    try {
+      entries = listWorkspaces()
+    } catch {
+      entries = []
+    }
+    return (Array.isArray(entries) ? entries : [])
+      .filter(entry => entry !== null && typeof entry === 'object' && nonEmptyString(entry.path))
+      .map(entry => ({
+        id: nonEmptyString(entry.id) ? entry.id : entry.path,
+        path: entry.path,
+        title: nonEmptyString(entry.title) ? entry.title : entry.path,
+        sessionCount: Number.isInteger(entry.sessionCount) ? entry.sessionCount : 0,
+      }))
+  }
+
+  /** Per-project node counts for the global project hub (small N; one scan per project). */
+  const projectStats = (project) => {
+    const nodes = store.listNodes(project.id)
+    const counts = { nodes: nodes.length, done: 0, running: 0, ready: 0, awaitingHuman: 0, blocked: 0 }
+    for (const node of nodes) {
+      if (node.status === 'done') counts.done += 1
+      else if (node.status === 'running') counts.running += 1
+      else if (node.status === 'ready') counts.ready += 1
+      else if (node.status === 'awaiting-human') counts.awaitingHuman += 1
+      else if (node.status === 'blocked' || node.status === 'failed' || node.status === 'stale') counts.blocked += 1
+    }
+    return { ...project, counts }
+  }
+
   return {
     /** @param {{sessionId?: string, url: URL}} input */
+    async projects() {
+      const workspaces = knownWorkspaces()
+      const projects = store.listProjects()
+        .map(projectStats)
+        .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
+      return ok({ projects, workspaces })
+    },
+
+    /**
+     * Global project state. A live `sessionId` is optional: when it resolves to
+     * the project's own workspace the client can embed the node conversation in
+     * the panel (`context.inlineChat`), otherwise the client opens the node
+     * session as an ordinary conversation.
+     *
+     * @param {{sessionId?: string, url: URL}} input
+     */
     async state({ sessionId, url } = {}) {
-      const auth = authorize(sessionId)
-      if (auth.error !== undefined) return auth.error
       const projectId = url?.searchParams?.get('projectId') ?? null
-      const owned = ownedProject(projectId, auth.workspace)
-      if (owned.error !== undefined) return owned.error
+      const global = globalProject(projectId)
+      if (global.error !== undefined) return global.error
+      let driverCwd
+      try {
+        driverCwd = nonEmptyString(sessionId) ? lookupWorkspace(sessionId)?.cwd : undefined
+      } catch {
+        driverCwd = undefined
+      }
+      const inlineChat = nonEmptyString(driverCwd) && driverCwd === global.project.cwd
       const summary = planService !== undefined && typeof planService.planSummary === 'function'
-        ? await planService.planSummary(owned.project.id)
+        ? await planService.planSummary(global.project.id)
         : null
       return ok({
-        project: owned.project,
-        nodes: store.listNodes(owned.project.id),
-        edges: store.listEdges(owned.project.id),
+        project: global.project,
+        nodes: store.listNodes(global.project.id),
+        edges: store.listEdges(global.project.id),
         plan: summary !== null && summary.ok === true ? summary.summary : null,
+        context: {
+          driverSessionId: inlineChat ? sessionId : null,
+          driverCwd: inlineChat ? driverCwd : null,
+          inlineChat,
+        },
       })
     },
 
     /** @param {{sessionId?: string, body?: object}} input */
     async project({ sessionId, body } = {}) {
-      const auth = authorize(sessionId)
-      if (auth.error !== undefined) return auth.error
       const payload = isPlainObject(body) ? body : {}
 
       if (payload.action === 'list') {
-        const projects = store.listProjects().filter((project) => project.cwd === auth.workspace.cwd)
-        return ok({ projects })
+        // Global list (kept for the agent-era channel contract; the client uses `/projects`).
+        return ok({ projects: store.listProjects() })
       }
       if (payload.action === 'open') {
-        const owned = ownedProject(payload.projectId, auth.workspace)
-        if (owned.error !== undefined) return owned.error
+        const found = globalProject(payload.projectId)
+        if (found.error !== undefined) return found.error
         return ok({
-          project: owned.project,
-          nodes: store.listNodes(owned.project.id),
-          edges: store.listEdges(owned.project.id),
+          project: found.project,
+          nodes: store.listNodes(found.project.id),
+          edges: store.listEdges(found.project.id),
         })
       }
       if (payload.action !== 'create') return staticError(400, 'invalid-action', '未知 action')
 
-      // The project cwd is the authenticated workspace, never the body: a
-      // browser cannot create a project owned by another workspace.
+      // Create targets a registered workspace. The browser picks one explicitly;
+      // a live caller session may supply the workspace implicitly (legacy path).
+      const workspaces = knownWorkspaces()
+      const byPath = new Map(workspaces.map(workspace => [workspace.path, workspace]))
+      let cwd = nonEmptyString(payload.cwd) ? payload.cwd : undefined
+      if (cwd === undefined) {
+        const auth = authorize(sessionId)
+        if (auth.error === undefined) cwd = auth.workspace.cwd
+      }
+      if (cwd === undefined) return staticError(400, 'invalid-project-cwd', 'cwd 必填')
+      if (workspaces.length > 0 && !byPath.has(cwd)) {
+        return staticError(400, 'unknown-workspace', '只能在工作区目录中创建编排项目')
+      }
       const created = await store.openProject({
         id: `proj-${Date.now().toString(36)}-${uniqueSuffix()}`,
         name: nonEmptyString(payload.name) ? payload.name : '未命名项目',
-        cwd: auth.workspace.cwd,
+        cwd,
       })
       if (!created.ok) return storeError(400, created)
       return ok({ project: created.project })
@@ -202,11 +289,9 @@ export function makeRouteHandlers({ store, lookupWorkspace, openSession, planSer
      *
      * @param {{sessionId?: string, body?: object}} input
      */
-    async action({ sessionId, body } = {}) {
-      const auth = authorize(sessionId)
-      if (auth.error !== undefined) return auth.error
+    async action({ body } = {}) {
       const payload = isPlainObject(body) ? body : {}
-      const owned = ownedProject(payload.projectId, auth.workspace)
+      const owned = globalProject(payload.projectId)
       if (owned.error !== undefined) return owned.error
       if (planService === undefined || typeof planService.approvePlan !== 'function') {
         return staticError(500, 'plan-service-unavailable', '计划服务不可用')
@@ -238,11 +323,9 @@ export function makeRouteHandlers({ store, lookupWorkspace, openSession, planSer
     },
 
     /** @param {{sessionId?: string, body?: object}} input */
-    async node({ sessionId, body } = {}) {
-      const auth = authorize(sessionId)
-      if (auth.error !== undefined) return auth.error
+    async node({ body } = {}) {
       const payload = isPlainObject(body) ? body : {}
-      const owned = ownedProject(payload.projectId, auth.workspace)
+      const owned = globalProject(payload.projectId)
       if (owned.error !== undefined) return owned.error
       const projectId = owned.project.id
 
@@ -323,6 +406,34 @@ export function makeRouteHandlers({ store, lookupWorkspace, openSession, planSer
       }
       return ok(result.data)
     },
+
+    /**
+     * Resolve (or lazily create) an ordinary conversation in the project's
+     * workspace that can act as the node-session driver. The global hub calls
+     * this when no on-screen session belongs to the project workspace.
+     *
+     * @param {{body?: object}} input
+     */
+    async sessionEnsure({ body } = {}) {
+      const payload = isPlainObject(body) ? body : {}
+      const found = globalProject(payload.projectId)
+      if (found.error !== undefined) return found.error
+      if (typeof ensureDriver !== 'function') {
+        return staticError(500, 'driver-service-unavailable', '驱动会话服务不可用')
+      }
+      let result
+      try {
+        result = await ensureDriver(found.project.cwd)
+      } catch {
+        return staticError(500, 'internal-error', '编排台服务内部错误')
+      }
+      if (result === null || result === undefined || result.ok !== true) {
+        const code = typeof result?.code === 'string' && result.code !== '' ? result.code : 'driver-unavailable'
+        const mapped = SESSION_ERRORS[code] ?? [503, 'driver-unavailable', '项目工作区暂时没有可用会话']
+        return staticError(mapped[0], code, mapped[1])
+      }
+      return ok({ driverSessionId: result.sessionId })
+    },
   }
 }
 
@@ -388,7 +499,7 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
       path,
       methods,
       requestBody: 'buffered',
-      fetch: (request) => dispatch(handler, request, { withBody: handlerName !== 'state' }),
+      fetch: (request) => dispatch(handler, request, { withBody: handlerName !== 'state' && handlerName !== 'projects' }),
     }
     try {
       disposers.push(register(route))
@@ -400,10 +511,12 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
   }
 
   const routeSpecs = [
+    ['/api/orchestrator/projects', ['GET'], 'projects'],
     ['/api/orchestrator/state', ['GET'], 'state'],
     ['/api/orchestrator/project', ['POST'], 'project'],
     ['/api/orchestrator/node', ['POST'], 'node'],
     ['/api/orchestrator/session/open', ['POST'], 'sessionOpen'],
+    ['/api/orchestrator/session/ensure', ['POST'], 'sessionEnsure'],
     ['/api/orchestrator/action', ['POST'], 'action'],
   ]
   const registered = routeSpecs

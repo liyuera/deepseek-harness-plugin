@@ -1,6 +1,6 @@
 # @liyuera/dsh-orchestrator
 
-DSH 的「编码长任务编排」可视化面：左栏一级面板「编排台」里的无限画布、节点详情与**原生 DSH Chat** 悬浮面板。P1 交付**画布与视图**（领域/存储、节点树读写、画布、原生 Chat、DX/AX/i18n）；P2 交付**计划闭环**（`orch_scan` / `orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 人工审批门禁与详情审批面）。执行引擎在 P3。
+DSH 的「编码长任务编排」可视化面：左栏一级面板「编排台」里的无限画布、节点详情与**原生 DSH Chat** 悬浮面板。P1 交付**画布与视图**（领域/存储、节点树读写、画布、原生 Chat、DX/AX/i18n）；P2 交付**计划闭环**（`orch_scan` / `orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 人工审批门禁与详情审批面）；P2.5 把编排台改为**全局项目总览**：侧栏入口不再要求先打开工作区会话，进入后先看到跨工作区项目列表，可显式新建/打开项目。执行引擎在 P3。
 
 设计冻结：`docs/superpowers/specs/2026-11-17-orchestrator-design.md`（**v0.5.0**：kind 契约 / 能力 / 确定性状态机），原型与截图在 `docs/superpowers/mocks/`（原型 **v0.5.0**）。画布 v0.5 增量（去层级刻度、kind[·cat]、attempt/停滞、待人工强提醒）按 spec §11.18；其余视觉仍与 v0.4/v0.3 冻结面一致。
 
@@ -14,7 +14,7 @@ dsh plugin --profile desktop add link:/Users/liyu/Documents/www/DeepSeek/deepsee
 
 本包名 `@liyuera/dsh-orchestrator`，`package.json#dsh.bundle.patch` → `cordis.patch.yml` 插入插件本体 `orchestrator`。本包**未发布 npm**，目前只支持本地 `link:` 安装（开发即改即生效）。
 
-安装/更新后（P2 host 新增 `orch_scan`/`orch_plan` 工具与 `/api/orchestrator/action` 路由，**必须重启 DSH**）：
+安装/更新后（P2/P2.5 host 新增 `orch_scan`/`orch_plan` 工具与全局 `/projects`、`/session/ensure` 路由，**必须重启 DSH**）：
 
 - **host 半边改动（例如 P1 收尾删除 `orch_p0_probe` 工具与 `/orchestrator-p0/*` 路由）必须退出重开 DSH**——host 只在应用启动时装配；
 - 只改 client 半边（`client.js`）时，**刷新 GUI（Cmd+R）**即可。
@@ -25,16 +25,19 @@ dsh plugin --profile desktop add link:/Users/liyu/Documents/www/DeepSeek/deepsee
 
 ## 入口
 
-1. 打开任一工作区会话（驱动会话），左栏面板列表点「编排台」（`sidebar.panellist` 行，order 11，紧跟「自动化任务」）。
-2. 主面板（`main` 槽，`data-surface="main.panel"`）显示画布；首次进入按当前驱动会话的 cwd 找项目。
-3. 没有项目时是空态：让 agent 用 `orch_project`（`action:create`）建项目，或用 `orch_node`（`create`，`kind:project`、`parentId:null`）建根节点；点「刷新」重读。
-4. 回到原生会话：面板工具栏「返回对话」、`Esc` 级联到顶层，或直接点左栏其它面板。
+1. 点左栏「编排台」（`sidebar.panellist` 行，order 11，紧跟「自动化任务」）。**不需要先打开工作区会话**；从任何会话（或没有会话时）进入都可以。
+2. 主面板默认是**全局项目总览**：按工作区分组列出所有编排项目（节点数 / 完成数 / 待人工 / 计划版本 / 更新时间），可刷新、新建项目、点卡片进入项目。
+3. 「新建项目」选择 host 已注册的工作区目录并填名称；创建后直接进入项目。也可以让 agent 用 `orch_project` 创建。
+4. 进入项目后顶部面包屑「← 全部项目」返回总览；项目画布与节点面板沿用 P1/P2 交互。
+5. 节点「对话」：若当前有属于该项目工作区的 on-screen 会话，在悬浮面板内嵌原生 Chat；否则 host 会为项目工作区准备驱动会话，并在**普通对话**中打开节点子会话（返回编排台会恢复刚才的项目视图）。
+6. 回到原生会话：工具栏「返回对话」、`Esc` 级联到顶层，或直接点左栏其它面板。
 
 当前用户 demo 数据（`编排台 P1 验收 Demo`，3 个节点）保留在 storage domain 里，可直接用于验收。
 
 ## 能力（P1 范围）
 
 - **画布**：24k×18k 无限画布、点阵网格；树布局（v0.5 起**不再画层级参考线/列标题**，深度只决定缩进；卡片 268、水平 84、垂直 26、自适应实测高）；六态（default/hover/active/disabled/loading/focused）+ 选中三轴 `data-state/data-selected/data-rel`；选中关系高亮（上游 amber 实线 / 下游 accent 双线 / 兄弟 violet 虚线 / 无关 `rel-dim`）；折叠胶囊外挂不裁；小地图、图例、项目卡、工具栏（搜索/筛选/工具组）、缩放条、提示条、toast。v0.5 节点卡片显示 attempt 序号/最近失败原因，`stalled` 显示「停滞」，`awaiting-human` 用画布顶部 `role=alert` 横幅 + 面板警示条 + 红色徽标三重强提醒（折叠子树也计入）。
+- **全局项目总览（P2.5）**：`GET /api/orchestrator/projects` 读所有项目与工作区；按工作区分组、项目卡显示节点/完成/待人工统计；新建项目显式选 workspace cwd；进入项目不需要 session，项目读写也不再按 on-screen 会话的 workspace 过滤。
 - **原生 Chat 悬浮面板**：404px、right16/top70/bottom16；「对话」tab 体是 `sessions.retain(SubagentAddress)` + `SessionProvider` + `renderFactorySlot('conversation.content', {variant:'embedded'})` 的 **100% 宿主 Chat**（消息列表/composer/停止/Markdown/工具卡片都由 DSH 渲染，插件不自绘）；「详情」tab 是本节点只读详情；选中 `sys:plan-approval-v*` 时展示 **P2 计划审批面**（checks / scope / 首波 / 预算 + 批准/驳回）。
 - **节点会话**：选中节点后「对话」/双击 → `POST /api/orchestrator/session/open` 懒创建；宿主用 `subagents.startActivation` 建 `workspace-write` 子会话并显式 pin 沙箱，`chatSessionId/chatParentSessionId/chatSandboxPinned` 落库复用。收起面板 → FAB（`data-orch-panel` 保持 mounted，不 release）；关闭/离开面板才 release。
 - **写入口（P2 五个工具）**：`orch_project`（create/list/open/status）、`orch_node`（create/update/delete + 边）、`orch_status`（紧凑树）、`orch_scan`（工作区画像）、`orch_plan`（v0.5 计划提交）。全部按调用会话 cwd 校验归属；`chat*` 会话字段只允许 session/open 服务写。
@@ -66,7 +69,7 @@ orchestrator/
     store.js               storageDomain 适配 + 写队列 + 项目/节点/边 CRUD（唯一 writer）
     tools.js               orch_project / orch_node / orch_status
     plan.js                P2 计划服务：工作区勘察、计划校验/落库、审批状态机
-    routes.js              connection.fetch 五条 exact 路由 + payload 归属校验
+    routes.js              connection.fetch 七条 exact 路由：全局项目/状态/新建 + 节点 + 审批 + 节点会话 driver/open
     sessions.js            节点会话创建/复用 + workspace-write pin + chatSessionId 落库
   src/shared/              client 内联逻辑的 Node 可测副本（ax/detail/dx/i18n/kind-contract/
                            panel-state/panel-surface/canvas-data/permission-ui/canvas-run-state）
@@ -75,10 +78,10 @@ orchestrator/
 ```
 
 - **承载面**：画布注册为 `main` 槽的 keyed entry（key=`orchestrator`），入口是 `sidebar.panellist` 行；画布在 shadow DOM 里自绘（与原型 v0.4 的 stage 结构/CSS 同源），面板/详情/toast 是 light DOM React。`shell.overlay`/右栏 E 方案/`conversation.view` 均未使用（Task 6g 迁移）。
-- **数据流**：`MainPanelRoot` 读当前 on-screen 驱动会话 id → `POST /api/orchestrator/project {action:list}` + `GET /api/orchestrator/state` → `adaptCanvasGraph`（shared `canvas-data.js` 的逐字内联副本）→ shadow 引擎布局/渲染；用户动作只改内存（选中/折叠/视图/拖拽位置），写库只走三个 agent 工具（P1 无 UI 写库）。
+- **数据流**：`MainPanelRoot` 先 `GET /api/orchestrator/projects` 读全局项目/工作区 → 用户点卡片后 `GET /api/orchestrator/state?projectId=[&sessionId=]` → `adaptCanvasGraph`（shared `canvas-data.js` 的逐字内联副本）→ shadow 引擎布局/渲染；`sessionId` 只决定 `context.inlineChat`，不决定项目可读性。用户动作只改内存（选中/折叠/视图/拖拽位置），写库仍走 agent 工具；P2 的审批动作走 `POST /api/orchestrator/action`，新建项目走 `POST /api/orchestrator/project`。
 - **原生 Chat**：面板「对话」tab 用宿主 `sessions.retain` 绑定子会话；消息/输入/停止全部是宿主组件，插件只提供 404 外壳、tabs、权限 chip。
 - **存储域**：`orchestrator` v1，表 `projects`（projectId）/`nodes`（`projectId/nodeId`）/`edges`（`projectId/edgeId`）/`meta`（write:seq），单文件全量重写，写队列串行化。
-- **安全边界**：所有写面走官方 `connection.fetch`（`/api` 前缀，宿主 carrier 已完成 cookie/Host/Origin/peer 校验）；handler 再做 payload 级 session→live agent→`header.cwd` 归属校验；静态错误文案，不把宿主/存储异常文本透给浏览器；节点会话创建后显式 pin `workspace-write`，不信任 `danger-full-access` 默认值。
+- **安全边界**：所有 host 读写走官方 `connection.fetch`（`/api` 前缀，宿主 carrier 已完成 cookie/Host/Origin/peer 校验）。P2.5 起项目/节点/审批是全局面，不再按请求方 session 的 workspace 过滤；`session/open` 仍要求 live driver 且其 `header.cwd` 等于项目 cwd；`session/ensure` 只接受项目 cwd 并只返回 driver id。错误文案静态化；节点会话创建后显式 pin `workspace-write`。
 - **调试面**：正式 DX 是 `window.orchestratorUI`（0.5.0）——`state/getPanel/getSurface/getReminders/getNodes/getNodeState/getSelected/getView/measure` 与 `openPanel/minimizePanel/closeOverlay/backToConversation/select/clearSelection/fit/focus/initialView/theme`；不含会话 id、不写 console。P0/U5 的 `window.__orchP1`/`__orchP0`/`__orchU5` 与 `orch_p0_probe`、`/orchestrator-p0/*` 已删除。
 
 ## 命令
@@ -95,6 +98,7 @@ npm run baseline              # P0 基线证据冒烟（scripts/baseline-probe.m
 
 ## 限制（P1 已知边界）
 
+- **全局入口的边界**：项目按 workspace cwd 绑定；新建项目只能选 host 已注册的工作区（不提供任意目录输入）。节点「对话」在没有同工作区 on-screen 会话时会自动创建一个普通驱动会话（可能在侧栏出现一条会话记录），这是为了不让节点对话重新耦合回「先开会话」。
 - **无执行引擎**：P1 不派发、不调度、不跑验收命令、不写 attempt/证据；详情里的「最近执行/证据」是稳定占位。节点状态只是画布展示（由 `orch_node` 工具写）。
 - **审批（P2 已接）**：详情审批面走 `POST /api/orchestrator/action`（approve-plan / reject-plan，带 `expectedVersion=planVersion`），成功后刷新 state；计划/门禁之外的暂停/停止项目按钮仍是占位反馈。
 - **选中不持久化**：选中节点只在内存；刷新/关闭主面板后重新选节点继续聊。折叠/拖拽位置也不入库。
@@ -106,5 +110,5 @@ npm run baseline              # P0 基线证据冒烟（scripts/baseline-probe.m
 
 ## 验收
 
-人工验收清单：`docs/superpowers/plans/2026-11-18-orchestrator-p1-acceptance.md`。
+人工验收清单：`docs/superpowers/plans/2026-11-18-orchestrator-p1-acceptance.md`（P1）、`docs/superpowers/plans/2026-11-18-orchestrator-p2-acceptance.md`（P2）、`docs/superpowers/plans/2026-11-19-orchestrator-global-hub-acceptance.md`（P2.5 全局总览）。
 模块/数据流/存储/slots/安全边界与 P2 接入点：见 [DETAIL.md](DETAIL.md)。

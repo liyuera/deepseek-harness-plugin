@@ -1,5 +1,7 @@
 /**
- * 编排台 client 半边 —— P1 Task 6g：编排台是侧栏一级面板（main panel），不再是全屏覆盖层。
+ * 编排台 client 半边 —— P2.5：编排台是**全局**一级面板（main panel），入口/项目总览/
+ * 项目画布都不再依赖当前 on-screen 会话；节点对话在有兼容会话时内嵌，否则作为普通对话打开。
+ * （P1 Task 6g 已把它从全屏覆盖层迁成侧栏一级面板。）
  * 主面板内画布**直接复用原型 v0.4**（`docs/superpowers/mocks/orchestrator-ui.html`）的
  * stage 标记 + CSS + 画布 JS，装进 Shadow DOM；Task 5 的权限 / 面板逻辑保持不变。
  *
@@ -45,10 +47,16 @@
  *     `ctx.layout.selectPanel(null)` 回 conversation（`src/shared/panel-surface.js`
  *     的 `returnToConversation` 内联副本）。
  *
- * 画布数据流：
- *   - `POST /api/orchestrator/project { sessionId, action:'list' }` → 取第一个项目；
- *     无项目时显示空态（提示让 agent 用 `orch_project` 创建）；
- *   - `GET  /api/orchestrator/state?sessionId=&projectId=` → project/nodes/edges；
+ * 画布数据流（P2.5 起全局化：入口不依赖 on-screen 会话）：
+ *   - `GET /api/orchestrator/projects` → 跨工作区项目总览 + workspace 列表；
+ *   - 用户点项目卡片 → `GET /api/orchestrator/state?projectId=[&sessionId=]` →
+ *     project/nodes/edges/plan + `context.inlineChat`；`sessionId` 只决定能否内嵌
+ *     节点对话，不决定项目是否可读；
+ *   - 新建项目 → `POST /api/orchestrator/project { action:'create', name, cwd }`
+ *     （cwd 从 host 返回的 workspace 列表选择）；
+ *   - 无 on-screen 会话时点节点「对话」→ `POST session/ensure` 准备项目工作区
+ *     driver → `POST session/open` → `uiWorkspace.openSession(child)` 在普通对话
+ *     中打开；有同工作区会话时仍在悬浮面板内嵌原生 Chat。
  *   - `adaptCanvasGraph`（shared `src/shared/canvas-data.js` 的逐字内联副本）把 host
  *     nodes/edges 映射成原型节点形状（title/kind/executor/status/intent/metrics/badges/
  *     system/parent/deps…），`depends` 边 → 上游 `deps`（原型画虚线）；
@@ -163,9 +171,11 @@ window.__ModuleLoader__.load({
 
     /** Task 4 已注册的只读路由（全部走官方 `connection.fetch` 通道）。 */
     const API = {
+      projects: '/api/orchestrator/projects',
       project: '/api/orchestrator/project',
       state: '/api/orchestrator/state',
       sessionOpen: '/api/orchestrator/session/open',
+      sessionEnsure: '/api/orchestrator/session/ensure',
       action: '/api/orchestrator/action',
     }
     /** 列表/状态读取的 client 超时；`session/open` 要等宿主首轮（≤90s），用更长的。 */
@@ -404,7 +414,39 @@ window.__ModuleLoader__.load({
       "detail.approvePlanTitle": "P1 占位：审批流未实现",
       "detail.approvalNote": "统一审批点（计划 / 门禁 / 影响审批）。P1 只读占位，P2 接 sys:plan-approval。",
       "detail.noNodeTitle": "未选择节点",
-      "detail.noNodeText": "点击画布上的节点卡片。"
+      "detail.noNodeText": "点击画布上的节点卡片。",
+      "hub.title": "编排台",
+      "hub.subtitle": "跨工作区的编排项目",
+      "hub.newProject": "新建项目",
+      "hub.refresh": "刷新",
+      "hub.back": "全部项目",
+      "hub.loading": "正在读取编排项目…",
+      "hub.loadingHint": "项目列表来自 host 的全局存储，不依赖当前打开的会话。",
+      "hub.errorTitle": "读取项目失败",
+      "hub.emptyTitle": "还没有编排项目",
+      "hub.emptyText": "选择一个工作区新建项目；也可以让 agent 用 orch_project 创建。",
+      "hub.workspace": "工作区",
+      "hub.noWorkspace": "没有可用工作区",
+      "hub.name": "项目名称",
+      "hub.namePlaceholder": "例如：会员中心重构",
+      "hub.untitled": "未命名项目",
+      "hub.createTitle": "新建编排项目",
+      "hub.createHint": "项目绑定到所选工作区目录；节点会话在该目录执行。",
+      "hub.creating": "创建中…",
+      "hub.create": "创建",
+      "hub.cancel": "取消",
+      "hub.otherDirectory": "其他目录",
+      "hub.nodes": "节点",
+      "hub.done": "完成",
+      "hub.awaiting": "待人工",
+      "hub.planVersion": "计划 v{version}",
+      "hub.noPlan": "尚无计划",
+      "hub.chatOpened": "已在对话中打开节点会话",
+      "hub.status.planning": "规划中",
+      "hub.status.awaitingApproval": "待审批",
+      "hub.status.running": "运行中",
+      "hub.status.paused": "已暂停",
+      "hub.status.done": "已完成"
     }
     const ORCH_DICT_EN = {
       "ax.tree": "Orchestrator task tree",
@@ -497,7 +539,39 @@ window.__ModuleLoader__.load({
       "detail.approvePlanTitle": "P1 placeholder: approval flow not implemented",
       "detail.approvalNote": "A single approval gate (plan / gate / impact). Read-only placeholder in P1; P2 wires sys:plan-approval.",
       "detail.noNodeTitle": "No node selected",
-      "detail.noNodeText": "Click a node card on the canvas."
+      "detail.noNodeText": "Click a node card on the canvas.",
+      "hub.title": "Orchestrator",
+      "hub.subtitle": "Projects across workspaces",
+      "hub.newProject": "New project",
+      "hub.refresh": "Refresh",
+      "hub.back": "All projects",
+      "hub.loading": "Loading projects…",
+      "hub.loadingHint": "The project list comes from global host storage, not the open conversation.",
+      "hub.errorTitle": "Failed to load projects",
+      "hub.emptyTitle": "No orchestration projects yet",
+      "hub.emptyText": "Create one in a workspace, or ask the agent to use orch_project.",
+      "hub.workspace": "Workspace",
+      "hub.noWorkspace": "No workspace available",
+      "hub.name": "Project name",
+      "hub.namePlaceholder": "e.g. Membership revamp",
+      "hub.untitled": "Untitled project",
+      "hub.createTitle": "New orchestration project",
+      "hub.createHint": "The project is bound to the selected workspace; node sessions run in that directory.",
+      "hub.creating": "Creating…",
+      "hub.create": "Create",
+      "hub.cancel": "Cancel",
+      "hub.otherDirectory": "Other directory",
+      "hub.nodes": "nodes",
+      "hub.done": "done",
+      "hub.awaiting": "need you",
+      "hub.planVersion": "plan v{version}",
+      "hub.noPlan": "No plan yet",
+      "hub.chatOpened": "Opened the node conversation",
+      "hub.status.planning": "Planning",
+      "hub.status.awaitingApproval": "Awaiting approval",
+      "hub.status.running": "Running",
+      "hub.status.paused": "Paused",
+      "hub.status.done": "Done"
     }
     // ORCH_I18N_INLINE_END
 
@@ -913,6 +987,11 @@ window.__ModuleLoader__.load({
     let perfRunner = null
     /** 当前挂载的画布引擎（DX 的 select/measure/getNodes 与内部诊断读实时运行态；空态时为 null）。 */
     let canvasEngine = null
+    /**
+     * 本次应用运行内最近进入的项目：从编排台跳到节点原生对话再回来时恢复项目视图；
+     * 应用重启 / 从「全部项目」退出后为 null，保证侧栏入口默认是全局总览。
+     */
+    let resumeProjectId = null
 
     /** 记录一条静态化错误（最多 20 条；`error.message` 可能含宿主动态文本，但宿主错误都是静态短句）。 */
     function pushDiagError(scope, error) {
@@ -1067,6 +1146,8 @@ window.__ModuleLoader__.load({
     /** 模块级 `sessions` 服务（retain 用）与 `uiSession` 服务（读当前 on-screen 会话 id）。 */
     let sessions
     let uiSessionService
+    /** 全局编排台：没有 on-screen 会话时，把节点会话作为普通对话打开。 */
+    let uiWorkspaceService
     /** 模块级 `layout` 服务（「返回对话」→ `layout.selectPanel(null)`；由 ctx.inject 捕获）。 */
     let layoutService = null
 
@@ -1858,7 +1939,7 @@ window.__ModuleLoader__.load({
      */
     function ChatPanel(props) {
       const {
-        panel, panelHidden, selectedNode, nodes, edges, driverId, project, plan, approvalBusy,
+        panel, panelHidden, selectedNode, nodes, edges, driverId, project, plan, approvalBusy, inlineChat,
         target, opening, error,
         sessions: sessionsService, SessionProvider, renderFactorySlot, panelRef,
         onSetTab, onCollapse, onOpenChat, onApprovePlan, onRejectPlan,
@@ -2006,7 +2087,9 @@ window.__ModuleLoader__.load({
         } else {
           inner = h(PanelPlaceholder, {
             title: '这个节点还没有打开对话',
-            detail: '点「打开节点会话」在面板里与节点子代理对话（原生 DSH Chat）。',
+            detail: inlineChat === true
+              ? '点「打开节点会话」在面板里与节点子代理对话（原生 DSH Chat）。'
+              : '当前没有可嵌入的会话；点「打开节点会话」会在普通对话中打开该节点的子代理。',
           })
           inner = h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, flex: 1, justifyContent: 'center' } },
             inner,
@@ -4929,6 +5012,242 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       }
     }
 
+    // ───────────────────────── P2.5：全局项目总览（不依赖 on-screen 会话）─────────────────────────
+    // 编排台是公共功能：进入项目只依赖项目自己的 cwd，不要求先打开某个工作区会话。
+    // 项目列表由 host 的 `/projects` 返回（跨工作区），新建项目显式选择工作区目录。
+
+    const PROJECT_STATUS_META = Object.freeze({
+      planning: { key: 'hub.status.planning', tone: 'slate' },
+      'awaiting-approval': { key: 'hub.status.awaitingApproval', tone: 'amber' },
+      running: { key: 'hub.status.running', tone: 'green' },
+      paused: { key: 'hub.status.paused', tone: 'slate' },
+      done: { key: 'hub.status.done', tone: 'accent' },
+    })
+
+    function projectStatusMeta(status) {
+      return PROJECT_STATUS_META[status] ?? { key: 'hub.status.planning', tone: 'slate' }
+    }
+
+    function formatProjectTime(timestamp) {
+      if (!Number.isFinite(timestamp)) return ''
+      try {
+        return new Date(timestamp).toLocaleString(undefined, {
+          month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+        })
+      } catch {
+        return ''
+      }
+    }
+
+    function projectCounts(project) {
+      const counts = project !== null && typeof project === 'object' && project.counts !== null && typeof project.counts === 'object'
+        ? project.counts
+        : {}
+      const number = (value) => (Number.isFinite(value) ? value : 0)
+      return {
+        nodes: number(counts.nodes),
+        done: number(counts.done),
+        running: number(counts.running),
+        ready: number(counts.ready),
+        awaitingHuman: number(counts.awaitingHuman),
+        blocked: number(counts.blocked),
+      }
+    }
+
+    function countsOfNodes(nodes) {
+      const counts = { nodes: 0, done: 0, running: 0, ready: 0, awaitingHuman: 0, blocked: 0 }
+      for (const node of Array.isArray(nodes) ? nodes : []) {
+        if (node === null || typeof node !== 'object') continue
+        counts.nodes += 1
+        if (node.status === 'done') counts.done += 1
+        else if (node.status === 'running') counts.running += 1
+        else if (node.status === 'ready') counts.ready += 1
+        else if (node.status === 'awaiting-human') counts.awaitingHuman += 1
+        else if (node.status === 'blocked' || node.status === 'failed' || node.status === 'stale') counts.blocked += 1
+      }
+      return counts
+    }
+
+    function groupProjects(projects, workspaces) {
+      const groups = new Map()
+      const order = []
+      for (const workspace of workspaces) {
+        if (workspace === null || typeof workspace !== 'object' || typeof workspace.path !== 'string') continue
+        if (!groups.has(workspace.path)) {
+          groups.set(workspace.path, { workspace, projects: [] })
+          order.push(workspace.path)
+        }
+      }
+      for (const project of projects) {
+        if (project === null || typeof project !== 'object' || typeof project.cwd !== 'string') continue
+        if (!groups.has(project.cwd)) {
+          groups.set(project.cwd, { workspace: null, projects: [] })
+          order.push(project.cwd)
+        }
+        groups.get(project.cwd).projects.push(project)
+      }
+      return order.map(path => groups.get(path)).filter(group => group.projects.length > 0)
+    }
+
+    /** 新建项目表单：项目属于某个已注册工作区；节点会话会在该目录执行。 */
+    function NewProjectForm({ workspaces, busy, error, onSubmit, onCancel }) {
+      const firstPath = workspaces.length > 0 ? workspaces[0].path : ''
+      const [name, setName] = React.useState('')
+      const [cwd, setCwd] = React.useState(firstPath)
+      React.useEffect(() => {
+        if (cwd === '' && firstPath !== '') setCwd(firstPath)
+      }, [cwd, firstPath])
+      const submit = (event) => {
+        event.preventDefault()
+        if (busy || cwd === '') return
+        onSubmit({ name: name.trim() === '' ? t('hub.untitled') : name.trim(), cwd })
+      }
+      return h('form', {
+        className: 'orch-create',
+        'data-orch-create': 'form',
+        onSubmit: submit,
+      },
+      h('div', { className: 'orch-create-title' }, t('hub.createTitle')),
+      h('div', { className: 'orch-field' },
+        h('label', null, t('hub.workspace')),
+        h('select', {
+          value: cwd,
+          disabled: busy || workspaces.length === 0,
+          onChange: (event) => { setCwd(event.target.value) },
+        }, workspaces.length === 0
+          ? h('option', { value: '' }, t('hub.noWorkspace'))
+          : workspaces.map(workspace => h('option', { key: workspace.id ?? workspace.path, value: workspace.path },
+            `${workspace.title === '' ? workspace.path : workspace.title} — ${workspace.path}`)))),
+      h('div', { className: 'orch-field' },
+        h('label', null, t('hub.name')),
+        h('input', {
+          type: 'text',
+          value: name,
+          placeholder: t('hub.namePlaceholder'),
+          disabled: busy || workspaces.length === 0,
+          onChange: (event) => { setName(event.target.value) },
+          autoFocus: true,
+        })),
+      h('div', { className: 'orch-note' }, t('hub.createHint')),
+      error === null || error === undefined
+        ? null
+        : h('div', { className: 'orch-form-error', role: 'alert' }, error),
+      h('div', { className: 'orch-create-actions' },
+        h('button', { type: 'submit', className: 'orch-btn orch-btn-primary', disabled: busy || cwd === '' },
+          svgIcon('plus', 12), busy ? t('hub.creating') : t('hub.create')),
+        h('button', { type: 'button', className: 'orch-btn', disabled: busy, onClick: onCancel }, t('hub.cancel'))))
+    }
+
+    /** 项目总览：按工作区分组；卡片显示节点/完成/待人工统计与更新时间。 */
+    function ProjectHub({ data, creating, createBusy, createError, onStartCreate, onCancelCreate, onCreate, onOpenProject, onRefresh }) {
+      const groups = groupProjects(data.projects, data.workspaces)
+      const loading = data.phase === 'loading'
+      const error = data.phase === 'error' ? data.error : null
+      return h('div', { className: 'orch-hub', 'data-orch-surface': 'hub' },
+        h('div', { className: 'orch-hub-lead' },
+          h('div', { className: 'orch-hub-lead-text' },
+            h('h2', null, t('hub.title')),
+            h('p', null, t('hub.subtitle'))),
+          h('div', { className: 'orch-hub-actions' },
+            h('button', {
+              type: 'button',
+              className: 'orch-btn orch-btn-primary',
+              'data-orch-act': 'new-project',
+              disabled: creating,
+              onClick: onStartCreate,
+            }, svgIcon('plus', 12), t('hub.newProject')),
+            h('button', {
+              type: 'button',
+              className: 'orch-btn',
+              'data-orch-act': 'refresh-projects',
+              onClick: onRefresh,
+            }, svgIcon('refresh', 12), t('hub.refresh')))),
+        creating ? h(NewProjectForm, {
+          workspaces: data.workspaces,
+          busy: createBusy,
+          error: createError,
+          onSubmit: onCreate,
+          onCancel: onCancelCreate,
+        }) : null,
+        loading
+          ? h('div', { className: 'orch-hub-state', 'data-orch-hub-state': 'loading' },
+            h('strong', null, t('hub.loading')),
+            h('span', null, t('hub.loadingHint')))
+          : error !== null
+            ? h('div', { className: 'orch-hub-state', 'data-orch-hub-state': 'error' },
+              h('strong', null, t('hub.errorTitle')),
+              h('span', null, error))
+            : groups.length === 0
+              ? h('div', { className: 'orch-hub-state', 'data-orch-hub-state': 'empty' },
+                h('strong', null, t('hub.emptyTitle')),
+                h('span', null, t('hub.emptyText')),
+                h('button', { type: 'button', className: 'orch-btn', onClick: onStartCreate }, svgIcon('plus', 12), t('hub.newProject')))
+              : groups.map(group => h('section', {
+                key: group.workspace === null ? group.projects[0].cwd : group.workspace.path,
+                className: 'orch-workspace-group',
+                'data-orch-workspace': group.workspace === null ? group.projects[0].cwd : group.workspace.id,
+              },
+              h('div', { className: 'orch-workspace-head' },
+                h('strong', null, group.workspace === null ? t('hub.otherDirectory') : group.workspace.title),
+                h('code', null, group.workspace === null ? group.projects[0].cwd : group.workspace.path)),
+              h('div', { className: 'orch-project-grid' }, group.projects.map(project => {
+                const counts = projectCounts(project)
+                const status = projectStatusMeta(project.status)
+                return h('button', {
+                  key: project.id,
+                  type: 'button',
+                  className: 'orch-project-card',
+                  'data-orch-project': project.id,
+                  onClick: () => { onOpenProject(project.id) },
+                },
+                h('div', { className: 'orch-project-top' },
+                  h('strong', null, project.name),
+                  h('span', { className: `orch-chip orch-chip-${status.tone}` }, t(status.key))),
+                h('div', { className: 'orch-project-path' }, project.cwd),
+                h('div', { className: 'orch-project-stats' },
+                  h('span', null, h('b', null, String(counts.nodes)), t('hub.nodes')),
+                  h('span', null, h('b', null, String(counts.done)), t('hub.done')),
+                  counts.awaitingHuman > 0
+                    ? h('span', { className: 'is-alert' }, h('b', null, String(counts.awaitingHuman)), t('hub.awaiting'))
+                    : h('span', null, h('b', null, '0'), t('hub.awaiting'))),
+                h('div', { className: 'orch-project-foot' },
+                  h('span', null, project.planVersion > 0
+                    ? t('hub.planVersion', { version: project.planVersion })
+                    : t('hub.noPlan')),
+                  h('span', null, formatProjectTime(project.updatedAt))))
+              }))))
+      )
+    }
+
+    /** 主面板顶栏：总览 ↔ 项目；项目视图提供「全部项目」返回。 */
+    function OrchestratorBar({ view, project, counts, onBack, onRefresh }) {
+      const inProject = view === 'project' && project !== null && project !== undefined
+      const nodeCounts = counts ?? { nodes: 0, done: 0, awaitingHuman: 0 }
+      return h('header', { className: 'orch-head', 'data-orch-head': view },
+        inProject
+          ? h('button', {
+            type: 'button',
+            className: 'orch-head-back',
+            'data-orch-act': 'back-to-projects',
+            onClick: onBack,
+          }, svgIcon('back', 13), t('hub.back'))
+          : null,
+        h('div', { className: 'orch-head-title' },
+          h('strong', null, inProject ? project.name : t('hub.title')),
+          h('span', null, inProject ? project.cwd : t('hub.subtitle'))),
+        h('div', { className: 'orch-head-actions' },
+          inProject
+            ? h('span', { className: 'orch-head-counts' },
+              `${nodeCounts.nodes} ${t('hub.nodes')} · ${nodeCounts.done} ${t('hub.done')}`)
+            : null,
+          h('button', {
+            type: 'button',
+            className: 'orch-btn',
+            'data-orch-act': 'refresh-view',
+            onClick: onRefresh,
+          }, svgIcon('refresh', 12), t('hub.refresh'))))
+    }
+
     /**
      * 编排台主面板（`main` keyed，key = `orchestrator`）：数据层（project list / state）+
      * 顶栏 + 舞台 + 悬浮面板 + FAB + 快捷键。
@@ -4963,15 +5282,27 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const panelVisible = derived.panelVisible
 
       const [data, setData] = React.useState({
-        phase: 'idle',
+        phase: 'loading',
+        /** 'overview' = 全局项目总览；'project' = 单个项目的画布。 */
+        view: 'overview',
         driverId: null,
         project: null,
         projects: [],
+        workspaces: [],
         nodes: [],
         edges: [],
         plan: null,
+        /** host 依据 on-screen 会话算出的嵌入资格；全局模式下 inlineChat=false。 */
+        context: { driverSessionId: null, driverCwd: null, inlineChat: false },
         error: null,
       })
+      /** 当前打开的项目 id；null = 项目总览。 */
+      const [selectedProjectId, setSelectedProjectId] = React.useState(null)
+      const selectedProjectRef = React.useRef(null)
+      /** 新建项目表单状态。 */
+      const [creatingProject, setCreatingProject] = React.useState(false)
+      const [createBusy, setCreateBusy] = React.useState(false)
+      const [createError, setCreateError] = React.useState(null)
       /** nodeId → { parentSessionId, childSessionId }（本页打开过的节点会话绑定）。 */
       const [targets, setTargets] = React.useState({})
       /** 正在等 session/open 的节点 id（同时只允许一个）。 */
@@ -5011,76 +5342,174 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         }
       }, [panelVisible])
 
-      // 数据层：主面板挂载时读 driver session → project list → state（只读，不回写）。
+      // 数据层 1/2：项目总览。全局功能，不读 on-screen 会话；每次进入编排台都先停在
+      // 总览（不自动打开上次项目），由用户显式选择项目。
       React.useEffect(() => {
         if (!panel.overlayOpen) return undefined
         let cancelled = false
         const load = async () => {
-          const driverId = currentDriverSessionId()
-          if (cancelled) return
-          if (driverId === null) {
-            diag.dataPhase = 'error'
-            diag.driverKnown = false
-            setData({
-              phase: 'error', driverId: null, project: null, projects: [], nodes: [], edges: [],
-              error: '没有 on-screen 会话：拿不到当前驱动会话 id，无法读取编排项目',
-            })
-            return
-          }
-          diag.driverKnown = true
           diag.dataPhase = 'loading'
-          setData(previous => ({ ...previous, phase: 'loading', error: null }))
-
-          // driver 变了（用户在原生会话间切换后再进主面板）：**在请求返回前**就清掉上一
-          // driver 的节点会话绑定，否则重进主面板会先渲染旧 driver 的 ghost reference。
-          if (loadedDriverRef.current !== null && loadedDriverRef.current !== driverId) {
-            setTargets({})
-            setChatErrors({})
-            setOpeningNodeId(null)
-            openingRef.current = null
-            // 选中节点属于上一 driver 的项目视图：一起清掉，重进主面板回到 no-selection。
-            dispatchPanel({ type: 'deselect' })
-          }
-          loadedDriverRef.current = driverId
-
-          const listBody = await postJson(API.project, { sessionId: driverId, action: 'list' })
+          setData(previous => ({ ...previous, phase: 'loading', view: 'overview', error: null }))
+          const body = await requestJson(API.projects, { method: 'GET', headers: { accept: 'application/json' } })
           if (cancelled) return
-          if (listBody.ok !== true) {
+          if (body.ok !== true) {
             diag.dataPhase = 'error'
-            setData({ phase: 'error', driverId, project: null, projects: [], nodes: [], edges: [], error: errorText(listBody) })
+            setData(previous => ({ ...previous, phase: 'error', view: 'overview', error: errorText(body) }))
             return
           }
-          const projects = Array.isArray(listBody.data?.projects) ? listBody.data.projects : []
-          if (projects.length === 0) {
-            diag.dataPhase = 'empty'
-            setData({ phase: 'empty', driverId, project: null, projects: [], nodes: [], edges: [], error: null })
-            return
+          const projects = Array.isArray(body.data?.projects) ? body.data.projects : []
+          const workspaces = Array.isArray(body.data?.workspaces) ? body.data.workspaces : []
+          const current = selectedProjectRef.current
+          let next = current !== null && projects.some(project => project.id === current) ? current : null
+          if (next === null && resumeProjectId !== null && projects.some(project => project.id === resumeProjectId)) {
+            next = resumeProjectId
           }
-          const project = projects[0]
-          const stateBody = await requestJson(
-            `${API.state}?sessionId=${encodeURIComponent(driverId)}&projectId=${encodeURIComponent(project.id)}`,
-            { method: 'GET', headers: { accept: 'application/json' } })
-          if (cancelled) return
-          if (stateBody.ok !== true) {
-            diag.dataPhase = 'error'
-            setData({ phase: 'error', driverId, project, projects, nodes: [], edges: [], error: errorText(stateBody) })
-            return
-          }
-          diag.dataPhase = 'ready'
-          setData({
-            phase: 'ready',
-            driverId,
-            project: stateBody.data?.project ?? project,
+          diag.dataPhase = next === null ? 'overview' : 'project'
+          setData(previous => ({
+            ...previous,
             projects,
-            nodes: Array.isArray(stateBody.data?.nodes) ? stateBody.data.nodes : [],
-            edges: Array.isArray(stateBody.data?.edges) ? stateBody.data.edges : [],
-            plan: stateBody.data?.plan ?? null,
-            error: null,
-          })
+            workspaces,
+            phase: next === null ? 'overview' : (previous.view === 'overview' ? 'project-loading' : previous.phase),
+            view: next === null ? 'overview' : 'project',
+            error: next === null ? null : previous.error,
+          }))
+          if (next === null) resumeProjectId = null
+          if (next !== current) {
+            selectedProjectRef.current = next
+            setSelectedProjectId(next)
+          }
         }
         void load()
         return () => { cancelled = true }
       }, [panel.overlayOpen, reloadToken])
+
+      // 数据层 2/2：单个项目状态。`sessionId` 只用来让 host 判断能否在面板内嵌
+      // 节点对话；项目本身全局可读，不要求会话属于该工作区。
+      React.useEffect(() => {
+        if (!panel.overlayOpen) return undefined
+        if (selectedProjectId === null) {
+          setData(previous => previous.view === 'overview'
+            ? previous
+            : { ...previous, view: 'overview', phase: 'overview', project: null, nodes: [], edges: [], plan: null, error: null })
+          return undefined
+        }
+        let cancelled = false
+        const load = async () => {
+          diag.dataPhase = 'project-loading'
+          setData(previous => ({ ...previous, view: 'project', phase: 'project-loading', error: null }))
+          const driverId = currentDriverSessionId()
+          const query = `projectId=${encodeURIComponent(selectedProjectId)}`
+            + (driverId === null ? '' : `&sessionId=${encodeURIComponent(driverId)}`)
+          const body = await requestJson(`${API.state}?${query}`, { method: 'GET', headers: { accept: 'application/json' } })
+          if (cancelled) return
+          if (body.ok !== true) {
+            diag.dataPhase = 'project-error'
+            setData(previous => ({ ...previous, phase: 'project-error', view: 'project', error: errorText(body) }))
+            return
+          }
+          const context = body.data?.context !== null && typeof body.data?.context === 'object'
+            ? body.data.context
+            : { driverSessionId: null, driverCwd: null, inlineChat: false }
+          const nextDriver = typeof context.driverSessionId === 'string' ? context.driverSessionId : null
+          // driver 变了（用户在原生会话间切换后再进主面板）：在请求返回前就清掉上一
+          // driver 的节点会话绑定，避免渲染旧 driver 的 ghost reference。
+          if (loadedDriverRef.current !== nextDriver) {
+            setTargets({})
+            setChatErrors({})
+            setOpeningNodeId(null)
+            openingRef.current = null
+            dispatchPanel({ type: 'deselect' })
+          }
+          loadedDriverRef.current = nextDriver
+          diag.dataPhase = 'ready'
+          setData(previous => ({
+            ...previous,
+            phase: 'ready',
+            view: 'project',
+            driverId: nextDriver,
+            project: body.data?.project ?? previous.project,
+            projects: previous.projects,
+            nodes: Array.isArray(body.data?.nodes) ? body.data.nodes : [],
+            edges: Array.isArray(body.data?.edges) ? body.data.edges : [],
+            plan: body.data?.plan ?? null,
+            context,
+            error: null,
+          }))
+        }
+        void load()
+        return () => { cancelled = true }
+      }, [panel.overlayOpen, selectedProjectId, reloadToken])
+
+      /** 打开一个项目（总览卡片点击 / 新建成功）。 */
+      const openProject = React.useCallback((projectId) => {
+        if (typeof projectId !== 'string' || projectId === '') return
+        selectedProjectRef.current = projectId
+        resumeProjectId = projectId
+        setSelectedProjectId(projectId)
+        setCreatingProject(false)
+        setCreateError(null)
+        dispatchPanel({ type: 'deselect' })
+        setData(previous => ({ ...previous, view: 'project', phase: 'project-loading', error: null }))
+      }, [])
+
+      /** 回到全局项目总览。 */
+      const backToProjects = React.useCallback(() => {
+        selectedProjectRef.current = null
+        resumeProjectId = null
+        setSelectedProjectId(null)
+        setCreatingProject(false)
+        setCreateError(null)
+        dispatchPanel({ type: 'deselect' })
+        setData(previous => ({
+          ...previous,
+          view: 'overview',
+          phase: 'overview',
+          project: null,
+          nodes: [],
+          edges: [],
+          plan: null,
+          error: null,
+        }))
+      }, [])
+
+      /** 新建项目：显式选择工作区目录，创建成功后直接进入项目。 */
+      const createProject = React.useCallback(async (input) => {
+        if (createBusy) return
+        setCreateBusy(true)
+        setCreateError(null)
+        try {
+          const body = await postJson(API.project, {
+            action: 'create',
+            name: input?.name,
+            cwd: input?.cwd,
+          })
+          if (body.ok !== true) {
+            setCreateError(errorText(body))
+            return
+          }
+          const created = body.data?.project
+          if (created === null || created === undefined || typeof created.id !== 'string') {
+            setCreateError('创建失败：响应缺少项目 id')
+            return
+          }
+          setCreatingProject(false)
+          openProject(created.id)
+          setReloadToken(value => value + 1)
+        } finally {
+          setCreateBusy(false)
+        }
+      }, [createBusy, openProject])
+
+      const startCreateProject = React.useCallback(() => {
+        setCreatingProject(true)
+        setCreateError(null)
+      }, [])
+
+      const cancelCreateProject = React.useCallback(() => {
+        if (createBusy) return
+        setCreatingProject(false)
+        setCreateError(null)
+      }, [createBusy])
 
       // 诊断镜像（只读调试快照；不写 console、不落盘）。
       React.useEffect(() => {
@@ -5114,8 +5543,25 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       }, [])
 
       /**
-       * 卡片/面板「对话」：选中节点 → 已有本 driver 的 chatSessionId 直接 retain（跳过请求），
-       * 否则 `POST session/open` 拿 child → 记 target（面板里的 PanelChatBody 负责 retain）。
+       * 画布可见反馈入口（Task 6d）：主面板 light DOM toast。重复文案用 nonce 重置计时，
+       * 保证连点同一个按钮也每次都能看到提示。
+       */
+      const showToast = React.useCallback((text) => {
+        const message = text === null || text === undefined ? '' : String(text).trim()
+        if (message === '') return
+        toastNonceRef.current += 1
+        diag.lastNotice = message
+        setToast({ text: message, nonce: toastNonceRef.current })
+      }, [])
+
+      /**
+       * 卡片/面板「对话」。
+       *
+       * - 有 on-screen 且属于项目工作区的 driver：走 session/open 后在悬浮面板内嵌原生 Chat；
+       * - 没有（全局总览/跨工作区）：先 `session/ensure` 准备项目工作区的驱动会话，再
+       *   创建节点子会话，并用宿主 `uiWorkspace.openSession(child)` 作为普通对话打开。
+       *
+       * 两种路径都复用节点已绑定的 child；只有 parent === driver 时才复用（spec 同款）。
        */
       const openNodeChat = React.useCallback((node) => {
         if (node === null || node === undefined || typeof node.id !== 'string') return
@@ -5123,11 +5569,12 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         dispatchPanel({ type: 'select', nodeId })
         if (targets[nodeId] !== undefined) return
         if (openingRef.current !== null) return
-        const driverId = data.driverId
         const project = data.project
-        if (driverId === null || project === null) return
+        if (project === null) return
+        const inline = data.context?.inlineChat === true && data.driverId !== null
+        const driverId = inline ? data.driverId : null
         // 复用路径：节点已经由本 driver 建过 continuable 子会话（host 判据同款）。
-        if (typeof node.chatSessionId === 'string' && node.chatSessionId !== ''
+        if (inline && typeof node.chatSessionId === 'string' && node.chatSessionId !== ''
           && node.chatParentSessionId === driverId) {
           setTargets(previous => ({ ...previous, [nodeId]: { parentSessionId: driverId, childSessionId: node.chatSessionId } }))
           return
@@ -5140,32 +5587,11 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           delete next[nodeId]
           return next
         })
-        const open = async () => {
-          const body = await postJson(API.sessionOpen, {
-            sessionId: driverId,
-            projectId: project.id,
-            nodeId,
-          }, OPEN_TIMEOUT_MS)
-          openingRef.current = null
-          setOpeningNodeId(null)
-          if (body.ok !== true) {
-            const message = errorText(body)
-            pushDiagError('session-open', message)
-            setChatErrors(previous => ({ ...previous, [nodeId]: message }))
-            return
-          }
-          const parentSessionId = typeof body.data?.parentSessionId === 'string' && body.data.parentSessionId !== ''
-            ? body.data.parentSessionId
-            : driverId
-          const childSessionId = typeof body.data?.childSessionId === 'string' ? body.data.childSessionId : ''
-          if (childSessionId === '') {
-            const message = 'session/open: 响应缺少 data.childSessionId'
-            pushDiagError('session-open', message)
-            setChatErrors(previous => ({ ...previous, [nodeId]: message }))
-            return
-          }
-          setTargets(previous => ({ ...previous, [nodeId]: { parentSessionId, childSessionId } }))
-          // 回填本地节点记录（后续再选同一节点可直接 retain，不用再发请求）。
+        const fail = (message) => {
+          pushDiagError('session-open', message)
+          setChatErrors(previous => ({ ...previous, [nodeId]: message }))
+        }
+        const applyChild = (parentSessionId, childSessionId) => {
           setData(previous => ({
             ...previous,
             nodes: previous.nodes.map(entry => entry.id === nodeId
@@ -5173,20 +5599,82 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
               : entry),
           }))
         }
-        void open()
-      }, [data.driverId, data.project, targets])
 
-      /**
-       * 画布可见反馈入口（Task 6d）：主面板 light DOM toast。重复文案用 nonce 重置计时，
-       * 保证连点同一个按钮也每次都能看到提示。
-       */
-      const showToast = React.useCallback((text) => {
-        const message = text === null || text === undefined ? '' : String(text).trim()
-        if (message === '') return
-        toastNonceRef.current += 1
-        diag.lastNotice = message
-        setToast({ text: message, nonce: toastNonceRef.current })
-      }, [])
+        const openInline = async () => {
+          const body = await postJson(API.sessionOpen, {
+            sessionId: driverId,
+            projectId: project.id,
+            nodeId,
+          }, OPEN_TIMEOUT_MS)
+          if (body.ok !== true) {
+            fail(errorText(body))
+            return
+          }
+          const parentSessionId = typeof body.data?.parentSessionId === 'string' && body.data.parentSessionId !== ''
+            ? body.data.parentSessionId
+            : driverId
+          const childSessionId = typeof body.data?.childSessionId === 'string' ? body.data.childSessionId : ''
+          if (childSessionId === '') {
+            fail('session/open: 响应缺少 data.childSessionId')
+            return
+          }
+          setTargets(previous => ({ ...previous, [nodeId]: { parentSessionId, childSessionId } }))
+          applyChild(parentSessionId, childSessionId)
+        }
+
+        const openAsConversation = async () => {
+          const ensured = await postJson(API.sessionEnsure, { projectId: project.id })
+          if (ensured.ok !== true) {
+            fail(errorText(ensured))
+            return
+          }
+          const driverSessionId = typeof ensured.data?.driverSessionId === 'string' ? ensured.data.driverSessionId : ''
+          if (driverSessionId === '') {
+            fail('session/ensure: 响应缺少 data.driverSessionId')
+            return
+          }
+          const body = await postJson(API.sessionOpen, {
+            sessionId: driverSessionId,
+            projectId: project.id,
+            nodeId,
+          }, OPEN_TIMEOUT_MS)
+          if (body.ok !== true) {
+            fail(errorText(body))
+            return
+          }
+          const parentSessionId = typeof body.data?.parentSessionId === 'string' && body.data.parentSessionId !== ''
+            ? body.data.parentSessionId
+            : driverSessionId
+          const childSessionId = typeof body.data?.childSessionId === 'string' ? body.data.childSessionId : ''
+          if (childSessionId === '') {
+            fail('session/open: 响应缺少 data.childSessionId')
+            return
+          }
+          applyChild(parentSessionId, childSessionId)
+          const workspace = uiWorkspaceService
+          if (workspace === null || workspace === undefined || typeof workspace.openSession !== 'function') {
+            fail('节点会话已创建，但当前没有可用的会话导航服务')
+            return
+          }
+          try {
+            workspace.openSession(childSessionId)
+            showToast(t('hub.chatOpened'))
+          } catch {
+            fail('节点会话已创建，但打开对话失败')
+          }
+        }
+
+        const open = async () => {
+          try {
+            if (inline) await openInline()
+            else await openAsConversation()
+          } finally {
+            openingRef.current = null
+            setOpeningNodeId(null)
+          }
+        }
+        void open()
+      }, [data.context, data.driverId, data.project, targets, showToast])
 
       const refresh = React.useCallback(() => {
         openingRef.current = null
@@ -5197,12 +5685,10 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       /** 计划审批（human-only）：批准 / 驳回当前 planVersion，成功后重读 state。 */
       const runPlanAction = React.useCallback(async (action, extra) => {
         const project = data.project
-        const driverId = data.driverId
-        if (project === null || driverId === null || approvalBusy) return
+        if (project === null || approvalBusy) return
         setApprovalBusy(true)
         try {
           const body = await postJson(API.action, {
-            sessionId: driverId,
             projectId: project.id,
             action,
             expectedVersion: Number.isInteger(project.planVersion) ? project.planVersion : undefined,
@@ -5219,7 +5705,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         } finally {
           setApprovalBusy(false)
         }
-      }, [data.project, data.driverId, approvalBusy, refresh, showToast])
+      }, [data.project, approvalBusy, refresh, showToast])
 
       // toast 自动消失（原型 `.overlay-notice` 类似；这里 2.6s，避免停留过久挡画布）。
       React.useEffect(() => {
@@ -5233,7 +5719,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const canvasProject = fixture === null ? data.project : fixture.project
       const canvasNodes = fixture === null ? data.nodes : fixture.nodes
       const canvasEdges = fixture === null ? data.edges : fixture.edges
-      const canvasResetKey = `${data.driverId ?? ''}:${data.project === null ? '' : data.project.id}:${String(reloadToken)}:${fixture === null ? 'live' : `perf-${String(fixture.count)}-${String(fixture.nonce)}`}`
+      const canvasResetKey = `${data.project === null ? '' : data.project.id}:${String(reloadToken)}:${fixture === null ? 'live' : `perf-${String(fixture.count)}-${String(fixture.nonce)}`}`
 
       // 适配是纯函数（shared `canvas-data.js` 的逐字内联副本）：换数据才重算，画布以 key 重挂载。
       const canvasGraph = React.useMemo(
@@ -5446,26 +5932,30 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       // 对话体保持 mounted（不 release），点 FAB `expand` 直接恢复，不重新 retain。
       const fabVisible = derived.fabVisible
       const nodes = data.nodes
-      // 有节点才挂载 shadow 画布；加载中 / 无项目 / 项目无节点显示空态（画布骨架不挂载）。
+      const inOverview = data.view === 'overview'
+      const counts = data.project === null ? null : countsOfNodes(data.nodes)
+      // 有节点才挂载 shadow 画布；项目加载中 / 无节点显示空态（画布骨架不挂载）。
       // fixture（显式调试开关下的 `orchestratorDebug.perf`）不依赖真实项目数据；有画布数据就挂载。
-      const canvasReady = (data.phase === 'ready' || fixture !== null) && canvasNodes.length > 0
+      const canvasReady = !inOverview && (data.phase === 'ready' || fixture !== null) && canvasNodes.length > 0
       const emptyPhase = data.phase === 'ready' ? 'no-nodes' : data.phase
-      const emptyTitle = data.phase === 'loading' ? '读取编排项目…'
-        : data.phase === 'error' ? '读取失败'
-          : data.phase === 'empty' ? '当前工作区还没有编排项目'
-            : data.phase === 'idle' ? '准备中…'
-              : `项目「${data.project === null ? '未命名' : data.project.name}」还没有节点`
-      const emptyText = data.phase === 'loading' ? '正在读取当前工作区的编排项目与节点。'
-        : data.phase === 'error' ? data.error ?? '未知错误'
-          : data.phase === 'empty' ? '让 agent 用 orch_project 创建项目（action:create），或点「刷新」重读。'
-            : data.phase === 'idle' ? '切换到编排台后读取项目。'
-              : '让 agent 用 orch_node 建根节点（kind:project，parentId:null），或点「刷新」重读。'
-      const emptyRefresh = data.phase === 'error' || data.phase === 'empty' || data.phase === 'ready'
+      const emptyTitle = data.phase === 'loading' || data.phase === 'project-loading' ? '读取编排项目…'
+        : data.phase === 'error' || data.phase === 'project-error' ? '读取失败'
+          : data.phase === 'idle' ? '准备中…'
+            : `项目「${data.project === null ? '未命名' : data.project.name}」还没有节点`
+      const emptyText = data.phase === 'loading' || data.phase === 'project-loading'
+        ? '正在读取项目与节点。'
+        : data.phase === 'error' || data.phase === 'project-error'
+          ? data.error ?? '未知错误'
+          : data.phase === 'idle'
+            ? '切换到编排台后读取项目。'
+            : '让 agent 用 orch_plan 提交计划，或点「刷新」重读。'
+      const emptyRefresh = data.phase === 'project-error' || data.phase === 'project-loading' || data.phase === 'ready'
 
       return h('div', {
         className: 'orch-main',
         'data-orch-surface': PANEL_SURFACE,
         'data-surface': PANEL_SURFACE,
+        'data-orch-view': data.view,
         // Task 6e/6g：macOS Desktop 的窗口拖动区（Electron `-webkit-app-region:drag`）来自页头
         // `[data-window-drag]` 行；本主面板在 `#root` 内、盖住了这些行，但**窗口区域不是按
         // 绘制层级裁剪的**，所以页头矩形会继续吞掉画布顶部（项目卡四个按钮中心）的鼠标事件，
@@ -5476,58 +5966,80 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         'aria-label': '编排台',
       },
       h('style', null, OVERLAY_CSS),
-      canvasReady
-        ? h(PrototypeCanvasSurface, {
-          key: canvasResetKey,
-          data: canvasGraph,
-          selectedNodeId: fixture === null ? panel.selectedNodeId : null,
-          panelVisible,
-          apiRef: canvasApiRef,
-          onSelect: (nodeId) => { selectNodeById(nodeId) },
-          onOpenChat: openNodeChatById,
-          onOpenDetail: (nodeId) => { selectNodeById(nodeId, 'detail') },
-          // 画布点空白 → reducer `deselect`（清空选中并关闭面板；Task 5 已有逻辑）。
-          onDeselect: () => { dispatchPanel({ type: 'deselect' }) },
-          onCloseOverlay: () => { exitToConversation() },
-          onRefresh: refresh,
-          onNotice: showToast,
-        })
-        : h(CanvasEmptyState, {
-          phase: emptyPhase,
-          detail: { title: emptyTitle, text: emptyText, refresh: emptyRefresh },
-          onRefresh: refresh,
-        }),
-      h(ChatFab, {
-        visible: fabVisible,
-        expanded: !panelHidden,
-        buttonRef: fabRef,
-        alert: Array.isArray(data.nodes) && data.nodes.some((node) => node !== null && typeof node === 'object' && node.status === 'awaiting-human'),
-        onExpand: () => dispatchPanel({ type: 'expand' }),
-      }),
-      h(ChatPanel, {
-        panel,
-        panelHidden,
-        selectedNode,
-        nodes,
-        edges: data.edges,
-        driverId: data.driverId,
+      h(OrchestratorBar, {
+        view: data.view,
         project: data.project,
-        plan: data.plan,
-        approvalBusy,
-        onApprovePlan: () => { void runPlanAction('approve-plan') },
-        onRejectPlan: (reason) => { void runPlanAction('reject-plan', { reason }) },
-        target: selectedTarget,
-        opening: selectedOpening ? panel.selectedNodeId : null,
-        error: selectedError,
-        sessions,
-        SessionProvider,
-        renderFactorySlot,
-        panelRef,
-        onSetTab: (tab) => dispatchPanel({ type: 'set-tab', tab }),
-        // 头部唯一按钮 = 缩小（`collapse`）：面板隐藏 + FAB，不 release；只有离开主面板才 release。
-        onCollapse: () => dispatchPanel({ type: 'collapse' }),
-        onOpenChat: () => { if (selectedNode !== null) openNodeChat(selectedNode) },
+        counts,
+        creating: creatingProject,
+        onBack: backToProjects,
+        onRefresh: refresh,
       }),
+      inOverview
+        ? h(ProjectHub, {
+          data,
+          creating: creatingProject,
+          createBusy,
+          createError,
+          onStartCreate: startCreateProject,
+          onCancelCreate: cancelCreateProject,
+          onCreate: createProject,
+          onOpenProject: openProject,
+          onRefresh: refresh,
+        })
+        : h('div', { className: 'orch-body', 'data-orch-view': 'project' },
+          canvasReady
+            ? h(PrototypeCanvasSurface, {
+              key: canvasResetKey,
+              data: canvasGraph,
+              selectedNodeId: fixture === null ? panel.selectedNodeId : null,
+              panelVisible,
+              apiRef: canvasApiRef,
+              onSelect: (nodeId) => { selectNodeById(nodeId) },
+              onOpenChat: openNodeChatById,
+              onOpenDetail: (nodeId) => { selectNodeById(nodeId, 'detail') },
+              // 画布点空白 → reducer `deselect`（清空选中并关闭面板；Task 5 已有逻辑）。
+              onDeselect: () => { dispatchPanel({ type: 'deselect' }) },
+              onCloseOverlay: () => { exitToConversation() },
+              onRefresh: refresh,
+              onNotice: showToast,
+            })
+            : h(CanvasEmptyState, {
+              phase: emptyPhase,
+              detail: { title: emptyTitle, text: emptyText, refresh: emptyRefresh },
+              onRefresh: refresh,
+            }),
+          h(ChatFab, {
+            visible: fabVisible,
+            expanded: !panelHidden,
+            buttonRef: fabRef,
+            alert: Array.isArray(data.nodes) && data.nodes.some((node) => node !== null && typeof node === 'object' && node.status === 'awaiting-human'),
+            onExpand: () => dispatchPanel({ type: 'expand' }),
+          }),
+          h(ChatPanel, {
+            panel,
+            panelHidden,
+            selectedNode,
+            nodes,
+            edges: data.edges,
+            driverId: data.driverId,
+            project: data.project,
+            plan: data.plan,
+            approvalBusy,
+            inlineChat: data.context?.inlineChat === true,
+            onApprovePlan: () => { void runPlanAction('approve-plan') },
+            onRejectPlan: (reason) => { void runPlanAction('reject-plan', { reason }) },
+            target: selectedTarget,
+            opening: selectedOpening ? panel.selectedNodeId : null,
+            error: selectedError,
+            sessions,
+            SessionProvider,
+            renderFactorySlot,
+            panelRef,
+            onSetTab: (tab) => dispatchPanel({ type: 'set-tab', tab }),
+            // 头部唯一按钮 = 缩小（`collapse`）：面板隐藏 + FAB，不 release；只有离开主面板才 release。
+            onCollapse: () => dispatchPanel({ type: 'collapse' }),
+            onOpenChat: () => { if (selectedNode !== null) openNodeChat(selectedNode) },
+          })),
       // 画布反馈 toast：light DOM + 固定底部居中 + z-index 高于面板（原型 `.overlay-notice` 同款
       // 位置，但不再受 shadow 层叠/面板遮挡）。`role=status` 让读屏也能读到。
       toast === null
@@ -5543,6 +6055,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           role: 'status',
           'aria-live': 'polite',
         }, toast.text))
+
     }
 
     /**
@@ -6011,13 +6524,82 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-toast[data-theme="dark"]{background:#1f2125;border-color:#3a3e45;color:#a1a7ae;
   box-shadow:0 8px 16px rgba(0,0,0,.4),0 24px 48px rgba(0,0,0,.5)}
 @keyframes orch-toast-in{from{opacity:0;transform:translateX(-50%) translateY(6px)}to{opacity:1;transform:translateX(-50%) translateY(0)}}
-@media (prefers-reduced-motion:reduce){.orch-panel{transition:none}.orch-toast{animation:none}}`
+@media (prefers-reduced-motion:reduce){.orch-panel{transition:none}.orch-toast{animation:none}}
+/* ── P2.5 全局项目总览 / 顶栏 ───────────────────────────────────────── */
+.orch-head{flex:none;height:46px;display:flex;align-items:center;gap:12px;padding:0 16px;
+  border-bottom:1px solid var(--orch-border);background:var(--orch-surface);z-index:3}
+.orch-head-back{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border-radius:7px;
+  border:1px solid var(--orch-border);background:var(--orch-bg);color:var(--orch-text-2);
+  font:inherit;font-size:11px;cursor:pointer;white-space:nowrap}
+.orch-head-back:hover{color:var(--orch-text);border-color:var(--orch-border-strong)}
+.orch-head-title{min-width:0;flex:1;display:flex;flex-direction:column;gap:1px}
+.orch-head-title strong{font-size:13px;font-weight:650;line-height:17px;color:var(--orch-text);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.orch-head-title span{font-size:10.5px;line-height:14px;color:var(--orch-text-3);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.orch-head-actions{flex:none;display:flex;align-items:center;gap:8px}
+.orch-head-counts{font-size:10.5px;color:var(--orch-text-3);white-space:nowrap}
+.orch-body{position:relative;flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+.orch-body .orch-panel{top:16px;bottom:16px}
+.orch-body .orch-fab{bottom:20px}
+.orch-hub{flex:1 1 auto;min-height:0;overflow:auto;padding:22px 28px 48px;display:flex;flex-direction:column;gap:20px}
+.orch-hub::-webkit-scrollbar{width:9px}
+.orch-hub::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--orch-text) 16%,transparent);border-radius:9px}
+.orch-hub-lead{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;flex-wrap:wrap}
+.orch-hub-lead-text h2{margin:0;font-size:19px;line-height:26px;font-weight:680;letter-spacing:-.01em;color:var(--orch-text)}
+.orch-hub-lead-text p{margin:3px 0 0;font-size:12px;line-height:18px;color:var(--orch-text-2)}
+.orch-hub-actions{display:flex;align-items:center;gap:8px}
+.orch-btn-primary{background:var(--orch-accent);border-color:var(--orch-accent);color:#fff}
+.orch-btn-primary:hover{filter:brightness(1.04);color:#fff;border-color:var(--orch-accent)}
+.orch-create{display:flex;flex-direction:column;gap:12px;padding:16px;border:1px solid var(--orch-border);
+  border-radius:12px;background:var(--orch-surface);box-shadow:0 6px 20px rgba(16,24,40,.05);max-width:620px}
+.orch-create-title{font-size:13px;font-weight:650;color:var(--orch-text)}
+.orch-field{display:flex;flex-direction:column;gap:5px}
+.orch-field label{font-size:10.5px;font-weight:600;color:var(--orch-text-3)}
+.orch-field input,.orch-field select{height:30px;border:1px solid var(--orch-border);border-radius:7px;
+  background:var(--orch-bg);color:var(--orch-text);font:inherit;font-size:12px;padding:0 9px;outline:none;min-width:0}
+.orch-field input:focus,.orch-field select:focus{border-color:var(--orch-accent)}
+.orch-create-actions{display:flex;align-items:center;gap:8px}
+.orch-form-error{font-size:11.5px;line-height:1.6;color:var(--orch-red);padding:6px 8px;border-radius:6px;
+  background:var(--orch-red-soft);overflow-wrap:anywhere}
+.orch-hub-state{flex:1;min-height:280px;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:8px;padding:40px 24px;text-align:center;font-size:12px;line-height:1.7;color:var(--orch-text-2);
+  border:1px dashed var(--orch-border);border-radius:12px;background:color-mix(in srgb,var(--orch-surface) 55%,transparent)}
+.orch-hub-state strong{font-size:13.5px;font-weight:650;color:var(--orch-text)}
+.orch-workspace-group{display:flex;flex-direction:column;gap:9px}
+.orch-workspace-head{display:flex;align-items:baseline;gap:9px;min-width:0}
+.orch-workspace-head strong{font-size:12px;font-weight:650;color:var(--orch-text);white-space:nowrap}
+.orch-workspace-head code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;
+  color:var(--orch-text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.orch-project-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px}
+.orch-project-card{display:flex;flex-direction:column;gap:8px;text-align:left;padding:13px 14px;border-radius:11px;
+  border:1px solid var(--orch-border);background:var(--orch-surface);color:var(--orch-text);font:inherit;
+  cursor:pointer;min-width:0;transition:border-color .14s,box-shadow .14s,transform .14s}
+.orch-project-card:hover{border-color:var(--orch-border-strong);box-shadow:0 8px 22px rgba(16,24,40,.07);transform:translateY(-1px)}
+.orch-project-card:focus-visible{outline:2px solid var(--orch-accent);outline-offset:2px}
+.orch-project-top{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
+.orch-project-top strong{font-size:13px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.orch-project-path{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;line-height:15px;
+  color:var(--orch-text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.orch-project-stats{display:flex;align-items:center;gap:13px;font-size:10.5px;color:var(--orch-text-3);white-space:nowrap;flex-wrap:wrap}
+.orch-project-stats b{font-size:13px;font-weight:650;color:var(--orch-text-2);font-variant-numeric:tabular-nums;margin-right:3px}
+.orch-project-stats .is-alert b{color:var(--orch-amber)}
+.orch-project-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:8px;
+  border-top:1px solid var(--orch-border);font-size:10px;color:var(--orch-text-3);white-space:nowrap}
+`
 
     return {
       // 只依赖画布必需的服务；`uiSession` 可能晚就绪，用 ctx.inject 等它（官方 ui-subagent 同款）。
       inject: ['slots', 'sessions'],
       apply(ctx) {
         sessions = ctx.get('sessions')
+
+        // 全局编排台：节点会话没有可嵌入的 on-screen driver 时，用宿主的
+        // `uiWorkspace.openSession(childSessionId)` 把它作为普通对话打开。
+        ctx.inject(['uiWorkspace'], (scope) => scope.effect(() => {
+          uiWorkspaceService = scope.uiWorkspace
+          return () => { uiWorkspaceService = undefined }
+        }, 'orchestrator: uiWorkspace reference'))
 
         ctx.inject(['uiSession'], (scope) => scope.effect(() => {
           uiSessionService = scope.uiSession

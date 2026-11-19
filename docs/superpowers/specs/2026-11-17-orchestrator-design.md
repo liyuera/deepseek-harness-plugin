@@ -1027,7 +1027,7 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 
 ### 11.1 注册与占位
 
-> **v0.5 实现备注**：P1 实际交付把入口移到 `sidebar.panellist` 主面板行、画布承载在 `main` keyed panel（`getSurface().surface === 'main.panel'`），不再用 `shell.overlay`；原型与本节保留 overlay 形态作为交互/视觉参照，冲突以 P1 实现与 §11.18 为准。
+> **v0.5 / P2.5 实现备注**：P1 实际交付把入口移到 `sidebar.panellist` 主面板行、画布承载在 `main` keyed panel（`getSurface().surface === 'main.panel'`），不再用 `shell.overlay`；P2.5 进一步把入口与项目数据全局化（不要求先打开工作区会话），见 §11.19。原型与本节保留 overlay 形态作为交互/视觉参照，冲突以 P1 实现、§11.18 与 §11.19 为准。
 
 - **画布**：注册 `shell.overlay`（`kind:'list'`、root 作用域、additive），id `orchestrator.canvas`、order 200；画布根 `position:fixed; inset:0; z-index:1000`、背景 `--dsw-alias-bg-base`，根节点带 `data-surface="shell.overlay"`。`children` 必须声明 `{'orchestrator.chat.conversation': {kind:'single', scope:'session'}}` 才能注入 `SessionProvider`/`renderSlot`（§10.4）。
 - **入口**：注册 `sidebar.footer.action`（list/root），id `orchestrator.entry`、order 40、label「编排台」（窄 rail 只显示图标）；点击开关覆盖层。
@@ -1351,6 +1351,38 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 7. **DX/AX 契约**：`getSurface()` 增 `depthGuides:false`、`strongReminder:true`；`getPanel()` 不变；新增 `getReminders()` 返回 `{waiting:[{id,title,reason}], stalled:[{id,title}], bannerVisible}`；`getNodes()` 增 `cat/stalled/attempts/lastFail`；`getNodeState()` 增 `kind/cat`；`state()` 带 `reminders`。
 8. **测试断言**：画布不得存在 `.colguide/.collabel`；有 `awaiting-human` 节点时 `#humanBanner` 可见且 `role=alert`；选中待人工节点时 `#cpAlert` 可见且非空；`page-detail` 类停滞节点卡片含 `停滞 20m` 与 `上次：`。
 9. **已知取舍**：横幅在默认桌面宽度下浮在画布上方，窄窗（<1024）缩成一行或与项目卡分列（见 11.15 断点）；实现时若与搜索/筛选重叠，优先下移横幅而不是隐藏；强提醒不是模态，不阻断画布操作。
+
+### 11.19 P2.5 全局项目总览（入口/数据面修订，取代 11.1 的「必须先有驱动会话」隐含前提）
+
+**背景**：P1/P2 的编排台虽然注册在公共 `sidebar.panellist`，但数据流先读 on-screen 会话 id、再按该会话 workspace 找项目，导致「入口在公共区、进入项目却必须先打开某个工作区会话」。P2.5 把编排台改成与工作区会话解耦的全局面。
+
+**冻结交互**：
+
+1. **入口**：仍是 `sidebar.panellist` 的 `orchestrator` 行（order 11，紧跟「自动化任务」）；可在任意会话或无会话时点击。
+2. **项目总览（默认视图）**：进入后先显示 `ProjectHub`——按 host 注册的 workspace 分组列出所有项目；每张项目卡显示名称/路径/节点数/完成数/待人工数/计划版本/更新时间/项目状态。不自动打开上次项目；`resumeProjectId` 仅在「节点对话跳去普通会话再回编排台」时恢复同一项目，应用重启或点「全部项目」后失效。
+3. **新建项目**：顶栏/总览的「新建项目」打开表单，必须显式选择一个 host 已注册工作区（`cwd`）并填名称；`POST /api/orchestrator/project {action:'create',name,cwd}`。不提供任意目录输入。
+4. **项目视图**：顶部面包屑 `← 全部项目` + 项目名称 + cwd + 节点统计 + 刷新；下方沿用 P1 画布、悬浮面板、详情、审批面。切换项目必须经总览（或新建成功直接进入）。
+5. **节点对话**：
+   - 若当前 on-screen 会话属于项目 workspace：保留 P1/P2 的悬浮面板内嵌原生 Chat（`session/open` + `SessionProvider`）；
+   - 否则（无会话/跨工作区）：`session/ensure` 为项目 workspace 准备/复用普通 driver 会话，再 `session/open` 创建/复用节点子会话，最后用宿主 `uiWorkspace.openSession(childSessionId)` 作为普通对话打开；返回编排台恢复同一项目。
+6. **视觉**：顶栏 46px，使用 `--dsw-alias-*` 宿主 token；总览按工作区分组、项目卡两列以上网格；不改变 §11.0 冻结的画布/面板视觉。
+
+**数据/权限修订**：
+
+- `GET /api/orchestrator/projects`：全局项目列表 + 工作区列表（id/path/title/sessionCount）。
+- `GET /api/orchestrator/state`：`sessionId` 变为可选，只决定 `context.inlineChat`；项目本身全局可读。
+- `POST /api/orchestrator/project`：新建支持显式 `cwd`；`POST /api/orchestrator/action`（批准/驳回）全局可调用；`POST /api/orchestrator/node` 全局。
+- `POST /api/orchestrator/session/open` 仍要求 live driver 且 `header.cwd === project.cwd`；新增 `POST /api/orchestrator/session/ensure {projectId} → {driverSessionId}`，由 host 复用项目 workspace 的 live 会话，或通过 `sessionController.create` 创建一个普通会话作为 driver。
+- 项目/节点/审批不再按请求方 session workspace 过滤；通道仍由宿主 carrier 做认证与 Host/Origin/peer 围栏。
+
+**验收断言**：
+
+- 不打开任何会话点「编排台」能出现项目总览，且列出全部 workspace 的项目；
+- 点卡片进入画布、点「全部项目」返回、刷新不丢项目；
+- 无会话时可新建项目并进入；
+- 无会话/跨工作区时点节点「对话」能打开节点子会话的普通对话，返回编排台恢复项目；
+- 批准计划不需要 driver 会话；
+- 有同 workspace on-screen 会话时仍能内嵌原生 Chat。
 
 ## 12. 数据存储
 

@@ -1,13 +1,13 @@
 # 编排台 P2 人工验收清单（计划闭环）
 
 > 版本：P2（spec v0.5.0）· 参考设计：`docs/superpowers/specs/2026-11-17-orchestrator-design.md` §6/§7/§8.10/§13 · 原型：`docs/superpowers/mocks/orchestrator-ui.html` v0.5.0
-> 自动化已绿：`cd orchestrator && npm test`（197/197）。本清单只列必须在真机 GUI 上人工看/点的项。
+> 自动化已绿：`cd orchestrator && npm test`（202/202；P2.5 全局总览已合入）。本清单只列必须在真机 GUI 上人工看/点的项。
 
 ## 0. 前置
 
 - [ ] **0.1 重启 DSH**：P2 host 新增 `orch_scan` / `orch_plan` 工具与 `POST /api/orchestrator/action` 路由；host 只在启动时装配，必须退出重开，不能只刷新页面。
 - [ ] **0.2 确认插件已安装**（link: 安装即可，无需重新 add）。
-- [ ] **0.3 打开一个工作区会话 → 左栏「编排台」**，确认 P1 画布/面板仍正常。
+- [ ] **0.3 左栏「编排台」**（P2.5 起不需要先打开工作区会话），确认项目总览/画布/面板正常。
 
 ## 1. `orch_scan` 工作区画像
 
@@ -33,7 +33,7 @@
 
 ## 4. 回归/边界
 
-- [ ] **4.1** 跨工作区会话看不到/批不了项目（`unknown-project`/403）。
+- [ ] **4.1** P2.5 起项目/审批是全局面：跨工作区会话也能列出/打开/审批项目；但 `session/open` 仍只接受属于项目 workspace 的 live driver（跨工作区时走 `session/ensure`，不应 403 到 UI）。
 - [ ] **4.2** `orch_plan` 校验失败后旧图/旧门禁不被破坏。
 - [ ] **4.3** P1 旧数据（旧 kind）仍能打开/画布显示；P2 新计划只接受 v0.5 组合（旧 kind 在计划里报 V15）。
 - [ ] **4.4** 无执行引擎：批准后没有节点自动运行/派发（P3 才接调度器），这是预期。

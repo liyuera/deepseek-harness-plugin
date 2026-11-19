@@ -1,8 +1,8 @@
-# 编排台 DETAIL（P1 画布 + P2 计划闭环）
+# 编排台 DETAIL（P1 画布 + P2 计划闭环 + P2.5 全局总览）
 
 > 面向实现者/评审者。用户入口、安装与限制见 [README.md](README.md)；冻结设计见
 > `docs/superpowers/specs/2026-11-17-orchestrator-design.md` v0.5.0；验收清单见
-> `docs/superpowers/plans/2026-11-18-orchestrator-p1-acceptance.md`（P1）、`docs/superpowers/plans/2026-11-18-orchestrator-p2-acceptance.md`（P2）。
+> `docs/superpowers/plans/2026-11-18-orchestrator-p1-acceptance.md`（P1）、`docs/superpowers/plans/2026-11-18-orchestrator-p2-acceptance.md`（P2）、`docs/superpowers/plans/2026-11-19-orchestrator-global-hub-acceptance.md`（P2.5）。
 
 ## 1. 半边与模块
 
@@ -10,14 +10,14 @@
 
 | 模块 | 职责 | 关键约束 |
 | --- | --- | --- |
-| `index.js` | 装配：`inject ['tools','connection','agents','subagents']` → `storageDomain`+`agents` 子注入 → 开域 → store → 五个工具 → 五条 `connection.fetch` 路由 → 节点会话服务 → `session/open` | 可选服务缺席只降级（warn）不拖挂 `apply`；卸载先摘路由再关域 |
+| `index.js` | 装配：`inject ['tools','connection','agents','subagents']` → `storageDomain`+`agents` 子注入 → 开域 → store → 五个工具 → **七条** `connection.fetch` 路由 → 节点会话服务 → `session/open` / `session/ensure` | 可选服务缺席只降级（warn）不拖挂 `apply`；卸载先摘路由再关域；`ensureDriver` 用 `workspaceRegistry` + `sessionController` 为无会话的项目工作区准备普通 driver |
 | `src/host/domain.js` | 类型/状态/边类型常量、`PROJECT/NODE/EDGE_SCHEMA.parse`、`validateGraph`（唯一根、父子环、跨项目、依赖环）、`stripChatSessionFields` | 纯逻辑，不 import `@deepseek-ai/*` |
 | `src/host/domain-schema.js` | storageDomain 的 zod 声明：`orchestrator` v1，表 `projects/nodes/edges/meta` | 用 `z.looseObject` 让持久值原样返回；不静态 import zod（Electron-as-node 校验用注入） |
 | `src/host/domain-open.js` | 域生命周期：单飞打开、`already-open` 10×100ms 重试、per-fiber 缓存、幂等关闭 | 重载竞争时旧 fiber 关闭 vs 新 fiber 打开 |
 | `src/host/store.js` | 唯一 writer：storageDomain 适配、写队列串行化、项目/节点/边 CRUD、整图校验、`chat*` 会话字段写入 | `entries()` 单次迭代器必须立即物化；读→校验→写整体留在队列 |
 | `src/host/tools.js` | `orch_project` / `orch_node` / `orch_status` / `orch_scan` / `orch_plan` 定义与纯 handler | 工作区来自 `exec.agent.session.header.cwd`；未知参数/字段自行拒绝（宿主普通注册不预校验）；`chatSessionId/chatParentSessionId/chatSandboxPinned` 从节点写入口剥离 |
 | `src/host/plan.js` | P2 计划服务：工作区画像、v0.5 计划校验/落库、planVersion、`sys:plan-approval-v*` 门禁、approve/reject 状态机 | 审批动作 human-only；校验失败零写入；merge 模式 |
-| `src/host/routes.js` | `makeRouteHandlers`（纯 handler）+ `registerChannelRoutes`（官方 `/api` exact 路由） | JSON object only、≤64KiB；静态错误文本；payload 级 session→workspace 归属校验 |
+| `src/host/routes.js` | `makeRouteHandlers`（纯 handler）+ `registerChannelRoutes`（官方 `/api` exact 路由） | JSON object only、≤64KiB；静态错误文本；P2.5 起项目/节点/审批全局可读写，只有 `session/open` 做 driver→workspace 校验 |
 | `src/host/sessions.js` | `createNodeSessionService(...).openForNode`：driver 必须是 live agent；已有 `chatSessionId` 且 parent 匹配则复用；否则 `subagents.startActivation`（provider `spawn`、label `orch-node`、永不过期 signal、prompt 只回 READY）→ 等 child 进 live registry → `session.append('sandbox/mode',{mode:'workspace-write'})` → 落库；并发同 driver+节点用 in-flight map 串行化 | 创建后立即 pin（首轮 confined call 之前），结果 forever 落库（true/false，旧记录 null）；复用分支不硬编码 true；容量错误 409、结构错误 500 |
 
 ### 1.2 client（浏览器）
@@ -29,38 +29,43 @@
 | 常量/元数据 | `PANEL_SURFACE='main.panel'`、`PANEL_KEY/PANEL_ROW`、`KIND_META/STATUS_META/ICONS`、`API` 路径、超时（读 20s / session-open 150s） |
 | 纯逻辑内联副本 | `panel-state`（`reducePanelInlined/derivePanelVisibilityInlined`）、`panel-surface`（`returnToConversation`）、`canvas-data`（adapt/badges）、`ax`（roving/aria/替代文本）、`detail`（`buildDetailModel`）、`dx`（`createOrchestratorUI`）、`i18n`（zh/en 字典）、`permission-ui`（权限选择器识别）——与 `src/shared/*` 逐字一致，有防漂移测试 |
 | shadow 画布引擎 | 原型 v0.4 的 stage 结构/CSS（`PROTOTYPE_CANVAS_CSS/STAGE`）→ `#viewport/#world/#nodes/#edges`、小地图、图例、菜单、快捷键浮层、announcer、awaiting-human 强提醒横幅；布局 `computeLayout`（列=深度、X 352、Y 26、实测卡高）；zoom tier、关系高亮、命中/淡化、拖拽、折叠、搜索/筛选、fit/focus |
-| React 主面板 | `MainPanelRoot`：数据读取、面板状态机、toast、悬浮面板/FAB、权限 chip、快捷键、DX 注册、locale/theme 订阅 |
-| React 悬浮面板 | `ChatPanel`（404 外壳、tabs、头部、`data-native-chat`）、`PanelChatBody`（`sessions.retain` + `SessionProvider` + `renderFactorySlot('conversation.content',{variant:'embedded'})`）、`NodeDetail`（只读详情 + P2 计划审批面 `PlanApproval`） |
+| React 主面板 | `MainPanelRoot`：全局项目总览/项目画布两视图（P2.5）、面板状态机、toast、悬浮面板/FAB、权限 chip、快捷键、DX 注册、locale/theme 订阅 |
+| 全局总览 | `OrchestratorBar`（顶栏）、`ProjectHub`（按工作区分组）、`NewProjectForm`（workspace + 名称）、`projectCounts/groupProjects` |
+| React 悬浮面板 | `ChatPanel`（404 外壳、tabs、头部、`data-native-chat`）、`PanelChatBody`（`sessions.retain` + `SessionProvider` + `renderFactorySlot('conversation.content',{variant:'embedded'})`）、`NodeDetail`（只读详情 + P2 计划审批面 `PlanApproval`）；无内嵌资格时改用 `uiWorkspace.openSession(child)` |
 
 ## 2. 数据流
 
 ```
-用户点左栏「编排台」
+用户点左栏「编排台」（任何会话 / 无会话均可）
         │  shell: layout.selectPanel('orchestrator')
         ▼
 main 槽 keyed entry（key=orchestrator）挂载 MainPanelRoot
         │
-        ├─ currentDriverSessionId() ── uiSession / 当前 on-screen 会话
-        │        │
-        │        ├─ POST /api/orchestrator/project {action:'list'}   → 项目列表
-        │        └─ GET  /api/orchestrator/state?sessionId&projectId → {project,nodes,edges}
+        ├─ GET /api/orchestrator/projects
+        │      → {projects:[{...project,counts}], workspaces}
         │
-        ├─ adaptCanvasGraph({project,nodes,edges})  → 原型节点/边形状
-        ├─ shadow 引擎 setData → computeLayout → 量高（2–3 轮）→ 渲染 → fit
+        ▼ 全局项目总览（按 workspace cwd 分组；不自动打开上次项目）
+        │  点项目卡片 / 新建成功
+        ▼
+GET /api/orchestrator/state?projectId=[&sessionId]
+        │      → {project,nodes,edges,plan,context:{inlineChat,driverSessionId}}
+        ├─ adaptCanvasGraph(...) → shadow 引擎 setData → 布局 → 渲染 → fit
         │
 用户动作（选中/折叠/搜索/缩放/拖拽）── 只改内存/视图（不写库）
         │
-        ├─ 单击卡片 → 选中 → data-selected / data-rel 三轴 + 关系高亮
-        ├─ 双击 / 「对话」→ openNodeChat(node)
-        │        └─ POST /api/orchestrator/session/open {sessionId,projectId,nodeId}
-        │              → host: 复用或 startActivation + pin + 落库
-        │              → sessions.retain(SubagentAddress) → SessionProvider → 原生 Chat
-        ├─ 「详情」→ buildDetailModel(node, edges, driverId) → 只读详情；sys:plan-approval-v* 显示计划审批面
-        ├─ 收起 → FAB（面板 mounted、不 release）；O 切换；Esc 级联
-        └─ 返回对话 / 关闭 → exitToConversation() → layout.selectPanel(null) + release
+        ├─ 单击卡片 → 选中 → 三轴 + 关系高亮
+        ├─ 双击 /「对话」→ openNodeChat(node)
+        │      ├─ context.inlineChat=true：POST session/open {sessionId,projectId,nodeId}
+        │      │    → sessions.retain + SessionProvider → 悬浮面板内嵌原生 Chat
+        │      └─ 否则：POST session/ensure {projectId} → driverSessionId
+        │           → POST session/open {sessionId:driverSessionId,...}
+        │           → uiWorkspace.openSession(childSessionId)（普通对话）
+        ├─ 「详情」→ buildDetailModel(...) → sys:plan-approval-v* 显示审批面
+        ├─ 新建项目 → POST /api/orchestrator/project {action:'create',name,cwd}
+        └─ 「← 全部项目」→ 总览；返回对话 → layout.selectPanel(null) + release
 ```
 
-写库只发生在 host 工具路径（agent 调 `orch_project/orch_node`），client 不直接写图；P2 起 client 写动作走 `POST /api/orchestrator/action`（见 §6）。
+写库只发生在 host 工具路径（agent 调 `orch_project/orch_node`）与 P2 审批/新建 action；client 不直接写节点图。
 
 ## 3. 存储域
 
@@ -104,25 +109,28 @@ spec §11.16 的 `orchestrator:selection/panel/theme` CustomEvent **P1 未实现
 ### 5.2 host 安全边界
 
 - **通道**：官方 `connection.fetch`，路径以 `/api` 开头、`requestBody:'buffered'`、返回 WHATWG `Response`；宿主 carrier 已完成认证 cookie / Host / Origin / peer admission（P0-3 实测裸 curl 401、跨站 403）。**不自建 webServer 路由**（P0 dev 路由已删）。
-- **归属校验**：请求 payload 的 `sessionId` 必须是 live agent（`agents.get`），其 `header.cwd` 必须等于项目的 `cwd`；`state` 同时校验 `projectId` 属于该 cwd；`session/open` 还校验 driver→child 父子关系。失败返回 403/404 静态文案。
+- **全局面（P2.5）**：`projects/state/project/node/action` 不再按请求方 session 的 workspace 过滤——编排台是公共功能；项目查找只按 `projectId`，错误统一静态 404。`state` 的 `sessionId` 可选，仅用于 `context.inlineChat`。
+- **会话必需面**：`session/open` 仍要求 live driver（`agents.get`），其 `header.cwd` 必须等于项目 `cwd`；`session/ensure` 只接受项目 `projectId`（不接收任意路径），返回 driver id；driver 由 `ensureDriver` 取项目工作区现有 live 会话或通过 `sessionController.create` 创建普通会话。
 - **请求体**：JSON object only、≤64KiB；错误静态化（`invalid-body/body-too-large/internal-error` + 固定中文消息），宿主/存储异常文本不出网。
 - **沙箱**：节点会话创建后立即 pin `workspace-write`（两段式：等 child live 后 `session.append('sandbox/mode')`）；`chatSandboxPinned` 落库，UI 显示「权限：工作区内修改（编排台固定）」并隐藏原生权限选择器。
 - **工具写面**：`workspace` 只从 `exec.agent` 取，不信任参数；跨工作区 id 猜不到就读不到；`chat*` 字段不可由工具写。
 - **日志**：只打错误级别与静态 code/stage，不打印存储内容/请求 body/会话 id。
 
-### 5.3 路由一览（P1 + P2）
+### 5.3 路由一览（P2.5）
 
 | 方法/路径 | body/query | 返回 |
 | --- | --- | --- |
-| `GET /api/orchestrator/state` | `?sessionId=&projectId=` | `{ok,data:{project,nodes,edges,plan}}` |
-| `POST /api/orchestrator/project` | `{sessionId,action:'list'|'create'|'open'|'status',name?,projectId?,cwd?}` | 项目/列表 |
-| `POST /api/orchestrator/node` | `{sessionId,action,projectId,node?,nodeId?,cascade?}` | 节点/图 |
+| `GET /api/orchestrator/projects` | — | `{projects:[{...project,counts}], workspaces}` |
+| `GET /api/orchestrator/state` | `?projectId=&sessionId=`（session 可选） | `{project,nodes,edges,plan,context}` |
+| `POST /api/orchestrator/project` | `{action:'create',name?,cwd?,sessionId?,projectId?}` / `{action:'list'|'open',projectId?}` | 项目/列表 |
+| `POST /api/orchestrator/node` | `{action,projectId,node?,nodeId?,cascade?}` | 节点/图 |
+| `POST /api/orchestrator/action` | `{action:'approve-plan'|'reject-plan',projectId,expectedVersion,note?,reason?}` | 项目/节点/plan 摘要 |
 | `POST /api/orchestrator/session/open` | `{sessionId,projectId,nodeId}` | `{parentSessionId,childSessionId,mode,created,sandboxPinned}` |
-| `POST /api/orchestrator/action` | `{sessionId,projectId,action:'approve-plan'|'reject-plan',expectedVersion,note?,reason?}` | 项目/节点/plan 摘要 |
+| `POST /api/orchestrator/session/ensure` | `{projectId}` | `{driverSessionId}` |
 
 ## 6. P3 接入点（P2 之后）
 
-P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 与详情审批动作。剩余：
+P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 与详情审批动作。P2.5 已完成：全局项目总览、跨工作区项目列表、无会话新建/进入项目、`session/ensure` 驱动的普通 Conversation 节点对话。剩余：
 
 1. **执行引擎**：dispatcher/lease/attempt/evidence；批准后叶子 `ready` 由调度器按依赖/契约/预算/租约门控派发；节点状态由引擎推进（模型只能 claim，spec §8.10）。
 2. **验收与重试**：引擎执行 checks、完成率 continuation（5 轮）、崩溃重试（初次+3）、停滞 20min、awaiting-human 强提醒。

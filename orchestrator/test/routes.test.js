@@ -26,9 +26,12 @@ const live = new Map([
   ['driver-1', { cwd: '/tmp/demo' }],
   ['driver-2', { cwd: '/tmp/other' }],
 ])
+const workspaces = [{ id: 'ws-demo', path: '/tmp/demo', title: 'Demo' }]
 const routes = makeRouteHandlers({
   store: createStore(fakeDomain()),
   lookupWorkspace: (sessionId) => live.get(sessionId),
+  listWorkspaces: () => workspaces,
+  ensureDriver: async (cwd) => ({ ok: true, sessionId: cwd === '/tmp/demo' ? 'driver-1' : 'driver-2' }),
 })
 
 async function call(handler, { sessionId, body, query } = {}) {
@@ -38,14 +41,51 @@ async function call(handler, { sessionId, body, query } = {}) {
 
 const bodyOf = async (response) => response.json()
 
-test('state requires authorized live session', async () => {
-  const ghost = await call(routes.state, { sessionId: 'ghost', query: 'projectId=p1' })
-  assert.equal(ghost.status, 403)
-  assert.equal((await bodyOf(ghost)).code, 'not-authorized')
+test('state is global; a live session only controls inline chat context', async () => {
+  const created = await call(routes.project, { sessionId: 'driver-1', body: { action: 'create', name: '全局状态' } })
+  assert.equal(created.status, 200)
+  const projectId = (await bodyOf(created)).data.project.id
 
-  const anonymous = await call(routes.state, { query: 'projectId=p1' })
-  assert.equal(anonymous.status, 401)
-  assert.equal((await bodyOf(anonymous)).code, 'not-authenticated')
+  const anonymous = await call(routes.state, { query: `projectId=${encodeURIComponent(projectId)}` })
+  assert.equal(anonymous.status, 200)
+  const anonymousBody = await bodyOf(anonymous)
+  assert.equal(anonymousBody.data.context.inlineChat, false)
+  assert.equal(anonymousBody.data.context.driverSessionId, null)
+
+  const sameWorkspace = await call(routes.state, { sessionId: 'driver-1', query: `projectId=${encodeURIComponent(projectId)}` })
+  assert.equal(sameWorkspace.status, 200)
+  const sameBody = await bodyOf(sameWorkspace)
+  assert.equal(sameBody.data.context.inlineChat, true)
+  assert.equal(sameBody.data.context.driverSessionId, 'driver-1')
+
+  // 其他工作区的会话仍能看全局项目，只是不能内嵌该项目的节点会话。
+  const crossWorkspace = await call(routes.state, { sessionId: 'driver-2', query: `projectId=${encodeURIComponent(projectId)}` })
+  assert.equal(crossWorkspace.status, 200)
+  assert.equal((await bodyOf(crossWorkspace)).data.context.inlineChat, false)
+
+  // 非 live 的 sessionId 不改变全局可读性。
+  const ghost = await call(routes.state, { sessionId: 'ghost', query: `projectId=${encodeURIComponent(projectId)}` })
+  assert.equal(ghost.status, 200)
+  assert.equal((await bodyOf(ghost)).data.context.inlineChat, false)
+
+  const unknown = await call(routes.state, { query: 'projectId=none' })
+  assert.equal(unknown.status, 404)
+  assert.equal((await bodyOf(unknown)).code, 'unknown-project')
+})
+
+test('projects returns the global project list with node counts and workspaces', async () => {
+  const listed = await call(routes.projects)
+  assert.equal(listed.status, 200)
+  const body = await bodyOf(listed)
+  assert.equal(body.ok, true)
+  assert.deepEqual(body.data.workspaces, [{ id: 'ws-demo', path: '/tmp/demo', title: 'Demo', sessionCount: 0 }])
+  assert.ok(Array.isArray(body.data.projects))
+  assert.ok(body.data.projects.length > 0)
+  for (const project of body.data.projects) {
+    assert.equal(typeof project.counts.nodes, 'number')
+    assert.equal(typeof project.counts.done, 'number')
+    assert.equal(typeof project.counts.awaitingHuman, 'number')
+  }
 })
 
 test('project create then state returns graph', async () => {
@@ -75,13 +115,13 @@ test('static 400/404 errors: unknown action, bad node data, cross-workspace proj
   const listed = await call(routes.project, { sessionId: 'driver-1', body: { action: 'list' } })
   const projectId = (await bodyOf(listed)).data.projects[0].id
 
-  // driver-2 是 live 会话，但工作区不同：项目既不可列也不可读（不泄露存在性）。
+  // 全局读：其他工作区的 live 会话也能列出/打开项目（编排台是全局功能）。
   const otherList = await call(routes.project, { sessionId: 'driver-2', body: { action: 'list' } })
-  assert.deepEqual((await bodyOf(otherList)).data.projects, [])
+  assert.ok((await bodyOf(otherList)).data.projects.some((project) => project.id === projectId))
   const otherState = await call(routes.state, { sessionId: 'driver-2', query: `projectId=${encodeURIComponent(projectId)}` })
-  assert.equal(otherState.status, 404)
+  assert.equal(otherState.status, 200)
   const otherOpen = await call(routes.project, { sessionId: 'driver-2', body: { action: 'open', projectId } })
-  assert.equal(otherOpen.status, 404)
+  assert.equal(otherOpen.status, 200)
 
   // 存储层的失败信息被静态化：只回静态文案 + code。
   const badNode = await call(routes.node, {
@@ -132,18 +172,21 @@ function fakeConnection() {
   }
 }
 
-test('channel registers five exact routes and enforces the JSON body contract', async () => {
+test('channel registers seven exact routes and enforces the JSON body contract', async () => {
   const connection = fakeConnection()
   const warnings = []
   const dispose = registerChannelRoutes(connection, routes, { log: (message) => warnings.push(message) })
-  assert.equal(connection.registered.size, 5)
+  assert.equal(connection.registered.size, 7)
   assert.deepEqual([...connection.registered.keys()].sort(), [
     '/api/orchestrator/action',
     '/api/orchestrator/node',
     '/api/orchestrator/project',
+    '/api/orchestrator/projects',
+    '/api/orchestrator/session/ensure',
     '/api/orchestrator/session/open',
     '/api/orchestrator/state',
   ])
+  assert.deepEqual(connection.registered.get('/api/orchestrator/projects').methods, ['GET'])
   assert.deepEqual(connection.registered.get('/api/orchestrator/state').methods, ['GET'])
   assert.deepEqual(connection.registered.get('/api/orchestrator/project').methods, ['POST'])
   assert.equal(connection.registered.get('/api/orchestrator/project').requestBody, 'buffered')
@@ -156,12 +199,13 @@ test('channel registers five exact routes and enforces the JSON body contract', 
   const state = connection.registered.get('/api/orchestrator/state')
   const project = connection.registered.get('/api/orchestrator/project')
 
-  // 未认证：payload 里没有 sessionId → 401（carrier 鉴权之后的第二道门）。
+  // 无 sessionId 的全局读：项目列表不再要求 payload 级会话。
   const anonymous = await project.fetch(new Request('http://local/api/orchestrator/project', {
     method: 'POST',
     body: JSON.stringify({ action: 'list' }),
   }))
-  assert.equal(anonymous.status, 401)
+  assert.equal(anonymous.status, 200)
+  assert.equal((await bodyOf(anonymous)).ok, true)
 
   // 非法 JSON → 400 静态错误。
   const malformed = await project.fetch(new Request('http://local/api/orchestrator/project', {
@@ -478,21 +522,16 @@ test('state.plan / action approve-plan: human channel flips project to running',
   assert.equal(stateBody.data.plan.planVersion, 1)
   assert.equal(stateBody.data.plan.gateNodeId, 'sys:plan-approval-v1')
 
-  // 跨工作区 / 非法 action 被拒。
-  const other = await call(handlers.action, { sessionId: 'driver-2', body: { action: 'approve-plan', projectId: 'p2' } })
-  assert.equal(other.status, 404)
-  const invalid = await call(handlers.action, { sessionId: 'driver-1', body: { action: 'nope', projectId: 'p2' } })
-  assert.equal(invalid.status, 400)
-
-  const approved = await call(handlers.action, {
-    sessionId: 'driver-1',
-    body: { action: 'approve-plan', projectId: 'p2', expectedVersion: 1 },
-  })
+  // 全局审批：任何 on-screen 会话（甚至无 sessionId）都能批准；非法 action 仍 400。
+  const approved = await call(handlers.action, { sessionId: 'driver-2', body: { action: 'approve-plan', projectId: 'p2' } })
   assert.equal(approved.status, 200)
   const approvedBody = await bodyOf(approved)
   assert.equal(approvedBody.data.project.status, 'running')
   assert.equal(approvedBody.data.project.approvedPlanVersion, 1)
   assert.equal(approvedBody.data.nodes.find((node) => node.id === 'task-1').status, 'ready')
+
+  const invalid = await call(handlers.action, { sessionId: 'driver-1', body: { action: 'nope', projectId: 'p2' } })
+  assert.equal(invalid.status, 400)
 
   // 已批准后再批准 → 409（不是 awaiting-approval）。
   const again = await call(handlers.action, {
@@ -501,4 +540,58 @@ test('state.plan / action approve-plan: human channel flips project to running',
   })
   assert.equal(again.status, 409)
   assert.equal((await bodyOf(again)).code, 'not-awaiting-approval')
+})
+
+// ── P2.5: global project hub + driver ensure ────────────────────────────────
+
+test('session/ensure resolves a driver for a project workspace without an on-screen session', async () => {
+  const store = createStore(fakeDomain())
+  await store.openProject({ id: 'proj-global', name: '全局', cwd: '/tmp/demo' })
+  const calls = []
+  const handlers = makeRouteHandlers({
+    store,
+    lookupWorkspace: (sessionId) => live.get(sessionId),
+    listWorkspaces: () => workspaces,
+    ensureDriver: async (cwd) => {
+      calls.push(cwd)
+      return { ok: true, sessionId: 'driver-created' }
+    },
+  })
+  const ensured = await handlers.sessionEnsure({ body: { projectId: 'proj-global' } })
+  assert.equal(ensured.status, 200)
+  const body = await ensured.json()
+  assert.deepEqual(body, { ok: true, data: { driverSessionId: 'driver-created' } })
+  assert.deepEqual(calls, ['/tmp/demo'])
+
+  const unknown = await handlers.sessionEnsure({ body: { projectId: 'nope' } })
+  assert.equal(unknown.status, 404)
+
+  const unavailable = makeRouteHandlers({
+    store,
+    lookupWorkspace: (sessionId) => live.get(sessionId),
+    ensureDriver: async () => ({ ok: false, code: 'driver-unavailable' }),
+  })
+  const failed = await unavailable.sessionEnsure({ body: { projectId: 'proj-global' } })
+  assert.equal(failed.status, 503)
+  assert.equal((await failed.json()).code, 'driver-unavailable')
+})
+
+test('project create without a session requires a registered workspace path', async () => {
+  const store = createStore(fakeDomain())
+  const handlers = makeRouteHandlers({
+    store,
+    lookupWorkspace: (sessionId) => live.get(sessionId),
+    listWorkspaces: () => workspaces,
+  })
+  const created = await handlers.project({ body: { action: 'create', name: '全局新建', cwd: '/tmp/demo' } })
+  assert.equal(created.status, 200)
+  assert.equal((await created.json()).data.project.cwd, '/tmp/demo')
+
+  const outside = await handlers.project({ body: { action: 'create', name: '越界', cwd: '/tmp/outside' } })
+  assert.equal(outside.status, 400)
+  assert.equal((await outside.json()).code, 'unknown-workspace')
+
+  const missing = await handlers.project({ body: { action: 'create', name: '缺目录' } })
+  assert.equal(missing.status, 400)
+  assert.equal((await missing.json()).code, 'invalid-project-cwd')
 })

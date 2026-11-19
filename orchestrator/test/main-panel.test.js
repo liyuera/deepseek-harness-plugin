@@ -368,3 +368,20 @@ test('returnToConversation delegates to layout.selectPanel(null) and tolerates a
   assert.equal(returnToConversation({}), false, '缺少 selectPanel 的 layout 视为不可用')
   assert.equal(returnToConversation({ selectPanel: 'nope' }), false, 'selectPanel 不是函数视为不可用')
 })
+
+// ───────────────────────── 2. P2.5 全局入口守卫 ─────────────────────────
+
+test('global hub: overview reads /projects, not the on-screen session workspace', () => {
+  // 入口不依赖 on-screen 会话：旧的「没有 on-screen 会话」错误必须消失。
+  assert.equal(CLIENT_TEXT.includes('没有 on-screen 会话：拿不到当前驱动会话 id'), false)
+  assert.equal(CLIENT_TEXT.includes("API.projects"), true)
+  assert.equal(CLIENT_TEXT.includes("API.sessionEnsure"), true)
+  assert.equal(CLIENT_TEXT.includes('data-orch-view'), true)
+  assert.equal(CLIENT_TEXT.includes('function ProjectHub'), true)
+  assert.equal(CLIENT_TEXT.includes('function OrchestratorBar'), true)
+
+  // 项目状态请求里 sessionId 只作为可选 query，不再作为列表入口的硬条件。
+  assert.match(CLIENT_TEXT, /API\.projects, \{ method: 'GET'/)
+  assert.match(CLIENT_TEXT, /driverId === null \? '' : `&sessionId=/)
+  assert.match(CLIENT_TEXT, /GET \/api\/orchestrator\/projects/)
+})
