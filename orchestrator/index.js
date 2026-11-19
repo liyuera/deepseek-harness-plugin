@@ -38,6 +38,7 @@ import { createDriverEnsurer } from './src/host/driver.js'
 import { createProjectAgentService } from './src/host/project-agent.js'
 import { createHostEngine } from './src/host/engine/host-engine.js'
 import { createProposalService } from './src/host/engine/proposals.js'
+import { createPropagationService } from './src/host/engine/propagation.js'
 import { makeToolDefinitions } from './src/host/tools.js'
 
 export const name = 'orchestrator'
@@ -216,6 +217,7 @@ export function apply(ctx) {
         const planService = createPlanService({ store })
         // P4-03：提议服务同时供工具（orch_propose）与路由（影响卡决策）使用。
         const proposalService = createProposalService({ store })
+        const propagationService = createPropagationService({ store })
         const definitions = makeToolDefinitions({ store, workspaceOf, planService, proposalService })
         for (const definition of definitions) {
           try {
@@ -237,6 +239,7 @@ export function apply(ctx) {
           promptSession,
           engineService,
           proposalService,
+          propagationService,
         })
         const connection = readService(storageCtx, 'connection')
         let disposeRoutes

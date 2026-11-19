@@ -157,6 +157,9 @@ export function buildValueSchemas({ z } = {}) {
         maxAttempts: z.number().positive().nullable().optional(),
       }).nullable().optional(),
       expectedDuration: z.number().positive().nullable().optional(),
+      // P4-04：契约冻结状态
+      freezeState: z.string().optional(),
+      frozenVersion: z.number().int().positive().nullable().optional(),
       createdAt: z.number(),
       updatedAt: z.number(),
     }),
@@ -198,6 +201,8 @@ export function buildValueSchemas({ z } = {}) {
       status: z.string().min(1),
       createdAt: z.number(),
       updatedAt: z.number(),
+      appliedAt: z.number().nullable().optional(),
+      effect: z.unknown().optional(),
     }),
     // `store.js` records the write sequence as a BARE NUMBER
     // (`meta.put('write:seq', n + 1)`). The brief sketched `{ seq: z.number() }`;

@@ -38,6 +38,8 @@ export const TRANSITION_TABLE = Object.freeze({
   draft: Object.freeze({ 'plan-approve': 'ready', cancel: 'cancelled' }),
   ready: Object.freeze({
     dispatch: 'queued',
+    // P4-04：影响门禁未决时受影响分支 blocked(gate-pending)。
+    block: 'blocked',
     'await-human': 'awaiting-human',
     'direct-done': 'done',
     stale: 'stale',
@@ -62,7 +64,7 @@ export const TRANSITION_TABLE = Object.freeze({
   // P3-09：崩溃重试耗尽 → failed(crash)，不再自动进调度。
   blocked: Object.freeze({ unblock: 'ready', 'give-up': 'failed', cancel: 'cancelled' }),
   done: Object.freeze({ stale: 'stale', overturn: 'blocked' }),
-  stale: Object.freeze({ requeue: 'queued', cancel: 'cancelled' }),
+  stale: Object.freeze({ requeue: 'queued', block: 'blocked', cancel: 'cancelled' }),
   failed: Object.freeze({ 'manual-retry': 'ready', cancel: 'cancelled' }),
   cancelled: Object.freeze({}),
 })

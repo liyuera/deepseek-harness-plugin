@@ -349,6 +349,10 @@ check('proposal record parses and rejects a broken shape', () => {
   expectRejected(proposal, { ...proposalRecord, changeClass: '' }, 'empty changeClass')
   expectRejected(proposal, { ...proposalRecord, status: '' }, 'empty status')
   assert.equal(proposal.parse({ ...proposalRecord, status: 'snoozed' }).status, 'snoozed')
+  // P4-04：传播执行结果（effect/appliedAt）
+  const applied = proposal.parse({ ...proposalRecord, appliedAt: 1793994000000, effect: { mode: 'auto', markedStale: ['root'] } })
+  assert.equal(applied.effect.mode, 'auto')
+  assert.equal(applied.appliedAt, 1793994000000)
 })
 
 check('meta schema accepts the store write sequence', () => {

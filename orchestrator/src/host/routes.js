@@ -197,6 +197,7 @@ export function makeRouteHandlers({
   promptSession,
   engineService,
   proposalService,
+  propagationService,
 } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeRouteHandlers({ store }) requires the opened project store')
@@ -553,6 +554,20 @@ export function makeRouteHandlers({
         if (code === 'stale-view') return staticError(409, code, '快照已过期，请刷新后重试')
         if (code === 'invalid-status') return staticError(409, code, '提议状态已变化，请刷新')
         return staticError(500, code, '提议动作失败')
+      }
+      // P4-04：批准后立即执行传播（幂等；人工门禁时返回 gateId）。
+      if (action === 'approve' && propagationService !== undefined && typeof propagationService.execute === 'function') {
+        let propagation
+        try {
+          propagation = await propagationService.execute({ proposalId })
+        } catch {
+          return staticError(500, 'propagation-failed', '影响传播执行失败')
+        }
+        if (propagation === null || propagation === undefined || propagation.ok !== true) {
+          const code = typeof propagation?.code === 'string' ? propagation.code : 'propagation-failed'
+          return staticError(500, code, '影响传播执行失败')
+        }
+        return ok({ proposal: propagation.proposal ?? result.proposal, propagation })
       }
       return ok({ proposal: result.proposal })
     },

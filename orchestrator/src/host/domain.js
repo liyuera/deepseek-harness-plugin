@@ -219,6 +219,9 @@ export const NODE_SCHEMA = {
         lastAttemptId: nonEmpty(value.lastAttemptId) ? value.lastAttemptId : null,
         estimate: normalizeEstimate(value.estimate, value.estimateFiles),
         retryPolicy: normalizeRetryPolicy(value.retryPolicy),
+        // P4-04：契约冻结状态（contract 变更传播时 pending + frozenVersion+1）。
+        freezeState: ['none', 'pending', 'frozen'].includes(value.freezeState) ? value.freezeState : 'none',
+        frozenVersion: Number.isInteger(value.frozenVersion) && value.frozenVersion > 0 ? value.frozenVersion : null,
         expectedDuration: Number.isFinite(value.expectedDuration) && value.expectedDuration > 0
           ? value.expectedDuration
           : null,
@@ -270,6 +273,9 @@ export const PROPOSAL_SCHEMA = {
         decidedAt: Number.isFinite(value.decidedAt) ? value.decidedAt : null,
         decisionNote: typeof value.decisionNote === 'string' ? value.decisionNote.slice(0, 2000) : '',
         expiresAt: Number.isFinite(value.expiresAt) ? value.expiresAt : createdAt + PROPOSAL_TTL_MS,
+        // P4-04：传播执行结果（幂等标记 + 影响摘要；有界）。
+        appliedAt: Number.isFinite(value.appliedAt) ? value.appliedAt : null,
+        effect: isObject(value.effect) ? value.effect : null,
         createdAt,
         updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : createdAt,
       },

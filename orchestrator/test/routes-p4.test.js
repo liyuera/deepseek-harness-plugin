@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { makeRouteHandlers } from '../src/host/routes.js'
 import { createStore } from '../src/host/store.js'
 import { createProposalService } from '../src/host/engine/proposals.js'
+import { createPropagationService } from '../src/host/engine/propagation.js'
 
 // ---------------------------------------------------------------------------
 // P4-03：GET /impact（影响卡数据面）与 POST /proposal（approve/reject/snooze）。
@@ -114,4 +115,21 @@ test('POST /proposal：reject 保留理由；snooze 可带 until', async () => {
   const snoozed = await handlers.proposal({ body: { action: 'snooze', proposalId: b.proposal.proposalId, until: 2_000_000 } })
   assert.equal(snoozed.status, 200)
   assert.equal((await readJson(snoozed)).data.proposal.snoozedUntil, 2_000_000)
+})
+
+test('POST /proposal approve：批准后执行传播（auto）并返回 propagation', async () => {
+  const { store, proposalService } = await seeded()
+  const propagationService = createPropagationService({ store, now: () => 2_000_000 })
+  const handlers = makeRouteHandlers({ store, proposalService, propagationService })
+  const created = await proposalService.submit({
+    projectId: 'p1', nodeId: 't1', changeClass: 'spec', patch: { intent: '新意图' }, rationale: '调整规格',
+  })
+  const response = await handlers.proposal({
+    body: { action: 'approve', proposalId: created.proposal.proposalId, expectedVersion: 2 },
+  })
+  assert.equal(response.status, 200)
+  const body = await readJson(response)
+  assert.equal(body.data.propagation.mode, 'auto')
+  assert.equal(store.getNode('p1', 't1').intent, '新意图')
+  assert.equal(store.getNode('p1', 't2').status, 'stale')
 })
