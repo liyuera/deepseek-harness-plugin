@@ -41,9 +41,25 @@
 8. 重载：执行中刷新插件/重启 → 未完成 attempt 变 `interrupted`、节点 `blocked(interrupted)`（不是 failed），人工确认后可恢复。
 9. 全程 `orch_status`/画布信息可读；token/attempts 在详情预算行可见。
 
+## 3.1 真机执行记录（2026-11-20 00:05–00:20，dsh web @3081）
+
+环境：`dsh web`（web profile 临时安装 `@liyuera/dsh-orchestrator`，端口 3081），桌面 DSH 同时运行（同一 `~/.dsh/storages`）。
+
+| 项 | 结果 | 证据 |
+| --- | --- | --- |
+| 编排台面板加载（web profile + 插件） | ✅ | `/tmp/orch-real-02-overview.jpg`：跨工作区项目总览、状态 chip、节点/完成/待人工计数、计划版本 |
+| 计划审批 → 容器 ready | ✅ | 审批后 root/ph1/t1 全部 ready（P4 approvePlan 修复在旧数据上生效） |
+| 引擎启动 / 派发 / 真实模型 turn | ✅ | `POST /engine start` → t1 派发（executor=system）；真实 turn 约 13s，attempt 落库、lastAttemptId/activeSessionId 写入、预算 attempts=1/activeMs≈12.7s |
+| 验收 checks | ❌→已修 | 真实 turn 后 `blocked(check-config-invalid)`：check 定义用 `kind:'command'`+`command`，执行器只认 `type:'cmd'`+`cmd`。修复 `df50d74`（容忍 kind/command 别名 + 域名归一化 type） |
+| orch_propose（节点会话） | ✅ | structure 提案 `prop-mwnqzktq-k801rj` 由 agent 调用生成，blastRadius 返回 |
+| 批准提议 → 传播 | ⚠️→已修 | auto 传播执行，patch（readOnly:false）已应用；但 applyPatch 删除 status/会话字段导致节点回落 `draft`。修复 `53c3c85`（引擎字段原样保留，patch 不可改写） |
+| 影响门禁真机链路 | ⏳ | 未完成：见下方阻塞 |
+
+**阻塞（真机）**：桌面 DSH 与 `dsh web` 同时写同一 `~/.dsh/storages/orchestrator.json`，后写者用自身内存快照覆盖整文件 → 新建的验收 Demo 项目被覆盖丢失。真机验收需要**单一写者**：期间退出桌面 DSH，或用独立 storage 的实例（当前 `dsh web` 无独立 storage 开关）。另：临时在 `~/.dsh/profiles/web` 安装了本插件（`package.json` deps+bundles），如不需要可移除以恢复原状。
+
 ## 4. 未覆盖/已知风险
 
-- **真实模型 turn 未跑**：claim 工具 → 引擎轮询 → 验收的真实链路（`subagents.sendMessage` + `claim.claimedAt`）只有单测；需真机确认。
+- **真实模型 turn 未跑通完整闭环**：已跑通「引擎派发 → 真实模型 turn → claim → attempt/预算落库」；验收 checks 因 check 定义不兼容先 blocked（已修），修复后未再跑完整 done（受双 host 存储覆盖阻塞）。
 - **容器状态未聚合**：批准后容器 `ready` 不再随子节点推进；P3-14 的运行时展示以叶子为准，容器状态聚合/进度留给 P4/P5。
 - `stalled` 升级通知的真机链路（watchdog→ping→escalate）只有单测。
 - 多项目并发、驱动租约续期、200 节点压测属 P5。
