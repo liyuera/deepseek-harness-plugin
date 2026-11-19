@@ -178,6 +178,8 @@ window.__ModuleLoader__.load({
       sessionEnsure: '/api/orchestrator/session/ensure',
       planDraft: '/api/orchestrator/plan/draft',
       action: '/api/orchestrator/action',
+      snapshot: '/api/orchestrator/snapshot',
+      engine: '/api/orchestrator/engine',
     }
     /** 列表/状态读取的 client 超时；`session/open` 要等宿主首轮（≤90s），用更长的。 */
     const REQUEST_TIMEOUT_MS = 20_000
@@ -1335,6 +1337,19 @@ window.__ModuleLoader__.load({
       const nodes = Array.isArray(opts.nodes) ? opts.nodes : []
       const edges = Array.isArray(opts.edges) ? opts.edges : []
       const nodeSession = sessionIdPrefixOf(node.chatSessionId)
+      const execution = opts.execution !== null && typeof opts.execution === 'object' ? opts.execution : null
+      const nodeAttempts = execution !== null && Array.isArray(execution.attempts)
+        ? execution.attempts
+          .filter(attempt => attempt !== null && typeof attempt === 'object' && attempt.nodeId === node.id)
+          .sort((a, b) => (Number.isFinite(b.attemptNo) ? b.attemptNo : 0) - (Number.isFinite(a.attemptNo) ? a.attemptNo : 0))
+        : []
+      const latestAttempt = nodeAttempts.length > 0 ? nodeAttempts[0] : null
+      const latestEvidence = latestAttempt !== null && latestAttempt.evidence !== null && typeof latestAttempt.evidence === 'object'
+        ? latestAttempt.evidence
+        : null
+      const budget = execution !== null && execution.budget !== null && typeof execution.budget === 'object'
+        ? execution.budget
+        : null
       return {
         id: textOfDetail(node.id),
         name: textOfDetail(node.name) === '' ? textOfDetail(node.id) : textOfDetail(node.name),
@@ -1355,9 +1370,31 @@ window.__ModuleLoader__.load({
           sandboxPinned: node.chatSandboxPinned === true,
           hasSession: nodeSession !== null,
         },
-        // P1 没有执行引擎：attempt/证据只给稳定占位形状，P3 填真实数据。
-        attempts: { available: false, count: 0 },
-        evidence: { available: false, count: 0 },
+        // P3-14：真实 attempt/证据（来自 state 路由的 execution；无引擎数据时保持占位形状）。
+        attempts: {
+          available: nodeAttempts.length > 0,
+          count: nodeAttempts.length,
+          latest: latestAttempt === null ? null : {
+            attemptNo: Number.isFinite(latestAttempt.attemptNo) ? latestAttempt.attemptNo : null,
+            trigger: textOfDetail(latestAttempt.trigger),
+            stopReason: textOfDetail(latestAttempt.stopReason),
+            failure: latestAttempt.failure !== null && latestAttempt.failure !== undefined && typeof latestAttempt.failure === 'object'
+              ? { code: textOfDetail(latestAttempt.failure.code), message: textOfDetail(latestAttempt.failure.message) }
+              : null,
+            resultSummary: textOfDetail(latestAttempt.resultSummary),
+            correctionRounds: Number.isInteger(latestAttempt.correctionRounds) ? latestAttempt.correctionRounds : 0,
+            endedAt: Number.isFinite(latestAttempt.endedAt) ? latestAttempt.endedAt : null,
+          },
+        },
+        evidence: {
+          available: latestEvidence !== null,
+          count: latestEvidence === null
+            ? 0
+            : (Array.isArray(latestEvidence.files) ? latestEvidence.files.length : 0)
+              + (Array.isArray(latestEvidence.checks) ? latestEvidence.checks.length : 0),
+          latest: latestEvidence,
+        },
+        budget,
         // 唯一审批面（P2 接 sys:plan-approval-v*）：P1 只读占位。
         approval: { placeholder: true, disabled: true },
       }
@@ -1602,10 +1639,10 @@ window.__ModuleLoader__.load({
      */
     function nextCanvasRunState(state, action) {
       const current = state === 'paused' || state === 'stopped' ? state : 'live'
-      const liveChip = { label: '只读', tone: '', title: 'P1 只读：暂无执行引擎，暂停/停止为状态占位' }
-      const pausedChip = { label: '已暂停', tone: 'warn', title: '已暂停（P1 占位状态，P2 接入执行引擎后生效）' }
-      const stoppedChip = { label: '已停止', tone: 'danger', title: '已停止（P1 占位状态，P2 接入执行引擎后生效）' }
-      const resumedNotice = '已恢复：P1 只读状态（暂无执行引擎，P2 接入后生效）'
+      const liveChip = { label: '运行中', tone: '', title: '执行引擎运行中（2s tick）' }
+      const pausedChip = { label: '已暂停', tone: 'warn', title: '已暂停派发：已开始的 turn 会继续到结束' }
+      const stoppedChip = { label: '已停止', tone: 'danger', title: '已停止：在途 turn 已中止，可恢复' }
+      const resumedNotice = '已恢复：继续派发'
       if (action === 'pause') {
         if (current === 'paused') {
           return { state: 'live', changed: true, modechip: liveChip, notice: resumedNotice }
@@ -1614,7 +1651,7 @@ window.__ModuleLoader__.load({
           state: 'paused',
           changed: true,
           modechip: pausedChip,
-          notice: '已暂停：P1 只读占位（暂无执行引擎，P2 接入后生效）',
+          notice: '已暂停：不再派发新 attempt',
         }
       }
       if (action === 'stop') {
@@ -1625,7 +1662,7 @@ window.__ModuleLoader__.load({
           state: 'stopped',
           changed: true,
           modechip: stoppedChip,
-          notice: '已停止：P1 只读占位（暂无执行引擎，P2 接入后生效）',
+          notice: '已停止：在途 turn 已中止',
         }
       }
       return {
@@ -1635,7 +1672,6 @@ window.__ModuleLoader__.load({
         notice: '',
       }
     }
-
     // ───────────────────────── 原生 Chat（面板「对话」tab 体）─────────────────────────
 
     /**
@@ -1885,8 +1921,8 @@ window.__ModuleLoader__.load({
      *   project?: object|null, plan?: object|null, approvalBusy?: boolean,
      *   onApprovePlan?: Function, onRejectPlan?: Function}} props
      */
-    function NodeDetail({ node, nodes, edges, driverId, project, plan, approvalBusy, onApprovePlan, onRejectPlan }) {
-      const model = buildDetailModel(node, { nodes, edges, driverId })
+    function NodeDetail({ node, nodes, edges, driverId, project, plan, execution, approvalBusy, onApprovePlan, onRejectPlan }) {
+      const model = buildDetailModel(node, { nodes, edges, driverId, execution })
       if (model === null) {
         return h(PanelPlaceholder, { title: t('detail.noNodeTitle'), detail: t('detail.noNodeText') })
       }
@@ -1959,14 +1995,57 @@ window.__ModuleLoader__.load({
           : h('div', { className: 'orch-note' }, t('detail.sessionNone')),
         h('div', { className: 'orch-kv' },
           h('span', { className: 'k' }, t('detail.sessionPinned')), h('span', { className: 'v' }, model.session.sandboxPinned ? t('detail.sessionPinnedYes') : t('detail.sessionPinnedNo'))))),
-      section('detail.attempts', h('div', {
-        className: 'orch-note',
-        'data-orch-attempts': model.attempts.available ? 'available' : 'empty',
-      }, model.attempts.available ? String(model.attempts.count) : t('detail.attemptsEmpty'))),
-      section('detail.evidence', h('div', {
-        className: 'orch-note',
-        'data-orch-evidence': model.evidence.available ? 'available' : 'empty',
-      }, model.evidence.available ? String(model.evidence.count) : t('detail.evidenceEmpty'))),
+      section('detail.attempts', model.attempts.available && model.attempts.latest !== null
+        ? h('div', { 'data-orch-attempts': 'available', style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+          h('div', { className: 'orch-kv' },
+            h('span', { className: 'k' }, '最近 attempt'),
+            h('span', { className: 'v' }, `#${String(model.attempts.latest.attemptNo ?? '?')} · ${model.attempts.latest.stopReason === '' ? '进行中' : model.attempts.latest.stopReason}`),
+            h('span', { className: 'k' }, '触发'),
+            h('span', { className: 'v' }, model.attempts.latest.trigger === '' ? t('detail.unknown') : model.attempts.latest.trigger)),
+          model.attempts.latest.failure !== null
+            ? h('div', { className: 'orch-note', style: { color: 'var(--orch-red)' } },
+              `失败：${model.attempts.latest.failure.code}${model.attempts.latest.failure.message === '' ? '' : ` — ${model.attempts.latest.failure.message}`}`)
+            : null,
+          model.attempts.latest.correctionRounds > 0
+            ? h('div', { className: 'orch-note' }, `continuation 轮次：${String(model.attempts.latest.correctionRounds)}`)
+            : null,
+          model.attempts.latest.resultSummary !== ''
+            ? h('div', { className: 'orch-note' }, model.attempts.latest.resultSummary)
+            : null,
+          h('div', { className: 'orch-note' }, `共 ${String(model.attempts.count)} 次 attempt`))
+        : h('div', { className: 'orch-note', 'data-orch-attempts': 'empty' }, t('detail.attemptsEmpty'))),
+      section('detail.evidence', model.evidence.available && model.evidence.latest !== null
+        ? h('div', { 'data-orch-evidence': 'available', style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+          h('div', { className: 'orch-kv' },
+            h('span', { className: 'k' }, '改动文件'),
+            h('span', { className: 'v' }, String(Array.isArray(model.evidence.latest.files) ? model.evidence.latest.files.length : 0)),
+            h('span', { className: 'k' }, '删除'),
+            h('span', { className: 'v' }, String(Array.isArray(model.evidence.latest.deleted) ? model.evidence.latest.deleted.length : 0)),
+            h('span', { className: 'k' }, '范围外'),
+            h('span', { className: 'v' }, String(Array.isArray(model.evidence.latest.outOfScope) ? model.evidence.latest.outOfScope.length : 0))),
+          Array.isArray(model.evidence.latest.files) && model.evidence.latest.files.length > 0
+            ? h('div', { className: 'orch-scopelist' }, model.evidence.latest.files.slice(0, 8).map((file, index) => h('code', { key: `ev-file:${String(index)}` }, file)))
+            : null,
+          Array.isArray(model.evidence.latest.checks) && model.evidence.latest.checks.length > 0
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+              model.evidence.latest.checks.slice(0, 8).map((check, index) => h('div', { className: 'orch-check', key: `ev-check:${String(index)}`, 'data-orch-check': check.ok === true ? 'done' : 'unverified' },
+                h('span', { className: 'b', 'aria-hidden': 'true' }, check.ok === true ? '✓' : '✗'),
+                h('span', null, `${String(check.id ?? check.name ?? 'check')}${check.exitCode === null || check.exitCode === undefined ? '' : ` (exit ${String(check.exitCode)})`}${check.timedOut === true ? ' · timeout' : ''}`))))
+            : null)
+        : h('div', { className: 'orch-note', 'data-orch-evidence': 'empty' }, t('detail.evidenceEmpty'))),
+      model.budget !== null
+        ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'budget' },
+          h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, '预算'),
+          h('div', { className: 'orch-kv' },
+            h('span', { className: 'k' }, 'attempts'),
+            h('span', { className: 'v' }, `${String(model.budget.used?.attemptsBudgetCounted ?? 0)} / ${String(model.budget.limits?.attempts ?? '?')}`),
+            h('span', { className: 'k' }, 'tokens'),
+            h('span', { className: 'v' }, `${String((model.budget.used?.tokensIn ?? 0) + (model.budget.used?.tokensOut ?? 0))} / ${String(model.budget.limits?.tokens ?? '?')}`),
+            h('span', { className: 'k' }, 'activeMs'),
+            h('span', { className: 'v' }, `${String(model.budget.used?.activeMs ?? 0)} ms`),
+            h('span', { className: 'k' }, 'dayTokens'),
+            h('span', { className: 'v' }, `${String(model.budget.used?.dayTokensUsed ?? 0)} / ${String(model.budget.limits?.dayTokens ?? '?')}`)))
+        : null,
       section('detail.approval', h(PlanApproval, {
         node,
         plan,
@@ -1983,7 +2062,7 @@ window.__ModuleLoader__.load({
      */
     function ChatPanel(props) {
       const {
-        panel, panelHidden, selectedNode, nodes, edges, driverId, project, plan, approvalBusy, inlineChat,
+        panel, panelHidden, selectedNode, nodes, edges, driverId, project, plan, execution, approvalBusy, inlineChat,
         target, nativeTarget, opening, error,
         sessions: sessionsService, SessionProvider, renderFactorySlot, panelRef,
         onSetTab, onCollapse, onOpenChat, onApprovePlan, onRejectPlan,
@@ -2173,7 +2252,7 @@ window.__ModuleLoader__.load({
           role: 'tabpanel',
           id: 'orch-tabpanel-detail',
           'aria-labelledby': 'orch-tab-detail',
-        }, h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, approvalBusy, onApprovePlan, onRejectPlan }))
+        }, h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, execution, approvalBusy, onApprovePlan, onRejectPlan }))
         : null
 
       return h('section', {
@@ -3905,8 +3984,37 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         modeChipEl.dataset.runState = runState
       }
 
-      /** 项目卡暂停/停止：切换 modechip + 可见 toast（P1 无执行引擎，再点恢复）。 */
-      function applyRunAction(action) {
+      /** 同步引擎（或宿主快照）给出的运行态；只改 chip，不写状态机。 */
+      function setRunState(state) {
+        const nextState = state === 'paused' || state === 'stopped' ? state : 'live'
+        if (nextState === runState) return
+        runState = nextState
+        renderModeChip()
+      }
+
+      /**
+       * 项目卡暂停/停止：P3-14 起优先交给宿主引擎动作（`POST /engine`），
+       * 失败/未装配时退回本地状态机（至少可见，不静默）。
+       */
+      async function applyRunAction(action) {
+        if (typeof opts.onEngineAction === 'function') {
+          showOverlayNotice(action === 'pause' ? '正在暂停引擎…' : action === 'stop' ? '正在停止引擎…' : '正在恢复引擎…')
+          let result
+          try {
+            result = await opts.onEngineAction({ action, current: runState })
+          } catch {
+            result = { ok: false, message: '引擎动作失败' }
+          }
+          if (result === null || result === undefined || result.ok !== true) {
+            showOverlayNotice((result !== null && typeof result === 'object' && typeof result.message === 'string')
+              ? result.message
+              : '引擎动作失败')
+            return
+          }
+          if (typeof result.runState === 'string') setRunState(result.runState)
+          showOverlayNotice(typeof result.notice === 'string' && result.notice !== '' ? result.notice : '已提交')
+          return
+        }
         const next = nextCanvasRunState(runState, action)
         if (!next.changed) {
           showOverlayNotice(next.notice || '当前状态没有变化')
@@ -4674,8 +4782,10 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         zoomBy: (factor) => zoomAt(factor),
         getView: () => ({ ...view }),
         getSelected: () => selected,
-        /** 运行态（P1 占位）：live / paused / stopped；诊断与用户复测用。 */
+        /** 运行态：live / paused / stopped（引擎回调真实写入）。 */
         getRunState: () => runState,
+        /** 宿主快照 → modechip（引擎 start/pause/stop 后由 React 层调用）。 */
+        setRunState,
         /** 最近一次 toast 文案（空字符串 = 还没有提示过）。 */
         getLastNotice: () => lastNotice,
         /** 当前 roving tabindex 焦点节点 id（AX 复测用）。 */
@@ -4861,12 +4971,12 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
     function PrototypeCanvasSurface(props) {
       const {
         data, selectedNodeId, panelVisible, apiRef,
-        onSelect, onOpenChat, onOpenDetail, onDeselect, onCloseOverlay, onRefresh, onNotice,
+        onSelect, onOpenChat, onOpenDetail, onDeselect, onCloseOverlay, onRefresh, onNotice, onEngineAction,
       } = props
       const hostRef = React.useRef(null)
       const engineRef = React.useRef(null)
       const callbacksRef = React.useRef({})
-      callbacksRef.current = { onSelect, onOpenChat, onOpenDetail, onDeselect, onCloseOverlay, onRefresh, onNotice }
+      callbacksRef.current = { onSelect, onOpenChat, onOpenDetail, onDeselect, onCloseOverlay, onRefresh, onNotice, onEngineAction }
       const hostTheme = useHostTheme()
       // Task 7 i18n：语言变化 → 引擎重写节点 aria-label / 折叠按钮文案 / 静态 AX 标签。
       const localeRevision = useLocaleRevision()
@@ -4887,6 +4997,10 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           onRefresh: () => { const callback = callbacksRef.current.onRefresh; if (typeof callback === 'function') callback() },
           // 画布内一切动作的可见反馈 → 主面板 light DOM toast（不依赖 shadow 层叠，一定可见）。
           onNotice: (text) => { const callback = callbacksRef.current.onNotice; if (typeof callback === 'function') callback(text) },
+          onEngineAction: (input) => {
+            const callback = callbacksRef.current.onEngineAction
+            return typeof callback === 'function' ? callback(input) : { ok: false, message: '执行引擎未装配' }
+          },
           onDiag: (info) => { diag.canvas = info },
           // Task 7 i18n：引擎内的 AX aria-label / aria-live 播报文案走同一份字典。
           translate: (key, params) => t(key, params),
@@ -4907,6 +5021,21 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 
       React.useEffect(() => {
         if (engineRef.current !== null) engineRef.current.setData(data)
+        if (engineRef.current !== null && typeof engineRef.current.setRunState === 'function') {
+          const project = data !== null && typeof data === 'object' ? data.project : null
+          const engine = data !== null && typeof data === 'object' && data.execution !== null && typeof data.execution === 'object'
+            ? data.execution.engine
+            : null
+          let desired = 'live'
+          if (project !== null && project !== undefined && project.status === 'paused') {
+            desired = project.statusReason !== null && project.statusReason !== undefined && project.statusReason.code === 'stopped'
+              ? 'stopped'
+              : 'paused'
+          } else if (engine !== null && engine !== undefined && engine.running !== true) {
+            desired = 'paused'
+          }
+          engineRef.current.setRunState(desired)
+        }
       }, [data])
 
       React.useEffect(() => {
@@ -5423,6 +5552,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         plan: null,
         /** host 依据 on-screen 会话算出的嵌入资格；全局模式下 inlineChat=false。 */
         context: { driverSessionId: null, driverCwd: null, inlineChat: false },
+        /** P3-14 执行面：engine 运行态 + attempt 摘要 + 预算（state 路由的 execution）。 */
+        execution: null,
         error: null,
       })
       /** 当前打开的项目 id；null = 项目总览。 */
@@ -5534,7 +5665,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         if (selectedProjectId === null) {
           setData(previous => previous.view === 'overview'
             ? previous
-            : { ...previous, view: 'overview', phase: 'overview', project: null, nodes: [], edges: [], plan: null, error: null })
+            : { ...previous, view: 'overview', phase: 'overview', project: null, nodes: [], edges: [], plan: null, execution: null, error: null })
           return undefined
         }
         let cancelled = false
@@ -5577,6 +5708,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             edges: Array.isArray(body.data?.edges) ? body.data.edges : [],
             plan: body.data?.plan ?? null,
             context,
+            execution: body.data?.execution ?? null,
             error: null,
           }))
         }
@@ -5616,6 +5748,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           nodes: [],
           edges: [],
           plan: null,
+          execution: null,
           error: null,
         }))
       }, [])
@@ -5905,6 +6038,73 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         setOpeningNodeId(null)
         setReloadToken(value => value + 1)
       }, [])
+
+      /** 静默刷新：只更新项目/节点/执行面，不切 loading 相位（2s 轮询用）。 */
+      const silentRefresh = React.useCallback(async () => {
+        const projectId = selectedProjectRef.current
+        if (projectId === null) return
+        const driverId = currentDriverSessionId()
+        const query = `projectId=${encodeURIComponent(projectId)}`
+          + (driverId === null ? '' : `&sessionId=${encodeURIComponent(driverId)}`)
+        const body = await requestJson(`${API.state}?${query}`, { method: 'GET', headers: { accept: 'application/json' } })
+        if (body.ok !== true) return
+        setData(previous => previous.view === 'project' && previous.phase === 'ready'
+          ? {
+            ...previous,
+            project: body.data?.project ?? previous.project,
+            nodes: Array.isArray(body.data?.nodes) ? body.data.nodes : previous.nodes,
+            edges: Array.isArray(body.data?.edges) ? body.data.edges : previous.edges,
+            plan: body.data?.plan ?? previous.plan,
+            execution: body.data?.execution ?? null,
+          }
+          : previous)
+      }, [])
+
+      /** P3-14：项目卡暂停/停止/继续 → 真实引擎动作（失败退回可见 toast）。 */
+      const runEngineAction = React.useCallback(async ({ action, current }) => {
+        const project = data.project
+        if (project === null) return { ok: false, message: '没有打开的项目' }
+        const engineAction = action === 'pause' && current === 'paused'
+          ? 'resume'
+          : action === 'stop' && current === 'stopped'
+            ? 'resume'
+            : action
+        const sessionId = currentDriverSessionId()
+        const body = await postJson(API.engine, {
+          action: engineAction,
+          projectId: project.id,
+          ...(sessionId === null ? {} : { sessionId }),
+        })
+        if (body.ok !== true) return { ok: false, message: errorText(body) }
+        await silentRefresh()
+        const runState = engineAction === 'stop'
+          ? 'stopped'
+          : engineAction === 'pause'
+            ? 'paused'
+            : 'live'
+        const notice = engineAction === 'stop'
+          ? '已停止：在途 turn 已中止'
+          : engineAction === 'pause'
+            ? '已暂停：不再派发新 attempt'
+            : '已恢复：继续派发'
+        return { ok: true, runState, notice }
+      }, [data.project, silentRefresh])
+
+      // P3-14：项目画布可见时轮询执行面（可见 2s / 隐藏 ~10s）。
+      React.useEffect(() => {
+        if (!panel.overlayOpen || data.view !== 'project' || selectedProjectId === null) return undefined
+        let hiddenTicks = 0
+        const timer = setInterval(() => {
+          if (document.hidden) {
+            hiddenTicks += 1
+            if (hiddenTicks % 5 !== 0) return
+          } else {
+            hiddenTicks = 0
+          }
+          void silentRefresh()
+        }, 2000)
+        return () => clearInterval(timer)
+      }, [panel.overlayOpen, data.view, selectedProjectId, silentRefresh])
 
       /** 计划审批（human-only）：批准 / 驳回当前 planVersion，成功后重读 state。 */
       const runPlanAction = React.useCallback(async (action, extra) => {
@@ -6228,6 +6428,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
               onCloseOverlay: () => { exitToConversation() },
               onRefresh: refresh,
               onNotice: showToast,
+              onEngineAction: runEngineAction,
             })
             : h(CanvasEmptyState, {
               phase: emptyPhase,
@@ -6260,6 +6461,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             driverId: data.driverId,
             project: data.project,
             plan: data.plan,
+            execution: data.execution,
             approvalBusy,
             inlineChat: data.context?.inlineChat === true,
             onApprovePlan: () => { void runPlanAction('approve-plan') },

@@ -224,11 +224,29 @@ test('detail model：会话信息只暴露 id 前缀 + pinned sandbox，不泄�
   assert.equal(noSession.session.node, null)
 })
 
-test('detail model：最近执行/证据/审批都是 P1 占位（未来填真实数据不破坏形状）', () => {
+test('detail model：无引擎数据时 recent attempt/证据保持空形状，审批占位', () => {
   const model = buildDetailModel(DETAIL_NODES[2], { nodes: DETAIL_NODES, edges: DETAIL_EDGES })
-  assert.deepEqual(model.attempts, { available: false, count: 0 })
-  assert.deepEqual(model.evidence, { available: false, count: 0 })
+  assert.deepEqual(model.attempts, { available: false, count: 0, latest: null })
+  assert.deepEqual(model.evidence, { available: false, count: 0, latest: null })
+  assert.equal(model.budget, null)
   assert.deepEqual(model.approval, { placeholder: true, disabled: true })
+})
+
+test('detail model：execution 里的 attempt/证据/预算进入详情模型', () => {
+  const execution = {
+    budget: { used: { attemptsBudgetCounted: 2, tokensIn: 100, tokensOut: 20, activeMs: 1000, dayTokensUsed: 120 }, limits: { attempts: 200, tokens: 5000000, dayTokens: 8000000 } },
+    attempts: [
+      { attemptId: 'a1', nodeId: DETAIL_NODES[2].id, attemptNo: 1, trigger: 'initial', stopReason: 'completed', failure: null, correctionRounds: 1, resultSummary: '完成登录', evidence: { files: ['src/a.js'], deleted: [], outOfScope: [], checks: [{ id: 'build', ok: true, exitCode: 0 }] } },
+    ],
+  }
+  const model = buildDetailModel(DETAIL_NODES[2], { nodes: DETAIL_NODES, edges: DETAIL_EDGES, execution })
+  assert.equal(model.attempts.available, true)
+  assert.equal(model.attempts.count, 1)
+  assert.equal(model.attempts.latest.attemptNo, 1)
+  assert.equal(model.attempts.latest.correctionRounds, 1)
+  assert.equal(model.evidence.available, true)
+  assert.equal(model.evidence.count, 2)
+  assert.equal(model.budget.limits.attempts, 200)
 })
 
 // ───────────────────────── 3. i18n ─────────────────────────
@@ -492,8 +510,8 @@ test('详情 tab：完整只读区块 + P2 计划审批面（data-orch-detail / 
   assert.equal(CLIENT_TEXT.includes("'data-approval': 'placeholder'"), false, 'P2 不应再渲染占位审批按钮')
   assert.ok(CLIENT_TEXT.includes('onApprove: onApprovePlan'), '审批面必须把 onApprovePlan 映射到 onApprove')
   assert.ok(CLIENT_TEXT.includes('onReject: onRejectPlan'), '审批面必须把 onRejectPlan 映射到 onReject')
-  assert.ok(CLIENT_TEXT.includes('buildDetailModel(node, { nodes, edges, driverId })'), '详情未用 shared 详情模型')
-  assert.ok(CLIENT_TEXT.includes('h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, approvalBusy, onApprovePlan, onRejectPlan })'), '面板未把 project/plan/审批回调传给详情')
+  assert.ok(CLIENT_TEXT.includes('buildDetailModel(node, { nodes, edges, driverId, execution })'), '详情未用 shared 详情模型（含执行面）')
+  assert.ok(CLIENT_TEXT.includes('h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, execution, approvalBusy, onApprovePlan, onRejectPlan })'), '面板未把 project/plan/execution/审批回调传给详情')
 })
 
 test('P2 审批回调初始化顺序：showToast 必须先于 runPlanAction 定义（否则主面板 TDZ 崩溃）', () => {

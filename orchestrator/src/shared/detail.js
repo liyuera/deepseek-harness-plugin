@@ -107,6 +107,19 @@ export function buildDetailModel(node, options) {
   const nodes = Array.isArray(opts.nodes) ? opts.nodes : []
   const edges = Array.isArray(opts.edges) ? opts.edges : []
   const nodeSession = sessionIdPrefixOf(node.chatSessionId)
+  const execution = opts.execution !== null && typeof opts.execution === 'object' ? opts.execution : null
+  const nodeAttempts = execution !== null && Array.isArray(execution.attempts)
+    ? execution.attempts
+      .filter(attempt => attempt !== null && typeof attempt === 'object' && attempt.nodeId === node.id)
+      .sort((a, b) => (Number.isFinite(b.attemptNo) ? b.attemptNo : 0) - (Number.isFinite(a.attemptNo) ? a.attemptNo : 0))
+    : []
+  const latestAttempt = nodeAttempts.length > 0 ? nodeAttempts[0] : null
+  const latestEvidence = latestAttempt !== null && latestAttempt.evidence !== null && typeof latestAttempt.evidence === 'object'
+    ? latestAttempt.evidence
+    : null
+  const budget = execution !== null && execution.budget !== null && typeof execution.budget === 'object'
+    ? execution.budget
+    : null
   return {
     id: textOfDetail(node.id),
     name: textOfDetail(node.name) === '' ? textOfDetail(node.id) : textOfDetail(node.name),
@@ -127,9 +140,31 @@ export function buildDetailModel(node, options) {
       sandboxPinned: node.chatSandboxPinned === true,
       hasSession: nodeSession !== null,
     },
-    // P1 没有执行引擎：attempt/证据只给稳定占位形状，P3 填真实数据。
-    attempts: { available: false, count: 0 },
-    evidence: { available: false, count: 0 },
+    // P3-14：真实 attempt/证据（来自 state 路由的 execution；无引擎数据时保持占位形状）。
+    attempts: {
+      available: nodeAttempts.length > 0,
+      count: nodeAttempts.length,
+      latest: latestAttempt === null ? null : {
+        attemptNo: Number.isFinite(latestAttempt.attemptNo) ? latestAttempt.attemptNo : null,
+        trigger: textOfDetail(latestAttempt.trigger),
+        stopReason: textOfDetail(latestAttempt.stopReason),
+        failure: latestAttempt.failure !== null && latestAttempt.failure !== undefined && typeof latestAttempt.failure === 'object'
+          ? { code: textOfDetail(latestAttempt.failure.code), message: textOfDetail(latestAttempt.failure.message) }
+          : null,
+        resultSummary: textOfDetail(latestAttempt.resultSummary),
+        correctionRounds: Number.isInteger(latestAttempt.correctionRounds) ? latestAttempt.correctionRounds : 0,
+        endedAt: Number.isFinite(latestAttempt.endedAt) ? latestAttempt.endedAt : null,
+      },
+    },
+    evidence: {
+      available: latestEvidence !== null,
+      count: latestEvidence === null
+        ? 0
+        : (Array.isArray(latestEvidence.files) ? latestEvidence.files.length : 0)
+          + (Array.isArray(latestEvidence.checks) ? latestEvidence.checks.length : 0),
+      latest: latestEvidence,
+    },
+    budget,
     // 唯一审批面（P2 接 sys:plan-approval-v*）：P1 只读占位。
     approval: { placeholder: true, disabled: true },
   }

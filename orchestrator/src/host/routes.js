@@ -100,6 +100,72 @@ const ok = (data) => json(200, { ok: true, data })
 const staticError = (status, code, message) => json(status, { ok: false, code, message })
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+/**
+ * P3-14 执行面摘要：engine 运行时 + attempt 摘要 + 预算。失败时返回 null，
+ * `state` 路由其余字段照常返回（引擎未装配/项目还没跑过都不影响画布）。
+ */
+function describeExecution(store, engineService, project) {
+  let engine = null
+  let stats = null
+  if (engineService !== undefined && typeof engineService.snapshot === 'function') {
+    try {
+      const snapshot = engineService.snapshot({ projectId: project.id })
+      if (snapshot !== null && snapshot !== undefined && snapshot.ok === true) {
+        engine = snapshot.data.engine
+        stats = snapshot.data.stats
+      }
+    } catch {
+      engine = null
+      stats = null
+    }
+  }
+  let attempts = []
+  try {
+    attempts = store.listAttempts(project.id).map((attempt) => ({
+      attemptId: attempt.attemptId,
+      nodeId: attempt.nodeId,
+      attemptNo: attempt.attemptNo,
+      trigger: attempt.trigger ?? null,
+      stopReason: attempt.stopReason ?? null,
+      startedAt: Number.isFinite(attempt.startedAt) ? attempt.startedAt : null,
+      endedAt: Number.isFinite(attempt.endedAt) ? attempt.endedAt : null,
+      failure: isPlainObject(attempt.failure) ? attempt.failure : null,
+      correctionRounds: Number.isInteger(attempt.correctionRounds) ? attempt.correctionRounds : 0,
+      resultSummary: isPlainObject(attempt.result) && typeof attempt.result.summary === 'string'
+        ? attempt.result.summary.slice(0, 200)
+        : null,
+      evidence: isPlainObject(attempt.evidence) ? {
+        baselineId: typeof attempt.evidence.baselineId === 'string' ? attempt.evidence.baselineId : null,
+        files: Array.isArray(attempt.evidence.files) ? attempt.evidence.files.slice(0, 20) : [],
+        deleted: Array.isArray(attempt.evidence.deleted) ? attempt.evidence.deleted.slice(0, 20) : [],
+        outOfScope: Array.isArray(attempt.evidence.outOfScope) ? attempt.evidence.outOfScope.slice(0, 20) : [],
+        diffStat: isPlainObject(attempt.evidence.diffStat) ? attempt.evidence.diffStat : null,
+        checks: Array.isArray(attempt.evidence.checks) ? attempt.evidence.checks.map((check) => ({
+          id: check.id ?? null,
+          name: check.name ?? null,
+          ok: check.ok === true,
+          exitCode: check.exitCode ?? null,
+          timedOut: check.timedOut === true,
+          message: typeof check.message === 'string' ? check.message : null,
+          outputTail: typeof check.outputTail === 'string' ? check.outputTail.split('\n').slice(-20).join('\n') : null,
+        })) : [],
+      } : null,
+      retention: attempt.retention ?? null,
+    }))
+  } catch {
+    attempts = []
+  }
+  return {
+    engine,
+    stats,
+    budget: {
+      used: isPlainObject(project.budgetUsed) ? project.budgetUsed : null,
+      limits: isPlainObject(project.settings) && isPlainObject(project.settings.budget) ? project.settings.budget : null,
+    },
+    attempts,
+  }
+}
 const nonEmptyString = (value) => typeof value === 'string' && value.trim() !== ''
 const storeError = (status, result) => staticError(status, result.code, STORE_MESSAGES[result.code] ?? '写入失败')
 
@@ -251,6 +317,8 @@ export function makeRouteHandlers({
           driverCwd: inlineChat ? driverCwd : null,
           inlineChat,
         },
+        // P3-14：执行面（引擎状态 + attempt 摘要 + 预算），供画布/详情展示。
+        execution: describeExecution(store, engineService, global.project),
       })
     },
 

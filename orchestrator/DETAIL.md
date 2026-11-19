@@ -133,7 +133,8 @@ spec §11.16 的 `orchestrator:selection/panel/theme` CustomEvent **P1 未实现
 ### 5.2 host 安全边界
 
 - **通道**：官方 `connection.fetch`，路径以 `/api` 开头、`requestBody:'buffered'`、返回 WHATWG `Response`；宿主 carrier 已完成认证 cookie / Host / Origin / peer admission（P0-3 实测裸 curl 401、跨站 403）。**不自建 webServer 路由**（P0 dev 路由已删）。
-- **全局面（P2.5）**：`projects/state/project/node/action` 不再按请求方 session 的 workspace 过滤——编排台是公共功能；项目查找只按 `projectId`，错误统一静态 404。`state` 的 `sessionId` 可选，仅用于 `context.inlineChat`。
+- **全局面（P2.5）**：`projects/state/project/node/action` 不再按请求方 session 的 workspace 过滤——编排台是公共功能；项目查找只按 `projectId`，错误统一静态 404。`state` 的 `sessionId` 可选，仅用于 `context.inlineChat`；P3-14 起 `state` 额外返回 `execution`（引擎运行态/attempt 摘要/预算），画布 2s 轮询用它刷新运行时。
+- **引擎控制（P3-13/P3-14）**：`POST /engine` 的人工动作要求驱动租约（非 driver → 403 `not-driver`）；client 项目卡暂停/停止/继续按钮接真实引擎，失败退回可见 toast；详情 tab 显示最近 attempt/失败/continuation 轮次、证据（改动/删除/范围外/checks）与预算行。
 - **会话必需面**：`session/open` 仍要求 live driver（`agents.get`），其 `header.cwd` 必须等于项目 `cwd`；`session/ensure` 只接受项目 `projectId`（不接收任意路径），返回 driver id；driver 由 `ensureDriver` 取项目工作区现有 live 会话或通过 `sessionController.create` 创建普通会话。
 - **请求体**：JSON object only、≤64KiB；错误静态化（`invalid-body/body-too-large/internal-error` + 固定中文消息），宿主/存储异常文本不出网。
 - **沙箱**：节点会话创建后立即 pin `workspace-write`（两段式：等 child live 后 `session.append('sandbox/mode')`）；`chatSandboxPinned` 落库，UI 显示「权限：工作区内修改（编排台固定）」并隐藏原生权限选择器。
@@ -159,10 +160,9 @@ spec §11.16 的 `orchestrator:selection/panel/theme` CustomEvent **P1 未实现
 
 > 完整任务拆分：`docs/superpowers/plans/2026-11-19-orchestrator-p3-execution-engine-plan.md`。
 
-P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 与详情审批动作。P2.5 已完成：全局项目总览、跨工作区项目列表、无会话新建/进入项目、`session/ensure` 驱动的普通 Conversation 节点对话。P3-01–P3-13 已完成（P3A/P3B/P3C + P3D 控制面）：存储 v2（attempt/通知表 + 有界保留、节点/项目执行字段）、确定性状态机（迁移表 + 三键 CAS + 迟到/幂等）、基线证据（纯 Node 快照/比对，不调 git）、checks runner（cmd/glob/file + env 净化 + 超时 + 输出截断）、调度骨架（就绪/波次/容量/scope 冲突/租约门禁 + 单飞 tick，只写 queued）、attempt 执行器（会话/prompt/claim/验收/证据三绑定，端口注入可离线测）、claim 工具（`orch_submit_result` 会话绑定 + `orch_node` 终态拒绝）、验收/continuation（加权阈值 + 同会话 ≤5 轮 + 耗尽 awaiting-human + 谎报拆穿）、崩溃重试（失败码分类、初次+3、同会话优先/retry-new-session、耗尽 failed(crash)）、停滞看门狗（20min stalled 派生 + ping/升级 + 永不 failed）、预算/熔断/租约（三层预算 + reserve/settle + paused(budget-exhausted)、连续失败熔断 + paused(breaker)、30s/90s 驱动租约 + not-driver）、通知/恢复（outbox dedupe + 2/min 限流、重启对账 interrupted + 幂等恢复 + 孤儿门禁）、引擎控制面（start/pause/resume/stop/step/continue + snapshot 路由，驱动租约授权，2s tick 单飞，stop abort 不销毁会话）。剩余：
+P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approval-v*` 与详情审批动作。P2.5 已完成：全局项目总览、跨工作区项目列表、无会话新建/进入项目、`session/ensure` 驱动的普通 Conversation 节点对话。P3-01–P3-14 已完成（P3A/P3B/P3C + P3D 控制面/UI）：存储 v2（attempt/通知表 + 有界保留、节点/项目执行字段）、确定性状态机（迁移表 + 三键 CAS + 迟到/幂等）、基线证据（纯 Node 快照/比对，不调 git）、checks runner（cmd/glob/file + env 净化 + 超时 + 输出截断）、调度骨架（就绪/波次/容量/scope 冲突/租约门禁 + 单飞 tick，只写 queued）、attempt 执行器（会话/prompt/claim/验收/证据三绑定，端口注入可离线测）、claim 工具（`orch_submit_result` 会话绑定 + `orch_node` 终态拒绝）、验收/continuation（加权阈值 + 同会话 ≤5 轮 + 耗尽 awaiting-human + 谎报拆穿）、崩溃重试（失败码分类、初次+3、同会话优先/retry-new-session、耗尽 failed(crash)）、停滞看门狗（20min stalled 派生 + ping/升级 + 永不 failed）、预算/熔断/租约（三层预算 + reserve/settle + paused(budget-exhausted)、连续失败熔断 + paused(breaker)、30s/90s 驱动租约 + not-driver）、通知/恢复（outbox dedupe + 2/min 限流、重启对账 interrupted + 幂等恢复 + 孤儿门禁）、引擎控制面（start/pause/resume/stop/step/continue + snapshot 路由，驱动租约授权，2s tick 单飞，stop abort 不销毁会话）、UI 执行面（画布 2s/10s 轮询、暂停/停止/继续接真实引擎、详情 attempt/证据/预算、运行态 modechip）。剩余：
 
-1. **UI 执行面（P3-14）**：项目卡/画布运行时状态、attempt 序号/最近失败、`stalled`/`awaiting-human` 强提醒、详情 attempt/证据/checks、预算条；client 暂停/停止/继续按钮接 `POST /engine` 真实现；快照轮询（可见 2s/不可见 10s）。
-2. **端到端验收（P3-15）**：真实 demo 项目按 spec §15.3 跑 3 波（通过、失败 continuation、crash、stall、预算暂停、reload 恢复）。
+1. **端到端验收（P3-15）**：真实 demo 项目按 spec §15.3 跑 3 波（通过、失败 continuation、crash、stall、预算暂停、reload 恢复）。
 4. **事件**：host `agent/created`/`session/event`/`agent/disposed` 注册节点会话与线程/attempt 绑定；`systemPrompt.section/context` 注入驱动会话 playbook 与节点上下文；`subagents.sendMessage` 唤醒；`tokenMeter.measure` 结算预算。
 5. **UI 写动作**：项目卡「暂停/停止」真实 action、门禁/契约审批、影响卡/提议（P4）。
 6. **preset/守卫**：`orchestrator-manager/worker/verifier/gate` preset、工具白名单、env 白名单、git ref 审计（spec §6.4/§13.5）。

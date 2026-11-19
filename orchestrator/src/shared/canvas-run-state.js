@@ -1,15 +1,15 @@
 /**
- * 画布运行态（P1 占位）状态机 —— Task 6d。
+ * 画布运行态状态机 —— Task 6d / P3-14。
  *
- * 原型 v0.4 的项目卡有「暂停 / 停止」两个按钮，但原型 mock 本身没有接执行引擎（两个
- * `data-action` 按钮没有 onclick）。P1 同样没有执行引擎，不过用户要求「可以点击的地方
- * 必须有效果」：点按钮至少要有**可见状态变化**，不能静默。
+ * 原型 v0.4 的项目卡有「暂停 / 停止」两个按钮。P3-14 起这两个按钮接真实引擎路由
+ * （`POST /api/orchestrator/engine`），本函数只负责把引擎结果映射到 modechip 文案；
+ * 无引擎回调时保留本地状态机兜底（不静默）。
  *
  * 这里把「运行态 + modechip 文案 + 提示文案」收敛成一个纯函数：
- *   - 基线 `live`（modechip「只读」，P1 不虚构自动运行）；
- *   - 「暂停」↔「已暂停」（amber），再点一下恢复；
+ *   - 基线 `live`（modechip「运行中」）；
+ *   - 「暂停」↔「已暂停」（amber），再点一下恢复（引擎 resume）；
  *   - 「停止」→「已停止」（red），再点一下恢复；暂停中可直接停止；
- *   - 每次切换都返回一条用户可读的 toast 文案（P1 占位，P2 接执行引擎后换成真实语义）。
+ *   - 每次切换都返回一条用户可读的 toast 文案。
  *
  * `client.js` 跑在浏览器模块加载器里，拿不到仓库相对 import，所以本函数在 `client.js`
  * 里有一份**逐字内联副本**（同名函数）；`test/canvas-feedback.test.js` 读两个文件做
@@ -29,10 +29,10 @@ export const CANVAS_RUN_STATES = Object.freeze(['live', 'paused', 'stopped'])
  */
 export function nextCanvasRunState(state, action) {
   const current = state === 'paused' || state === 'stopped' ? state : 'live'
-  const liveChip = { label: '只读', tone: '', title: 'P1 只读：暂无执行引擎，暂停/停止为状态占位' }
-  const pausedChip = { label: '已暂停', tone: 'warn', title: '已暂停（P1 占位状态，P2 接入执行引擎后生效）' }
-  const stoppedChip = { label: '已停止', tone: 'danger', title: '已停止（P1 占位状态，P2 接入执行引擎后生效）' }
-  const resumedNotice = '已恢复：P1 只读状态（暂无执行引擎，P2 接入后生效）'
+  const liveChip = { label: '运行中', tone: '', title: '执行引擎运行中（2s tick）' }
+  const pausedChip = { label: '已暂停', tone: 'warn', title: '已暂停派发：已开始的 turn 会继续到结束' }
+  const stoppedChip = { label: '已停止', tone: 'danger', title: '已停止：在途 turn 已中止，可恢复' }
+  const resumedNotice = '已恢复：继续派发'
   if (action === 'pause') {
     if (current === 'paused') {
       return { state: 'live', changed: true, modechip: liveChip, notice: resumedNotice }
@@ -41,7 +41,7 @@ export function nextCanvasRunState(state, action) {
       state: 'paused',
       changed: true,
       modechip: pausedChip,
-      notice: '已暂停：P1 只读占位（暂无执行引擎，P2 接入后生效）',
+      notice: '已暂停：不再派发新 attempt',
     }
   }
   if (action === 'stop') {
@@ -52,7 +52,7 @@ export function nextCanvasRunState(state, action) {
       state: 'stopped',
       changed: true,
       modechip: stoppedChip,
-      notice: '已停止：P1 只读占位（暂无执行引擎，P2 接入后生效）',
+      notice: '已停止：在途 turn 已中止',
     }
   }
   return {
