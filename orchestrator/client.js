@@ -5367,7 +5367,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const hostRef = React.useRef(null)
       const engineRef = React.useRef(null)
       const callbacksRef = React.useRef({})
-      callbacksRef.current = { onSelect, onOpenChat, onOpenDetail, onDeselect, onCloseOverlay, onRefresh, onNotice, onEngineAction }
+      callbacksRef.current = { onSelect, onOpenChat, onOpenDetail, onDeselect, onCloseOverlay, onRefresh, onNotice, onUiAction, onEngineAction }
       const hostTheme = useHostTheme()
       // Task 7 i18n：语言变化 → 引擎重写节点 aria-label / 折叠按钮文案 / 静态 AX 标签。
       const localeRevision = useLocaleRevision()

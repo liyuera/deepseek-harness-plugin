@@ -1160,3 +1160,14 @@ test('P6-01：画布读写走订阅发布（SSE + 命令通道），不再轮询
   assert.ok(client.includes("event.type === 'projects'"), '缺 projects 推送处理')
   assert.ok(client.includes("event.type === 'state'"), '缺 state 推送处理')
 })
+
+test('P6-04：画布按钮回调包含 onUiAction（否则 ui.log 不落盘）', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
+  assert.ok(client.includes('callbacksRef.current = { onSelect, onOpenChat, onOpenDetail, onDeselect, onCloseOverlay, onRefresh, onNotice, onUiAction, onEngineAction }'),
+    'callbacksRef 必须包含 onUiAction')
+  assert.ok(client.includes('function reportUiAction(action, detail)'), '缺少画布按钮日志上报函数')
+  assert.ok(client.includes("type: 'ui-action'"), '缺少 ui-action 命令')
+})
