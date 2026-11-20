@@ -191,6 +191,6 @@ test('canvas engine is mounted through a shadow root', () => {
   assert.ok(CLIENT_TEXT.includes('attachShadow({ mode: \'open\' })'), '画布必须挂到 attachShadow 的 shadow root')
   assert.ok(CLIENT_TEXT.includes('function createPrototypeCanvas('), '缺少原型画布引擎')
   assert.ok(CLIENT_TEXT.includes('function PrototypeCanvasSurface('), '缺少画布宿主组件')
-  assert.ok(CLIENT_TEXT.includes('adaptCanvasGraph({ project: canvasProject, nodes: canvasNodes, edges: canvasEdges })'),
-    '画布数据必须经 adaptCanvasGraph 适配成原型节点形状')
+  assert.ok(CLIENT_TEXT.includes('adaptCanvasGraph({ project: canvasProject, nodes: canvasNodes, edges: canvasEdges, execution: data.execution })'),
+    '画布数据必须经 adaptCanvasGraph 适配成原型节点形状（含执行面）')
 })

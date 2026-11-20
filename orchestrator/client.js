@@ -1625,15 +1625,24 @@ window.__ModuleLoader__.load({
      * @param {{project?: {id?: string, name?: string}|null, nodes?: Array<object>, edges?: Array<object>}} graph
      * @returns {{project: {id: string, name: string}|null, nodes: Array<object>, summary: object}}
      */
-    function adaptCanvasGraph({ project, nodes, edges } = {}) {
+    function adaptCanvasGraph({ project, nodes, edges, execution } = {}) {
       const adaptedNodes = adaptCanvasNodes({ nodes, edges })
       const adaptedProject = project === null || project === undefined
         ? null
         : {
           id: typeof project.id === 'string' ? project.id : '',
           name: typeof project.name === 'string' ? project.name : '',
+          // P3-14 修复：画布运行态需要 project.status/statusReason（暂停/停止 chip）。
+          status: typeof project.status === 'string' ? project.status : null,
+          statusReason: project.statusReason !== null && typeof project.statusReason === 'object' ? project.statusReason : null,
         }
-      return { project: adaptedProject, nodes: adaptedNodes, summary: canvasProjectSummary(adaptedNodes) }
+      return {
+        project: adaptedProject,
+        nodes: adaptedNodes,
+        summary: canvasProjectSummary(adaptedNodes),
+        // P3-14 修复：执行面（engine.running）驱动「启动/继续/引擎运行中」按钮。
+        execution: execution !== null && typeof execution === 'object' ? execution : null,
+      }
     }
 
     /**
@@ -2062,7 +2071,7 @@ window.__ModuleLoader__.load({
         : null,
       nodeProposals.length > 0
         ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'proposals', 'data-orch-proposals': 'pending' },
-          h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, '待确认变更'),
+          h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, `待确认变更（${nodeProposals.length}）`),
           nodeProposals.map((item) => h('div', {
             className: 'orch-note',
             key: `proposal:${item.proposalId}`,
@@ -6282,8 +6291,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 
       // 适配是纯函数（shared `canvas-data.js` 的逐字内联副本）：换数据才重算，画布以 key 重挂载。
       const canvasGraph = React.useMemo(
-        () => adaptCanvasGraph({ project: canvasProject, nodes: canvasNodes, edges: canvasEdges }),
-        [canvasProject, canvasNodes, canvasEdges],
+        () => adaptCanvasGraph({ project: canvasProject, nodes: canvasNodes, edges: canvasEdges, execution: data.execution }),
+        [canvasProject, canvasNodes, canvasEdges, data.execution],
       )
 
       /** 画布「对话」/双击：按 id 找到 host 节点，走 Task 5 的 openNodeChat（会话复用/打开）。 */

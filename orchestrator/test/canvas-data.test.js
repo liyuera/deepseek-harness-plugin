@@ -207,11 +207,11 @@ test('adaptCanvasGraph normalizes the project and tolerates empty input', () => 
     nodes: [hostNode({ id: 'root', kind: 'project', name: '会员中心' })],
     edges: [],
   })
-  assert.deepEqual(graph.project, { id: 'p1', name: '会员中心 2.0' })
+  assert.deepEqual(graph.project, { id: 'p1', name: '会员中心 2.0', status: null, statusReason: null })
   assert.equal(graph.nodes.length, 1)
   assert.deepEqual(graph.summary, { total: 1, leaves: 1, done: 0, running: 0, gates: 0 })
 
-  assert.deepEqual(adaptCanvasGraph({}), { project: null, nodes: [], summary: { total: 0, leaves: 0, done: 0, running: 0, gates: 0 } })
+  assert.deepEqual(adaptCanvasGraph({}), { project: null, nodes: [], summary: { total: 0, leaves: 0, done: 0, running: 0, gates: 0 }, execution: null })
   assert.deepEqual(adaptCanvasGraph({ project: null, nodes: null, edges: null }).project, null)
   assert.deepEqual(adaptCanvasNodes({}), [])
   // 非对象 / 缺 id 的节点被丢弃，避免画布渲染出无 id 卡片。

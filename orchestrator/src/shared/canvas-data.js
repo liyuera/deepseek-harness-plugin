@@ -270,13 +270,22 @@ export function canvasProjectSummary(nodes) {
  * @param {{project?: {id?: string, name?: string}|null, nodes?: Array<object>, edges?: Array<object>}} graph
  * @returns {{project: {id: string, name: string}|null, nodes: Array<object>, summary: object}}
  */
-export function adaptCanvasGraph({ project, nodes, edges } = {}) {
+export function adaptCanvasGraph({ project, nodes, edges, execution } = {}) {
   const adaptedNodes = adaptCanvasNodes({ nodes, edges })
   const adaptedProject = project === null || project === undefined
     ? null
     : {
       id: typeof project.id === 'string' ? project.id : '',
       name: typeof project.name === 'string' ? project.name : '',
+      // P3-14 修复：画布运行态需要 project.status/statusReason（暂停/停止 chip）。
+      status: typeof project.status === 'string' ? project.status : null,
+      statusReason: project.statusReason !== null && typeof project.statusReason === 'object' ? project.statusReason : null,
     }
-  return { project: adaptedProject, nodes: adaptedNodes, summary: canvasProjectSummary(adaptedNodes) }
+  return {
+    project: adaptedProject,
+    nodes: adaptedNodes,
+    summary: canvasProjectSummary(adaptedNodes),
+    // P3-14 修复：执行面（engine.running）驱动「启动/继续/引擎运行中」按钮。
+    execution: execution !== null && typeof execution === 'object' ? execution : null,
+  }
 }
