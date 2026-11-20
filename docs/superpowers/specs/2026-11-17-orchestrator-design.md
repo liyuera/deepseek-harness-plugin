@@ -300,12 +300,12 @@
 | `stale` | 被上游变更标过期 | 影响引擎 | → `queued`（重排）、`canceled` |
 | `canceled` | 取消（带原因） | 人工（非 running）/ agent（仅 draft 叶子） | 终态 |
 
-- 显式补充迁移：`stale→queued`、`done→blocked`（verifier 否决）、`awaiting-human→blocked`（除计划门禁外的门禁驳回，`blockedReason=gate-rejected`；计划门禁走 `canceled`）、`ready→done`（orchestrator 叶子：主 agent 提交产物并通过宿主校验）。
+- 显式补充迁移：`stale→queued`、`done→blocked`（verifier 否决）、`awaiting-human→blocked`（除计划门禁外的门禁驳回，`blockedReason=gate-rejected`；计划门禁走 `canceled`）、`ready→done`（P6-03 起统一走 attempt；不再有「orchestrator 叶子」旁路）。
 - **`draft` 的唯一来源是「计划未批准」**；批准时全部叶子置 `ready`（§7.5），后续派发由 §8.1 的依赖/契约/预算门控。
 - **项目状态与节点状态分开**：`awaiting-approval` 是 Project 状态；计划驳回 = 项目回 `planning` + 当前 `sys:plan-approval-v*` 节点 `canceled`（不是节点 `draft`）。
 - 容器状态由子节点聚合：任一 `blocked` > 任一 `stale` > 任一 `running/verifying` > 任一 `awaiting-human` > 全部 `done` → `done`；全部 `draft` → `draft`。进度 = 已完成叶子 / 全部叶子。
 - **写规则**：所有迁移在 store 写队列内做三键 CAS：`expectedStatus` + `expectedVersion` + `attemptId`；失败返回 `stale-transition`/`stale-view`。晚到结果只写 `attempts`/`events` 并标 `superseded`，不回写节点。
-- 就绪条件见 8.1；human/system/orchestrator 叶子分别走 `awaiting-human`、宿主命令通道、驱动会话待办，调度器不把它们排进 worker 队列。
+- 就绪条件见 8.1；human 节点走 `awaiting-human`、system 节点走宿主命令通道；**所有 task（含设计/调研类）都进派发队列**（P6-03），只有 gate/human 不派发。
 
 ### 5.5 尝试与证据
 
@@ -632,7 +632,7 @@ Attempt = {
 6. 项目 `approvedPlanVersion` 已存在且项目 `running`；
 7. 驱动租约有效（见 8.9），预算可预留。
 
-**orchestrator 叶子**（spec/decision/contract/research）不走 attempt：就绪后进入驱动会话待办（通知主 agent），主 agent 用 `orch_node {action:'complete', nodeId, artifact, notes}` 提交产物，宿主校验 acceptance/artifact 后 `ready→done`；不占 worker 名额、不计 attempts。
+**P6-03 起：不再有「不走 attempt」的叶子。** spec/decision/contract/research 等设计/调研类 task 同样派发为 attempt（通常 `readOnly:true`：可执行、只读、不得写文件），产物与证据由 attempt 正常提交；读写权限由任务内容决定，而不是类别。`orch_node complete` 保留给人工/外部提交产物，不再是设计类任务的唯一路径。
 **system 叶子**（test）：不建会话，宿主在沙箱内跑 checks 后直接 `ready→running→done/blocked`。
 
 波次 = 依赖 DAG 的拓扑层（BFS 深度）；`criticalPath` 用最长路径估算供 UI 展示；容器进度按叶子汇总。
@@ -652,7 +652,7 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 - **容量**：`maxWorkers = min(设置值, 运行实例 maxActiveSubagents - 2)`；容量从运行实例读取（本机实测 20，不写死 8）。容量等待**不记失败、不消耗 attempt**。
 - **写范围冲突**：已完成节点不打断；running 节点等其完成（默认策略，唯一策略）；queued 冲突回 `ready`。
 - 同一父容器下不额外限制并发（由写范围与预算约束）。
-- 调度器只派发 executor ∈ {worker, verifier, system} 的叶子；orchestrator 叶子只推送待办到驱动会话，不占 attempt/名额。
+- 调度器派发所有可执行的 task 叶子（worker/verifier/system 按 cat 分类）；gate/human 不派发。设计/调研类任务通过 readOnly 限制写权限，而不是跳过执行。
 
 ### 8.3 Attempt 执行契约
 
@@ -1680,3 +1680,14 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 4. 规划提示词（`buildPlanDraftPrompt`）明确：`readOnly` 只表示不得修改文件，仍会被派发；不要用它表示「不执行」。
 
 **测试**：scheduler 分类/派发 2 例、prompt 1 例、attempt 执行与违规 2 例（共 432）。
+
+
+## P6-03 所有 task 都必须执行（不再有 driver-leaf）
+
+**要求**：不管设计任务、调研任务还是实现任务，只要是 `task` 就必须被执行；是否能读写由任务内容（`readOnly`/`scope`/验收）决定，而不是由类别决定是否跳过。
+
+**改动**：
+1. `executorOf()` 删除 `driver` 分支：task 一律按 cat 分类（test→system，其余→worker），review→verifier，gate/human→human。
+2. 调度器删除 `driver-leaf` 跳过逻辑；所有 ready 的 task 进入 worker 队列（受容量约束）。
+3. 设计/调研类任务继续由 `readOnly:true` + 空 `scope` 表达「只读、不写文件」，attempt prompt/验收按 P6-02 强制。
+4. 设计文档 §8.1/§8.2「orchestrator 叶子走驱动会话待办」标记为**被 P6-03 取代**；`orch_node complete` 仅保留给人工/外部产物提交。

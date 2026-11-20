@@ -10,7 +10,8 @@
  *   3. 叶子状态 ∈ {ready, stale}，依赖（depends/consumes/verifies）全部 done，
  *      祖先链上没有 draft/cancelled、祖先 gate 未决；
  *   4. executor ∈ {worker, verifier, system} 才占 worker 队列；orchestrator 叶子
- *      （spec/decision/contract）与 gate/human 只进 skipped 说明；readOnly 只限制写文件，任务仍派发（P6-02）；
+ *      gate/human 只进 skipped 说明；**所有 task 都会派发**（P6-03：设计/调研类也一样，
+ *      readOnly 只限制写文件，不改变是否执行）；
  *   5. 容量 `min(设置值, maxActiveSubagents-2)`，active = queued+running+verifying；
  *   6. 写范围冲突与 running/queued/verifying 及同批候选串行（保守：可能重叠即冲突）。
  *
@@ -25,8 +26,6 @@ export const DEFAULT_MAX_WORKERS = 3
 export const ACTIVE_STATUSES = Object.freeze(['queued', 'running', 'verifying'])
 /** 叶子 kind（容器不派发）。 */
 const LEAF_KINDS = Object.freeze(['task', 'review', 'gate', 'human'])
-/** orchestrator 叶子：走驱动会话待办，不占 attempt/名额（§8.1）。 */
-const ORCHESTRATOR_CATS = Object.freeze(['spec', 'decision', 'contract'])
 /** 依赖类边：目标必须先 done（§5.3）。 */
 const DEPENDENCY_EDGE_TYPES = Object.freeze(['depends', 'consumes', 'verifies'])
 
@@ -37,16 +36,15 @@ const asArray = (value) => (Array.isArray(value) ? value : [])
  * 节点的执行者类别：worker / verifier / system / driver(orchestrator 叶子) / human / none。
  *
  * @param {object|null|undefined} node
- * @returns {'worker'|'verifier'|'system'|'driver'|'human'|'none'}
+ * @returns {'worker'|'verifier'|'system'|'human'|'none'}
  */
 export function executorOf(node) {
   if (!isRecord(node)) return 'none'
   if (node.kind === 'gate' || node.kind === 'human') return 'human'
   if (node.kind === 'review') return 'verifier'
   if (node.kind !== 'task') return 'none'
-  // readOnly 只限制「不得修改文件」，不改变执行者：任务仍要派发执行。
-  // 只有设计/决策/契约类（ORCHESTRATOR_CATS）作为 orchestrator 叶子由主控处理。
-  if (ORCHESTRATOR_CATS.includes(node.cat)) return 'driver'
+  // P6-03：所有 task 都必须被执行（设计/调研/契约类也一样）；
+  // readOnly / cat 只决定写权限与验收方式，不决定「是否执行」。
   if (node.cat === 'test') return 'system'
   return 'worker'
 }
@@ -167,7 +165,6 @@ export function planTick(state = {}) {
   for (const node of candidates) {
     const executor = executorOf(node)
     if (executor === 'human') { skipped.push({ nodeId: node.id, reason: 'human-gate' }); continue }
-    if (executor === 'driver') { skipped.push({ nodeId: node.id, reason: 'driver-leaf' }); continue }
     if (executor === 'none') { skipped.push({ nodeId: node.id, reason: 'not-dispatchable' }); continue }
     const dependency = dependencyIssue(node, byId, edges)
     if (dependency !== null) { skipped.push({ nodeId: node.id, reason: dependency }); continue }

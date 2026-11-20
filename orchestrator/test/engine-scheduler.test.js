@@ -52,11 +52,14 @@ const inputOf = (over = {}) => ({
   ...over,
 })
 
-test('executorOf：task→worker（含 readOnly），test→system，review→verifier，设计类→driver，门禁→human', () => {
+test('executorOf：所有 task 都按 cat 派发（含 readOnly/设计类），review→verifier，门禁→human', () => {
   assert.equal(executorOf(task('a')), 'worker')
   assert.equal(executorOf(task('a', { cat: 'test' })), 'system')
   assert.equal(executorOf(task('a', { kind: 'review' })), 'verifier')
-  assert.equal(executorOf(task('a', { cat: 'spec' })), 'driver')
+  // P6-03：设计/决策/契约类 task 也必须执行（按 worker 派发）
+  assert.equal(executorOf(task('a', { cat: 'spec' })), 'worker')
+  assert.equal(executorOf(task('a', { cat: 'decision' })), 'worker')
+  assert.equal(executorOf(task('a', { cat: 'contract' })), 'worker')
   // readOnly 只限制写文件，不改变执行者：仍要派发（P6-02 修正）
   assert.equal(executorOf(task('a', { readOnly: true })), 'worker')
   assert.equal(executorOf(task('a', { readOnly: true, cat: 'test' })), 'system')
@@ -210,19 +213,22 @@ test('项目门禁：非 running / 未审批计划不派发', () => {
   assert.equal(unapproved.reason, 'plan-not-approved')
 })
 
-test('orchestrator 叶子/门禁节点不占 worker 队列；system 叶子照常排队', () => {
-  const plan = planTick(inputOf({
-    nodes: [
-      task('spec', { cat: 'spec', scope: [] }),
-      task('gate', { kind: 'gate', scope: [] }),
-      task('sys', { cat: 'test' }),
-    ],
+test('P6-03：设计类 task 也进入派发队列；只有门禁/人工节点不派发', () => {
+  // 设计/决策/契约类 task 逐个都能进入派发（容量默认 3，按单节点验证）
+  for (const cat of ['spec', 'decision', 'contract']) {
+    const plan = planTick(inputOf({
+      nodes: [task('design-task', { cat, scope: [] })],
+    }))
+    assert.equal(plan.queued.length, 1, `${cat} 任务应进入派发队列`)
+    assert.equal(plan.queued[0].executor, 'worker')
+    assert.equal(plan.skipped.some((item) => item.reason === 'driver-leaf'), false, '不应再有 driver-leaf 跳过')
+  }
+  const gatePlan = planTick(inputOf({
+    nodes: [task('gate', { kind: 'gate', scope: [] }), task('human', { kind: 'human', scope: [] })],
   }))
-  assert.deepEqual(plan.queued.map((item) => item.nodeId), ['sys'])
-  assert.equal(plan.queued[0].executor, 'system')
-  const reasons = Object.fromEntries(plan.skipped.map((item) => [item.nodeId, item.reason]))
-  assert.equal(reasons.spec, 'driver-leaf')
+  const reasons = Object.fromEntries(gatePlan.skipped.map((item) => [item.nodeId, item.reason]))
   assert.equal(reasons.gate, 'human-gate')
+  assert.equal(reasons.human, 'human-gate')
 })
 
 test('祖先链：祖先 draft/cancelled 或 gate 未决时不就绪', () => {
