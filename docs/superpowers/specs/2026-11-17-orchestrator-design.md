@@ -1752,3 +1752,54 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 - 需求仍是数据块（`<<<REQUIREMENT … REQUIREMENT>>>`），禁止规划时实现代码或自行批准。
 
 **测试**：`test/plan-prompt.test.js` 3 例（schema 关键字齐全、需求块截断与隔离、缺字段降级）。
+
+
+## P6-07 并发写入归属（越界判定扩窗）
+
+**问题（真机 P5-05 端到端实测）**：`impl-note-model` 只改了自己 scope 内的 `app.js`/`app.test.mjs`，却被判
+`blocked(scope-violation)`，越界名单是并发 worker `impl-ui-markup` 写的 `index.html`/`style.css`。
+原因是归属只按「当前仍在 queued/running/verifying 的节点」判断：并发 worker 先收尾变 `done` 后，
+它的写入就没人认领，落在别的 attempt 证据里。
+
+**修正**（`attempt.js#attributeOutOfScope`）：
+- 归属集合 = 在途节点 scope ∪ **attempt 时间窗与本次重叠**的其它 attempt 所属节点 scope；
+  本次 attempt 的运行窗口取 `[startedAt, now()]`（不收尾就一直在窗内）。
+- 落在归属集合内的越界文件记 `evidence.foreignChanges` + `evidence.foreignFrom`（节点 id，仅提示、不阻断）；
+  其余才是 `violations`。
+- `readOnly` 违规同样只认**本节点**改动：`files ∪ violations`（并发 foreignChanges 不再误杀只读任务）。
+- 非重叠的历史 attempt 不参与归属，串行越界仍判 `scope-violation`。
+
+**测试**：`test/engine-attempt.test.js` 新增 3 例（先收尾并发写入不判越界；不重叠历史写入仍判越界；
+只读任务遇并发写入不算 readonly-violation）。**真机验证**：修复后 `orch_retry` 解除该节点，后续任务继续执行。
+
+
+## P6-08 orch_retry 工具（人工解除阻塞的 agent 面）
+
+**问题**：`blocked` 节点只能由画布「重试」按钮解除（`POST /api/orchestrator/retry`），agent 在会话里
+无法重试自己的节点——真机上 repair 一次越界/超时后必须点 UI。
+
+**实现**（`src/host/tools.js`）：新增 `orch_retry({ projectId, nodeId, reason? })`，与路由同义：
+- 校验工作区归属（`project.cwd === 工作区`）与节点存在；
+- 仅 `blocked` 可重试，走状态机 `to:'ready', event:'unblock'`（不写终态、不绕过引擎）；
+- 返回新节点 + `previous.blockedReason`，便于审计回看失败原因。
+
+**测试**：`test/tools.test.js` 1 例（blocked→ready、非 blocked 拒绝、跨工作区不可探测）。
+
+
+## P6-09 claim 归属兜底（同工作区第三方写入不再误杀）
+
+**问题（真机 P5-05 第二轮实测）**：`impl-note-model` 重试后再次 `blocked(scope-violation)`，越界名单是
+`docs/superpowers/specs/2026-11-17-orchestrator-design.md` —— 那是**主会话（用户/agent）在 attempt
+运行期间**写的文档。基线 diff 无法区分「本 worker 写的」与「同一工作区里别人写的」，并发归属（P6-07）
+只覆盖了「别的 worker」这一类。
+
+**修正**（`attempt.js`，三层归属）：
+1. **并发 scope**（P6-07）：其它在途节点 + attempt 时间窗重叠的节点 scope → `foreignChanges`；
+2. **claim 声明**（P6-09）：worker 在 `claim.changedFiles` 里**声明了具体文件**时，越界文件若不在声明里，
+   记为 `evidence.unclaimedChanges`（只提示，不阻断）；claim 声明了的越界文件仍判 `scope-violation`；
+3. claim 没声明文件（`changedFiles` 为空/缺失）→ 不做白名单，越界仍阻断（不能靠空声明绕过）。
+
+**取舍**：worker 若声称改 A 实际偷偷改 B，引擎目前靠证据提示 + 人工/门禁复核（spec 风险表同款结论：
+「明确归属才 violations，其余 foreignChanges + 门禁」）；彻底隔离需要 per-worker worktree（§6.4 预留）。
+
+**测试**：`test/engine-attempt.test.js` 新增 3 例（未声明的越界不阻断、承认越界仍阻断、空声明不能绕过）。

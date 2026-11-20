@@ -543,3 +543,63 @@ test('P6-07：readOnly 任务期间并发 worker 写文件 → 不算只读违�
   assert.equal(result.ok, true, '并发写入不应把只读任务判成 readonly-violation')
   assert.deepEqual(store.getAttempt('p1', 't1', 1).evidence.foreignChanges, ['src/x.js'])
 })
+
+test('P6-09：claim 声明了自己改的文件 → 未声明的越界文件只记 unclaimedChanges，不阻断', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd, scope: ['src/**'] })
+  const { executor } = executorFor(store, {
+    sendTurn: async () => {
+      await mkdir(join(cwd, 'src'), { recursive: true })
+      await mkdir(join(cwd, 'docs'), { recursive: true })
+      await writeFile(join(cwd, 'src', 'a.js'), 'a\n')
+      await writeFile(join(cwd, 'docs', 'spec.md'), 'spec\n') // 别人（用户/规划会话）在 attempt 期间写的
+      return {
+        claim: { status: 'done', summary: '完成', changedFiles: ['src/a.js'] },
+        turnStart: 1,
+        turnEnd: 2,
+      }
+    },
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, true)
+  const attempt = store.getAttempt('p1', 't1', 1)
+  assert.deepEqual(attempt.evidence.unclaimedChanges, ['docs/spec.md'])
+  assert.deepEqual(attempt.evidence.violations, [])
+})
+
+test('P6-09：claim 自己承认越界 → 仍 blocked(scope-violation)', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd, scope: ['src/**'] })
+  const { executor } = executorFor(store, {
+    sendTurn: async () => {
+      await mkdir(join(cwd, 'src'), { recursive: true })
+      await mkdir(join(cwd, 'docs'), { recursive: true })
+      await writeFile(join(cwd, 'src', 'a.js'), 'a\n')
+      await writeFile(join(cwd, 'docs', 'spec.md'), 'spec\n')
+      return {
+        claim: { status: 'done', summary: '完成', changedFiles: ['src/a.js', 'docs/spec.md'] },
+        turnStart: 1,
+        turnEnd: 2,
+      }
+    },
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'scope-violation')
+  assert.deepEqual(store.getAttempt('p1', 't1', 1).evidence.violations, ['docs/spec.md'])
+})
+
+test('P6-09：claim 没声明任何文件（changedFiles=[]）→ 越界仍阻断，不能靠空声明绕过', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd, scope: ['src/**'] })
+  const { executor } = executorFor(store, {
+    sendTurn: async () => {
+      await mkdir(join(cwd, 'docs'), { recursive: true })
+      await writeFile(join(cwd, 'docs', 'x.md'), 'x\n')
+      return { claim: { status: 'done', summary: '完成', changedFiles: [] }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'scope-violation')
+})

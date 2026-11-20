@@ -225,9 +225,32 @@ export function createAttemptExecutor({
         attemptStart: Number.isFinite(attempt.startedAt) ? attempt.startedAt : null,
         attemptEnd: Number.isFinite(now()) ? now() : null,
       })
+      // P6-09：claim 归属兜底。worker 在 claim.changedFiles 里声明了自己改的文件；
+      // 越界文件若**没有被 claim 声明**，更可能是同工作区里别人（用户/规划会话/其它
+      // worker）在 attempt 期间写的，记为 unclaimedChanges（只提示），不判越界。
+      // 只有「claim 明确承认的越界」或「claim 完全没有 changedFiles 字段」才阻断。
+      // 只有 claim **声明了具体文件**时才有归属意义：空数组/缺失视为「没有自述」，
+      // 越界仍按 violation 处理（否则 worker 只要回传 [] 就能绕过越界判定）。
+      const claimFiles = Array.isArray(currentClaim?.changedFiles)
+        ? currentClaim.changedFiles.filter((path) => typeof path === 'string' && path !== '')
+        : []
+      const hasClaimFiles = claimFiles.length > 0
+      const admittedViolations = attribution.violations
+      let unclaimedChanges = []
+      if (hasClaimFiles) {
+        const admitted = []
+        for (const path of attribution.violations) {
+          if (claimFiles.includes(path)) admitted.push(path)
+          else unclaimedChanges.push(path)
+        }
+        attribution.violations = admitted
+        attribution.foreign = [...attribution.foreign, ...unclaimedChanges]
+      }
       evidence.violations = attribution.violations
       evidence.foreignChanges = attribution.foreign
       evidence.foreignFrom = attribution.foreignFrom
+      evidence.unclaimedChanges = unclaimedChanges
+      evidence.admittedOutOfScope = admittedViolations.filter((path) => attribution.violations.includes(path))
       // readOnly 节点：仍然执行，但产物不得包含任何文件改动。
       // 注意：只读节点 scope 为空，改动会落在 outOfScope 里（files 只含 scope 内文件）；
       // 并发 worker 的写入（foreignChanges）不算本节点改动。
