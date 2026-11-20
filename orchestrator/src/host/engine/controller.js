@@ -247,12 +247,14 @@ export function createEngineController({
     }
     const updated = await store.updateProject(projectId, { status: 'running', statusReason: null })
     if (updated.ok !== true) return updated
+    // P5-06：恢复也要先对账（暂停期间的孤儿 running 节点/在途 attempt 在这里收口）。
+    const reconciled = typeof reconcileFn === 'function' ? await reconcileFn({ projectId }) : null
     const runtime = runtimeOf(projectId, true)
     runtime.driverSessionId = sessionId
     runtime.running = true
     startTimer(projectId)
     const tick = await tickNow(projectId)
-    return { ok: true, resumed: true, tick, engine: snapshot({ projectId }).data.engine }
+    return { ok: true, resumed: true, reconciled, tick, engine: snapshot({ projectId }).data.engine }
   }
 
   /** stop：中止运行中的 turn（不销毁会话），节点 blocked(stopped)，项目 paused。 */

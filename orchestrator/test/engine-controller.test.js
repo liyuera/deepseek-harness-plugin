@@ -245,3 +245,25 @@ test('stop 防御性收口：无 dispatching 记录的 running 孤儿节点也�
   assert.equal(store.getProject('p1').status, 'paused')
   controller.dispose()
 })
+
+test('resume 也会先对账（暂停期间的孤儿节点/在途 attempt 收口）', async () => {
+  const store = await seeded('p1')
+  let reconciles = 0
+  const controller = createEngineController({
+    store,
+    schedulerOf: () => ({ tick: async () => ({ ok: true, applied: [], plan: { ok: true, queued: [], skipped: [], summary: { active: 0, candidates: 0 } }, reason: null }) }),
+    runNode: async () => ({ ok: true }),
+    reconcile: async () => { reconciles += 1; return { ok: true, interrupted: [], reconnected: [], orphans: [] } },
+    authorize: () => ({ ok: true }),
+    now: () => 1000,
+    setIntervalFn: () => ({ unref() {} }),
+    clearIntervalFn: () => {},
+  })
+  await controller.pause({ projectId: 'p1', sessionId: 'd' })
+  assert.equal(reconciles, 0)
+  const resumed = await controller.resume({ projectId: 'p1', sessionId: 'd' })
+  assert.equal(resumed.ok, true)
+  assert.equal(reconciles, 1)
+  assert.equal(store.getProject('p1').status, 'running')
+  controller.dispose()
+})
