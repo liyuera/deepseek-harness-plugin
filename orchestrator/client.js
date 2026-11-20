@@ -7231,8 +7231,14 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
   overflow-wrap:anywhere;background:var(--orch-slate-soft);padding:2px 6px;border-radius:5px;color:var(--orch-text-2)}
 .orch-note{font-size:11.5px;line-height:1.6;color:var(--orch-text-2)}
 .orch-btn-danger{color:var(--orch-red);border-color:color-mix(in srgb,var(--orch-red) 34%,var(--orch-border))}
-.orch-btn-danger:hover{background:color-mix(in srgb,var(--orch-red) 8%,var(--orch-card));border-color:color-mix(in srgb,var(--orch-red) 52%,var(--orch-border))}
-.orch-btn-danger:disabled{opacity:.55}
+/* 危险按钮 hover：实心红 + 白字 + 轻微投影（替代原来的淡粉填充，避免“脏”）。
+   transition 只做颜色/阴影，不做位移，保持行内稳定。 */
+.orch-btn-danger{transition:background-color .14s ease,border-color .14s ease,color .14s ease,box-shadow .14s ease}
+.orch-btn-danger:hover{background:var(--orch-red);border-color:var(--orch-red);color:#fff;
+  box-shadow:0 2px 6px color-mix(in srgb,var(--orch-red) 28%,transparent)}
+.orch-btn-danger:active{background:color-mix(in srgb,var(--orch-red) 88%,#000);border-color:color-mix(in srgb,var(--orch-red) 88%,#000);color:#fff;box-shadow:none}
+.orch-btn-danger:focus-visible{outline:2px solid color-mix(in srgb,var(--orch-red) 45%,transparent);outline-offset:1px}
+.orch-btn-danger:disabled{opacity:.55;background:var(--orch-surface);color:var(--orch-red);box-shadow:none}
 .orch-modal-title{font-size:14px;font-weight:650;color:var(--orch-text);margin-bottom:6px}
 /* 删除弹窗：说明与按钮组之间留更大间距（原约 6px → 18px，+200%）。 */
 .orch-delete-actions{margin-top:18px}
