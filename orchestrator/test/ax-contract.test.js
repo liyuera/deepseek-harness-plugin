@@ -1072,3 +1072,15 @@ test('P2.13：画布图例单行，不与小地图重叠', async () => {
   // 小地图底边在 56px，图例单行高度约 30px（16+30+10=56 → 不重叠）
   assert.ok(client.includes('.minimap{left:16px;bottom:56px'), '缺少小地图定位规则')
 })
+
+test('P2.14：弹窗层级高于悬浮面板', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
+  const modal = /\.orch-modal-backdrop\{[^}]*z-index:(\d+)/.exec(client)
+  const panel = /\.orch-panel\{[^}]*z-index:(\d+)/.exec(client)
+  assert.notEqual(modal, null, '缺少弹窗遮罩规则')
+  assert.notEqual(panel, null, '缺少悬浮面板规则')
+  assert.ok(Number(modal[1]) > Number(panel[1]), `弹窗 z-index(${modal[1]}) 必须高于面板(${panel[1]})`)
+})

@@ -7316,7 +7316,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-body .orch-panel{top:64px;bottom:16px}
 .orch-body .orch-fab{bottom:20px}
 .orch-hub{position:relative;flex:1 1 auto;min-height:0;overflow:auto;padding:22px 28px 48px;display:flex;flex-direction:column;gap:20px}
-.orch-modal-backdrop{position:absolute;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(15,23,42,.38)}
+/* 弹窗层级最高（60）：高于右侧悬浮面板（40）与画布控件，遮罩同时压暗面板。 */
+.orch-modal-backdrop{position:absolute;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(15,23,42,.38)}
 .orch-modal{width:440px;max-width:100%;background:var(--orch-card,#fff);border:1px solid var(--orch-border,#e5e7eb);border-radius:14px;box-shadow:0 24px 60px rgba(15,23,42,.24);padding:18px 20px}
 .orch-modal .orch-create{background:transparent;border:0;box-shadow:none;padding:0}
 .orch-modal .orch-create-title{font-size:15px}
