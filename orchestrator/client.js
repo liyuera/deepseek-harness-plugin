@@ -7055,9 +7055,13 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-chip{font-size:10px;line-height:16px;padding:0 6px;border-radius:20px;font-weight:600;white-space:nowrap;flex:none}
 .orch-chip-slate{background:var(--orch-slate-soft);color:var(--orch-slate)}
 .orch-chip-accent{background:var(--orch-accent-soft);color:var(--orch-accent)}
-.orch-chip-green{background:var(--orch-green-soft);color:var(--orch-green)}
-.orch-chip-amber{background:var(--orch-amber-soft);color:var(--orch-amber)}
-.orch-chip-red{background:var(--orch-red-soft);color:var(--orch-red)}
+/* P5-07：总览卡状态色与画布 modechip 使用同一套原型字面色板（canvas 影子 DOM 不读 DSW 别名）。 */
+.orch-chip-green{background:#e9f7ef;color:#1f9d55}
+.orch-chip-amber{background:#fdf3e2;color:#8a4f08}
+.orch-chip-red{background:#fdecec;color:#d64545}
+[data-theme="dark"] .orch-chip-green{background:#1c2c24;color:#59c98a}
+[data-theme="dark"] .orch-chip-amber{background:#2e2519;color:#f0b873}
+[data-theme="dark"] .orch-chip-red{background:#2f1e1e;color:#ef7d7d}
 .orch-empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
   padding:96px 24px 48px;text-align:center;font-size:12.5px;line-height:1.7;color:var(--orch-text-2)}
 .orch-empty strong{font-size:13px;font-weight:600;color:var(--orch-text)}
