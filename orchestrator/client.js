@@ -1641,40 +1641,47 @@ window.__ModuleLoader__.load({
      * 原型项目卡的暂停/停止在 P1 没有执行引擎：至少让 modechip 与 toast 有可见状态变化。
      */
     function nextCanvasRunState(state, action) {
-      const current = state === 'paused' || state === 'stopped' ? state : 'live'
-      const liveChip = { label: '运行中', tone: '', title: '执行引擎运行中（2s tick）' }
-      const pausedChip = { label: '已暂停', tone: 'warn', title: '已暂停派发：已开始的 turn 会继续到结束' }
-      const stoppedChip = { label: '已停止', tone: 'danger', title: '已停止：在途 turn 已中止，可恢复' }
-      const resumedNotice = '已恢复：继续派发'
-      if (action === 'pause') {
-        if (current === 'paused') {
+        const current = state === 'paused' || state === 'stopped' ? state : 'live'
+        const liveChip = { label: '运行中', tone: '', title: '执行引擎运行中（2s tick）' }
+        const pausedChip = { label: '已暂停', tone: 'warn', title: '已暂停派发：已开始的 turn 会继续到结束' }
+        const stoppedChip = { label: '已停止', tone: 'danger', title: '已停止：在途 turn 已中止，可恢复' }
+        const resumedNotice = '已恢复：继续派发'
+        if (action === 'start' || action === 'resume') {
+          if (current === 'live') {
+            return { state: 'live', changed: false, modechip: liveChip, notice: action === 'start' ? '已启动：开始派发' : '' }
+          }
           return { state: 'live', changed: true, modechip: liveChip, notice: resumedNotice }
         }
+        if (action === 'pause') {
+          if (current === 'paused') {
+            return { state: 'live', changed: true, modechip: liveChip, notice: resumedNotice }
+          }
+          return {
+            state: 'paused',
+            changed: true,
+            modechip: pausedChip,
+            notice: '已暂停：不再派发新 attempt',
+          }
+        }
+        if (action === 'stop') {
+          if (current === 'stopped') {
+            return { state: 'live', changed: true, modechip: liveChip, notice: resumedNotice }
+          }
+          return {
+            state: 'stopped',
+            changed: true,
+            modechip: stoppedChip,
+            notice: '已停止：在途 turn 已中止',
+          }
+        }
         return {
-          state: 'paused',
-          changed: true,
-          modechip: pausedChip,
-          notice: '已暂停：不再派发新 attempt',
+          state: current,
+          changed: false,
+          modechip: current === 'paused' ? pausedChip : current === 'stopped' ? stoppedChip : liveChip,
+          notice: '',
         }
       }
-      if (action === 'stop') {
-        if (current === 'stopped') {
-          return { state: 'live', changed: true, modechip: liveChip, notice: resumedNotice }
-        }
-        return {
-          state: 'stopped',
-          changed: true,
-          modechip: stoppedChip,
-          notice: '已停止：在途 turn 已中止',
-        }
-      }
-      return {
-        state: current,
-        changed: false,
-        modechip: current === 'paused' ? pausedChip : current === 'stopped' ? stoppedChip : liveChip,
-        notice: '',
-      }
-    }
+
     // ───────────────────────── 原生 Chat（面板「对话」tab 体）─────────────────────────
 
     /**
@@ -2723,6 +2730,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
     </div>
     <div class="line2" id="projStats"></div>
     <div class="line3">
+      <button class="tbtn" id="engineRunBtn" data-action="start" title="启动执行引擎（未启动时）/ 继续（暂停或停止后）">启动引擎</button>
       <button class="tbtn warn" data-action="pause">暂停</button>
       <button class="tbtn danger" data-action="stop">停止</button>
       <button class="tbtn" id="fitBtn2" data-action="fit">适应画面</button>
@@ -2933,6 +2941,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       let panelVisible = true
       /** 运行态（P1 占位）：live / paused / stopped，见 shared `canvas-run-state.js`。 */
       let runState = 'live'
+      let engineRunning = false
       let offsets = new Map()
       let collapsed = new Set()
       let filterMode = 'all'
@@ -4021,6 +4030,38 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         if (nextState === runState) return
         runState = nextState
         renderModeChip()
+        renderEngineRunButton()
+      }
+
+      /** 引擎运行态 → 「启动引擎 / 继续 / 引擎运行中」按钮（P3-14 补漏的启动入口）。 */
+      function renderEngineRunButton() {
+        const button = q('#engineRunBtn')
+        if (button === null) return
+        if (engineRunning === true && runState === 'live') {
+          button.textContent = '引擎运行中'
+          button.dataset.action = 'none'
+          button.disabled = true
+          button.title = '引擎正在运行'
+          return
+        }
+        button.disabled = false
+        if (runState === 'paused' || runState === 'stopped') {
+          button.textContent = '继续'
+          button.dataset.action = 'resume'
+          button.title = '继续派发（恢复引擎）'
+          return
+        }
+        button.textContent = '启动引擎'
+        button.dataset.action = 'start'
+        button.title = '启动执行引擎'
+      }
+
+      /** 宿主快照 → 引擎运行态（决定启动/继续按钮文案）。 */
+      function setEngineRunning(flag) {
+        const next = flag === true
+        if (next === engineRunning) return
+        engineRunning = next
+        renderEngineRunButton()
       }
 
       /**
@@ -4029,7 +4070,13 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
        */
       async function applyRunAction(action) {
         if (typeof opts.onEngineAction === 'function') {
-          showOverlayNotice(action === 'pause' ? '正在暂停引擎…' : action === 'stop' ? '正在停止引擎…' : '正在恢复引擎…')
+          showOverlayNotice(action === 'pause'
+            ? '正在暂停引擎…'
+            : action === 'stop'
+              ? '正在停止引擎…'
+              : action === 'start'
+                ? '正在启动引擎…'
+                : '正在恢复引擎…')
           let result
           try {
             result = await opts.onEngineAction({ action, current: runState })
@@ -4479,7 +4526,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             if (typeof opts.onCloseOverlay === 'function') opts.onCloseOverlay()
             return
           }
-          if (action === 'pause' || action === 'stop') {
+          if (action === 'pause' || action === 'stop' || action === 'start' || action === 'resume') {
             applyRunAction(action)
             return
           }
@@ -4817,6 +4864,9 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         getRunState: () => runState,
         /** 宿主快照 → modechip（引擎 start/pause/stop 后由 React 层调用）。 */
         setRunState,
+        /** 宿主快照 → 启动/继续按钮（P3-14 补漏的引擎启动入口）。 */
+        setEngineRunning,
+        getEngineRunning: () => engineRunning,
         /** 最近一次 toast 文案（空字符串 = 还没有提示过）。 */
         getLastNotice: () => lastNotice,
         /** 当前 roving tabindex 焦点节点 id（AX 复测用）。 */
@@ -5052,6 +5102,12 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 
       React.useEffect(() => {
         if (engineRef.current !== null) engineRef.current.setData(data)
+        if (engineRef.current !== null && typeof engineRef.current.setEngineRunning === 'function') {
+          const snapshot = data !== null && typeof data === 'object' && data.execution !== null && typeof data.execution === 'object'
+            ? data.execution.engine
+            : null
+          engineRef.current.setEngineRunning(snapshot !== null && snapshot !== undefined && snapshot.running === true)
+        }
         if (engineRef.current !== null && typeof engineRef.current.setRunState === 'function') {
           const project = data !== null && typeof data === 'object' ? data.project : null
           const engine = data !== null && typeof data === 'object' && data.execution !== null && typeof data.execution === 'object'
@@ -6100,11 +6156,13 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const runEngineAction = React.useCallback(async ({ action, current }) => {
         const project = data.project
         if (project === null) return { ok: false, message: '没有打开的项目' }
-        const engineAction = action === 'pause' && current === 'paused'
-          ? 'resume'
-          : action === 'stop' && current === 'stopped'
+        const engineAction = action === 'start'
+          ? 'start'
+          : action === 'pause' && current === 'paused'
             ? 'resume'
-            : action
+            : action === 'stop' && current === 'stopped'
+              ? 'resume'
+              : action
         const sessionId = currentDriverSessionId()
         const body = await postJson(API.engine, {
           action: engineAction,
@@ -6122,7 +6180,9 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           ? '已停止：在途 turn 已中止'
           : engineAction === 'pause'
             ? '已暂停：不再派发新 attempt'
-            : '已恢复：继续派发'
+            : engineAction === 'start'
+              ? '已启动：开始派发'
+              : '已恢复：继续派发'
         return { ok: true, runState, notice }
       }, [data.project, silentRefresh])
 

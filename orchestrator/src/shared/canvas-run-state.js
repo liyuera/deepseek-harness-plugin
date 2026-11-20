@@ -33,6 +33,12 @@ export function nextCanvasRunState(state, action) {
   const pausedChip = { label: '已暂停', tone: 'warn', title: '已暂停派发：已开始的 turn 会继续到结束' }
   const stoppedChip = { label: '已停止', tone: 'danger', title: '已停止：在途 turn 已中止，可恢复' }
   const resumedNotice = '已恢复：继续派发'
+  if (action === 'start' || action === 'resume') {
+    if (current === 'live') {
+      return { state: 'live', changed: false, modechip: liveChip, notice: action === 'start' ? '已启动：开始派发' : '' }
+    }
+    return { state: 'live', changed: true, modechip: liveChip, notice: resumedNotice }
+  }
   if (action === 'pause') {
     if (current === 'paused') {
       return { state: 'live', changed: true, modechip: liveChip, notice: resumedNotice }

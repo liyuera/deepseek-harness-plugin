@@ -63,10 +63,14 @@ test('图例整块 markup 与原型逐字一致（运行中/就绪/完成/过期
   assert.deepEqual(labels, ['运行中', '就绪', '完成', '过期', '受阻', '待人工', '停滞', '|', '上游', '下游', '兄弟'])
 })
 
-test('项目卡 line3 = 原型 4 个按钮；暂停/停止可点且切换 modechip + 可见 toast', () => {
+test('项目卡 line3 = 原型 4 按钮 + 引擎启动入口；暂停/停止可点且切换 modechip + 可见 toast', () => {
   const protoLine3 = prototypeBlock('<div class="line3">')
   const stageLine3 = stageBlock('<div class="line3">')
-  assert.equal(norm(stageLine3), norm(protoLine3), '项目卡按钮组必须直接取原型标记')
+  // P3-14 补漏：画布项目卡追加「启动引擎 / 继续」按钮（否则 UI 无法启动引擎）。
+  assert.ok(stageLine3.includes('id="engineRunBtn"'), '项目卡缺少引擎启动按钮')
+  assert.ok(/id="engineRunBtn"[^>]*data-action="start"/.test(stageLine3), '启动按钮默认动作应为 start')
+  const stageWithoutEngineBtn = stageLine3.replace(/<button class="tbtn" id="engineRunBtn"[^>]*>[^<]*<\/button>/, '')
+  assert.equal(norm(stageWithoutEngineBtn), norm(protoLine3), '除引擎启动入口外，按钮组必须直接取原型标记')
   assert.equal(/data-action="pause"[^>]*disabled/.test(stageLine3), false, '暂停不能是 disabled 静默占位')
   assert.equal(/data-action="stop"[^>]*disabled/.test(stageLine3), false, '停止不能是 disabled 静默占位')
   // 点击反馈入口：引擎回调 → React toast（Task 6d）；shadow 内 overlay-notice 只作兜底。

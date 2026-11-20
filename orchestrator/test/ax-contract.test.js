@@ -947,3 +947,16 @@ test('stub smoke：DX getNodes/getNodeState 在无画布时稳定空形状，set
   assert.equal(themed.source, 'canvas')
   assert.equal(themed.theme, 'dark')
 })
+
+
+test('P3-14 补漏：画布项目卡有启动/继续引擎按钮（engineRunBtn）', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
+  assert.ok(client.includes('id="engineRunBtn"'), '缺少引擎启动按钮')
+  assert.ok(client.includes('启动引擎'), '启动按钮文案缺失')
+  assert.ok(client.includes('引擎运行中'), '运行态文案缺失')
+  assert.ok(client.includes('setEngineRunning'), '缺少 setEngineRunning 同步接口')
+  assert.ok(client.includes("data-action=\"start\""), '缺少 start 动作')
+})

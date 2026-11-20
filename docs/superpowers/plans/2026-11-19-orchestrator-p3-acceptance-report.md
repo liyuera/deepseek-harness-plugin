@@ -54,6 +54,7 @@
 | orch_propose（节点会话） | ✅ | structure 提案 `prop-mwnqzktq-k801rj` 由 agent 调用生成，blastRadius 返回 |
 | 批准提议 → 传播 | ⚠️→已修 | auto 传播执行，patch（readOnly:false）已应用；但 applyPatch 删除 status/会话字段导致节点回落 `draft`。修复 `53c3c85`（引擎字段原样保留，patch 不可改写） |
 | 影响门禁真机链路 | ⏳ | 未完成：见下方阻塞 |
+| 画布启动入口 | ❌→已补 | 真机发现项目卡只有「暂停/停止」，**没有启动/继续按钮**（UI 无法启动引擎）。已补 `启动引擎/继续/引擎运行中` 按钮（`engineRunBtn`，随 `execution.engine.running` 同步） |
 
 **阻塞（真机）**：桌面 DSH 与 `dsh web` 同时写同一 `~/.dsh/storages/orchestrator.json`，后写者用自身内存快照覆盖整文件 → 新建的验收 Demo 项目被覆盖丢失。真机验收需要**单一写者**：期间退出桌面 DSH，或用独立 storage 的实例（当前 `dsh web` 无独立 storage 开关）。另：临时在 `~/.dsh/profiles/web` 安装了本插件（`package.json` deps+bundles），如不需要可移除以恢复原状。
 

@@ -138,7 +138,7 @@ spec §11.16 的 `orchestrator:selection/panel/theme` CustomEvent **P1 未实现
 
 - **通道**：官方 `connection.fetch`，路径以 `/api` 开头、`requestBody:'buffered'`、返回 WHATWG `Response`；宿主 carrier 已完成认证 cookie / Host / Origin / peer admission（P0-3 实测裸 curl 401、跨站 403）。**不自建 webServer 路由**（P0 dev 路由已删）。
 - **全局面（P2.5）**：`projects/state/project/node/action` 不再按请求方 session 的 workspace 过滤——编排台是公共功能；项目查找只按 `projectId`，错误统一静态 404。`state` 的 `sessionId` 可选，仅用于 `context.inlineChat`；P3-14 起 `state` 额外返回 `execution`（引擎运行态/attempt 摘要/预算），画布 2s 轮询用它刷新运行时。
-- **引擎控制（P3-13/P3-14）**：`POST /engine` 的人工动作要求驱动租约（非 driver → 403 `not-driver`）；client 项目卡暂停/停止/继续按钮接真实引擎，失败退回可见 toast；详情 tab 显示最近 attempt/失败/continuation 轮次、证据（改动/删除/范围外/checks）与预算行；P4-05 起详情 tab 增加待确认变更（批准/驳回/稍后）与影响门禁（批准/驳回）区块，state 返回项目待确认提议摘要。
+- **引擎控制（P3-13/P3-14）**：`POST /engine` 的人工动作要求驱动租约（非 driver → 403 `not-driver`）；client 项目卡「启动引擎 / 继续 / 暂停 / 停止」按钮接真实引擎（P3-14 补漏：此前只有暂停/停止，UI 无启动入口），失败退回可见 toast；详情 tab 显示最近 attempt/失败/continuation 轮次、证据（改动/删除/范围外/checks）与预算行；P4-05 起详情 tab 增加待确认变更（批准/驳回/稍后）与影响门禁（批准/驳回）区块，state 返回项目待确认提议摘要。
 - **会话必需面**：`session/open` 仍要求 live driver（`agents.get`），其 `header.cwd` 必须等于项目 `cwd`；`session/ensure` 只接受项目 `projectId`（不接收任意路径），返回 driver id；driver 由 `ensureDriver` 取项目工作区现有 live 会话或通过 `sessionController.create` 创建普通会话。
 - **请求体**：JSON object only、≤64KiB；错误静态化（`invalid-body/body-too-large/internal-error` + 固定中文消息），宿主/存储异常文本不出网。
 - **沙箱**：节点会话创建后立即 pin `workspace-write`（两段式：等 child live 后 `session.append('sandbox/mode')`）；`chatSandboxPinned` 落库，UI 显示「权限：工作区内修改（编排台固定）」并隐藏原生权限选择器。
