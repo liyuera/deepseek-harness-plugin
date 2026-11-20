@@ -4,6 +4,13 @@ DSH 的「编码长任务编排」可视化面：左栏一级面板「编排台�
 
 设计冻结：`docs/superpowers/specs/2026-11-17-orchestrator-design.md`（**v0.5.0**：kind 契约 / 能力 / 确定性状态机），原型与截图在 `docs/superpowers/mocks/`（原型 **v0.5.0**）。画布 v0.5 增量（去层级刻度、kind[·cat]、attempt/停滞、待人工强提醒）按 spec §11.18；其余视觉仍与 v0.4/v0.3 冻结面一致。
 
+
+## UI 规范
+
+按钮语义色、hover/active/disabled 规则、弹窗层级与画布控件约束见
+[`docs/superpowers/specs/2026-11-21-orchestrator-ui-button-spec.md`](../docs/superpowers/specs/2026-11-21-orchestrator-ui-button-spec.md)。
+新增按钮必须按该规范选择 `orch-btn-danger/warn/success`（或画布 `.tbtn` 对应色）。
+
 ## 安装
 
 前置：dsh ≥ `0.2.2-rc.1`（`package.json#engines.dsh`，安装时校验），profile 用桌面应用的 `desktop`。

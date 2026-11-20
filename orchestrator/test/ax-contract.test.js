@@ -1051,15 +1051,29 @@ test('P2.10：删除项目弹窗按钮组与说明文字间距 +200%', async () 
   assert.ok(client.includes('.orch-delete-actions{margin-top:18px}'), '删除弹窗说明与按钮间距应为 18px')
 })
 
-test('P2.11：危险按钮 hover 为实心红白字（不再淡粉填充）', async () => {
+test('P2.15 语义按钮统一：常态镂空 / hover 填充+白字；审批 批准绿 驳回警告色', async () => {
   const { readFileSync } = await import('node:fs')
   const { fileURLToPath } = await import('node:url')
   const { dirname, join } = await import('node:path')
   const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
-  assert.ok(client.includes('.orch-btn-danger:hover{background:var(--orch-red);border-color:var(--orch-red);color:#fff'), 'hover 应为实心红 + 白字')
-  assert.ok(client.includes('.orch-btn-danger:active{'), '缺少 active 态')
-  assert.ok(client.includes('.orch-btn-danger:focus-visible{'), '缺少 focus-visible 态')
-  assert.equal(client.includes('background:color-mix(in srgb,var(--orch-red) 8%,var(--orch-card))'), false, '不应再有淡粉 hover 背景')
+  // 三色语义 variant + --tone 驱动
+  for (const [name, value] of [['danger', 'var(--orch-red)'], ['warn', 'var(--orch-amber)'], ['success', 'var(--orch-green)']]) {
+    assert.ok(client.includes(`.orch-btn-${name}{--tone:${value}}`), `缺少 .orch-btn-${name} 的 --tone`)
+  }
+  assert.ok(client.includes('.orch-btn-danger,.orch-btn-warn,.orch-btn-success{background:transparent;'), '常态应为镂空（透明底）')
+  assert.ok(client.includes('.orch-btn-danger:hover,.orch-btn-warn:hover,.orch-btn-success:hover{background:var(--tone)'), 'hover 应填充 --tone')
+  assert.ok(client.includes('color:#fff}'), 'hover 文字应为白色')
+  assert.ok(client.includes('.orch-btn-warn:disabled'), '缺少 disabled 态')
+  // 审批按钮映射：批准=success，驳回=warn
+  for (const act of ['approve-plan', 'approve-gate', 'approve-proposal']) {
+    assert.match(client, new RegExp(`className: 'orch-btn orch-btn-success',\\s*'data-orch-act': '${act}'`), `${act} 应为绿色 success`)
+  }
+  for (const act of ['reject-plan', 'reject-gate', 'reject-proposal']) {
+    assert.match(client, new RegExp(`className: 'orch-btn orch-btn-warn',\\s*'data-orch-act': '${act}'`), `${act} 应为警告色 warn`)
+  }
+  // 画布内暂停/停止同规范
+  assert.ok(client.includes('.tbtn.warn{background:transparent;'), '画布暂停按钮常态应镂空')
+  assert.ok(client.includes('.tbtn.danger:hover{background:var(--red-solid)'), '画布停止按钮 hover 应填充')
 })
 
 test('P2.13：画布图例单行，不与小地图重叠', async () => {
@@ -1083,4 +1097,19 @@ test('P2.14：弹窗层级高于悬浮面板', async () => {
   assert.notEqual(modal, null, '缺少弹窗遮罩规则')
   assert.notEqual(panel, null, '缺少悬浮面板规则')
   assert.ok(Number(modal[1]) > Number(panel[1]), `弹窗 z-index(${modal[1]}) 必须高于面板(${panel[1]})`)
+})
+
+test('P2.15 UI 规范文档存在且覆盖三色与层级', async () => {
+  const { readFileSync, existsSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
+  const doc = join(root, 'docs', 'superpowers', 'specs', '2026-11-21-orchestrator-ui-button-spec.md')
+  assert.ok(existsSync(doc), '缺少 UI 按钮规范文档')
+  const text = readFileSync(doc, 'utf8')
+  for (const key of ['orch-btn-danger', 'orch-btn-warn', 'orch-btn-success', 'z-index', 'hover', '右对齐']) {
+    assert.ok(text.includes(key), `规范文档缺少 ${key}`)
+  }
+  const readme = readFileSync(join(root, 'orchestrator', 'README.md'), 'utf8')
+  assert.ok(readme.includes('2026-11-21-orchestrator-ui-button-spec.md'), 'README 应链接 UI 规范')
 })
