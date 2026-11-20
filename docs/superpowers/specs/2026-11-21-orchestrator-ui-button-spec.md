@@ -8,7 +8,7 @@
 | 语义 | class | 颜色 token | 适用场景 |
 | --- | --- | --- | --- |
 | 危险 | `orch-btn-danger` / `.tbtn.danger` | `--orch-red`（画布 `--red` / `--red-solid`） | 删除项目、确认删除、停止引擎 |
-| 警告 | `orch-btn-warn` / `.tbtn.warn` | `--orch-amber`（画布 `--amber` / `--amber-solid`） | 驳回计划/门禁/提议、暂停引擎、待人工「去处理」 |
+| 警告 | `orch-btn-warn` / `.tbtn.warn` | `--orch-amber`（画布 `--amber` / `--amber-solid`） | 暂停引擎、待人工提醒条、以及只提示不破坏的操作 |
 | 成功 | `orch-btn-success` | `--orch-green` | 批准计划 / 批准门禁 / 批准提议 |
 
 ### 1.1 状态规则（三色一致）
@@ -20,17 +20,31 @@
 | active | 压深：`color-mix(--tone 86%, #000)`，白字，无投影 |
 | focus-visible | 2px 同色 ring（`--tone 45%`），offset 1px |
 | disabled | `opacity:.55`，保持镂空，无投影 |
-| 过渡 | 140ms `ease`，只做颜色/阴影，不做位移 |
+| 过渡 | 140–160ms `ease`；按钮只做颜色/阴影，画布节点 hover 可做 1px 位移 |
 
 实现要点：面板侧用 CSS 变量 `--tone` 驱动一套规则；画布 shadow 侧因 token 名不同（`--amber/--amber-solid`、`--red/--red-solid`）单独写等价规则。
 
 ### 1.2 映射（当前落点）
 
 - 删除项目（顶栏 + 确认弹窗） → `orch-btn-danger`
-- 驳回计划 / 驳回门禁 / 驳回提议 → `orch-btn-warn`
+- 驳回计划 / 驳回门禁 / 驳回提议 → `orch-btn-danger`（驳回按删除色处理，红色镂空）
 - 批准计划 / 批准门禁 / 批准提议 → `orch-btn-success`
 - 待人工提示条「去处理」 → 红色镂空小按钮，hover 填充红 + 白字
 - 画布引擎控制「暂停」→ `.tbtn.warn`，「停止」→ `.tbtn.danger`（常态镂空，hover 填充）
+
+### 1.3 审批块
+
+- 「审批」卡片**只保留警告色描边**（`--orch-amber` 48% 混色），**不加任何底色**。
+- 卡片内：批准=绿色镂空按钮，驳回=红色镂空按钮（danger），理由输入框保持表面色。
+
+## 1.4 过渡动画
+
+- 所有按钮（`.orch-btn`、`.tbtn`）统一 `transition` 颜色/边框/阴影/透明度 140ms。
+- 卡片/节点：`box-shadow / border-color / opacity / transform` 160ms（画布节点 hover 位移 1px）。
+- 弹窗：`orch-modal-in` 入场动画（16ms→160ms fade + 6px 上移 + 0.985 缩放）；遮罩 140ms 淡入。
+- 图例/横幅类浮层：边框/阴影 160ms。
+- `prefers-reduced-motion: reduce` 下关闭全部动画与过渡（面板/弹窗/toast）。
+- 不允许出现“无过渡的突兀变色/位移”。
 
 ## 2. 弹窗与层级
 

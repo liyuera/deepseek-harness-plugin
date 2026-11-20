@@ -1051,7 +1051,7 @@ test('P2.10：删除项目弹窗按钮组与说明文字间距 +200%', async () 
   assert.ok(client.includes('.orch-delete-actions{margin-top:18px}'), '删除弹窗说明与按钮间距应为 18px')
 })
 
-test('P2.15 语义按钮统一：常态镂空 / hover 填充+白字；审批 批准绿 驳回警告色', async () => {
+test('P2.15 语义按钮统一：常态镂空 / hover 填充+白字；批准绿 驳回红', async () => {
   const { readFileSync } = await import('node:fs')
   const { fileURLToPath } = await import('node:url')
   const { dirname, join } = await import('node:path')
@@ -1069,7 +1069,7 @@ test('P2.15 语义按钮统一：常态镂空 / hover 填充+白字；审批 批
     assert.match(client, new RegExp(`className: 'orch-btn orch-btn-success',\\s*'data-orch-act': '${act}'`), `${act} 应为绿色 success`)
   }
   for (const act of ['reject-plan', 'reject-gate', 'reject-proposal']) {
-    assert.match(client, new RegExp(`className: 'orch-btn orch-btn-warn',\\s*'data-orch-act': '${act}'`), `${act} 应为警告色 warn`)
+    assert.match(client, new RegExp(`className: 'orch-btn orch-btn-danger',\\s*'data-orch-act': '${act}'`), `${act} 应使用删除色 danger`)
   }
   // 画布内暂停/停止同规范
   assert.ok(client.includes('.tbtn.warn{background:transparent;'), '画布暂停按钮常态应镂空')
@@ -1112,4 +1112,20 @@ test('P2.15 UI 规范文档存在且覆盖三色与层级', async () => {
   }
   const readme = readFileSync(join(root, 'orchestrator', 'README.md'), 'utf8')
   assert.ok(readme.includes('2026-11-21-orchestrator-ui-button-spec.md'), 'README 应链接 UI 规范')
+})
+
+
+test('P2.16：审批块仅警告色描边无底色；CSS 有过渡动画', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
+  // 审批块：警告色边框 + 透明底
+  assert.ok(/\.orch-approval\{[^}]*border:1px solid color-mix\(in srgb,var\(--orch-amber\) 48%/.test(client), '审批块应为警告色描边')
+  assert.ok(/\.orch-approval\{[^}]*background:transparent/.test(client), '审批块不应加底色')
+  // 过渡动画：基础按钮 / 画布节点 transform / 弹窗入场 / 动效降级
+  assert.ok(client.includes('transition:background-color .14s ease,border-color .14s ease,color .14s ease,box-shadow .14s ease,opacity .14s ease'), '基础按钮缺少过渡')
+  assert.ok(client.includes('outline-color .16s,transform .16s'), '画布节点 hover 位移缺少过渡')
+  assert.ok(client.includes('@keyframes orch-modal-in'), '弹窗缺少入场动画')
+  assert.ok(client.includes('.orch-modal,.orch-modal-backdrop{animation:none}'), 'reduced-motion 应关闭弹窗动画')
 })

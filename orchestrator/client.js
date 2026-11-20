@@ -1935,7 +1935,7 @@ window.__ModuleLoader__.load({
         }, busy === true ? '处理中…' : '批准计划'),
         h('button', {
           type: 'button',
-          className: 'orch-btn orch-btn-warn',
+          className: 'orch-btn orch-btn-danger',
           'data-orch-act': 'reject-plan',
           disabled: busy === true,
           onClick: () => { if (typeof onReject === 'function') onReject(reason) },
@@ -2104,7 +2104,7 @@ window.__ModuleLoader__.load({
           item.rationale === '' ? null : h('div', null, item.rationale),
           h('div', { style: { display: 'flex', gap: 6 } },
             h('button', { type: 'button', className: 'orch-btn orch-btn-success', 'data-orch-act': 'approve-proposal', onClick: () => { if (typeof onProposalAction === 'function') onProposalAction(item.proposalId, 'approve') } }, '批准'),
-            h('button', { type: 'button', className: 'orch-btn orch-btn-warn', 'data-orch-act': 'reject-proposal', onClick: () => { if (typeof onProposalAction === 'function') onProposalAction(item.proposalId, 'reject') } }, '驳回'),
+            h('button', { type: 'button', className: 'orch-btn orch-btn-danger', 'data-orch-act': 'reject-proposal', onClick: () => { if (typeof onProposalAction === 'function') onProposalAction(item.proposalId, 'reject') } }, '驳回'),
             h('button', { type: 'button', className: 'orch-btn', 'data-orch-act': 'snooze-proposal', onClick: () => { if (typeof onProposalAction === 'function') onProposalAction(item.proposalId, 'snooze') } }, '稍后')))))
         : null,
       gatePending
@@ -2113,7 +2113,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'orch-note' }, '批准后受影响分支将解阻并标记 stale 重排。'),
           h('div', { style: { display: 'flex', gap: 6 } },
             h('button', { type: 'button', className: 'orch-btn orch-btn-success', 'data-orch-act': 'approve-gate', onClick: () => { if (typeof onGateAction === 'function') onGateAction(model.id, 'approve') } }, '批准'),
-            h('button', { type: 'button', className: 'orch-btn orch-btn-warn', 'data-orch-act': 'reject-gate', onClick: () => { if (typeof onGateAction === 'function') onGateAction(model.id, 'reject') } }, '驳回')))
+            h('button', { type: 'button', className: 'orch-btn orch-btn-danger', 'data-orch-act': 'reject-gate', onClick: () => { if (typeof onGateAction === 'function') onGateAction(model.id, 'reject') } }, '驳回')))
         : null,
       section('detail.approval', h(PlanApproval, {
         node,
@@ -2538,7 +2538,7 @@ svg{display:block;flex:none}
 /* v0.5：删除列刻度（.colguide/.collabel）——树深度只是布局，不是语义 */
 .node{position:absolute;width:268px;background:var(--card);border:1px solid var(--border);border-radius:12px;
   box-shadow:var(--shadow-card);cursor:default;user-select:none;overflow:visible;
-  transition:box-shadow .16s,border-color .16s,opacity .18s,outline-color .16s}
+  transition:box-shadow .16s,border-color .16s,opacity .18s,outline-color .16s,transform .16s}
 .node .body{position:absolute;inset:0;padding:10px 12px 10px;overflow:hidden;border-radius:11px}
 .node:hover{border-color:var(--border-strong);box-shadow:var(--shadow-float);transform:translateY(-1px)}
 .node:active{transform:translateY(0) scale(.994);box-shadow:0 1px 2px rgba(16,24,40,.06)}
@@ -2632,6 +2632,7 @@ svg{display:block;flex:none}
 .human-banner .hb-ic{width:14px;height:14px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;
   background:var(--red);color:#fff;font-size:9px;font-weight:800;line-height:1;flex:none}
 .human-banner .hb-go{margin-left:2px;font-size:11px;font-weight:650;color:var(--red);white-space:nowrap}
+.human-banner{transition:border-color .16s ease,box-shadow .16s ease,background-color .16s ease}
 .human-banner:hover{border-color:color-mix(in srgb,var(--red) 60%,var(--border));box-shadow:var(--shadow-panel)}
 /* 面板内待人工/停滞提示：与 .orch-note/.orch-btn 同一套 tokens（soft 底、细边框、小号按钮）。 */
 .orch-cp-alert{display:flex;align-items:flex-start;gap:8px;margin:8px 10px 0;padding:8px 10px;border-radius:10px;
@@ -2668,7 +2669,8 @@ svg{display:block;flex:none}
 .project-card .line2{display:flex;align-items:center;gap:7px;font-size:10.5px;color:var(--text-2);flex-wrap:wrap}
 .project-card .line2 b{color:var(--text);font-weight:650;font-variant-numeric:tabular-nums}
 .project-card .line3{display:flex;gap:6px;flex-wrap:wrap}
-.tbtn{display:flex;align-items:center;gap:4px;font-size:11px;padding:3px 10px;border-radius:7px;border:1px solid var(--border);background:var(--card);color:var(--text-2);white-space:nowrap}
+.tbtn{display:flex;align-items:center;gap:4px;font-size:11px;padding:3px 10px;border-radius:7px;border:1px solid var(--border);background:var(--card);color:var(--text-2);white-space:nowrap;
+  transition:background-color .14s ease,border-color .14s ease,color .14s ease,box-shadow .14s ease}
 .tbtn:hover{background:rgba(0,0,0,.04)}
 :host([data-theme="dark"]) .tbtn:hover{background:rgba(255,255,255,.06)}
 /* 画布内语义按钮与面板同规范：常态镂空，hover 填充 + 白字。 */
@@ -7156,7 +7158,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-main svg{display:block;flex:none}
 .orch-btn{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:8px;
   border:1px solid var(--orch-border);background:var(--orch-surface);color:var(--orch-text-2);
-  font:inherit;font-size:11px;line-height:16px;cursor:pointer;white-space:nowrap}
+  font:inherit;font-size:11px;line-height:16px;cursor:pointer;white-space:nowrap;
+  transition:background-color .14s ease,border-color .14s ease,color .14s ease,box-shadow .14s ease,opacity .14s ease}
 .orch-btn:hover{color:var(--orch-text);border-color:var(--orch-border-strong)}
 .orch-btn:disabled{opacity:.5;cursor:not-allowed}
 .orch-kindicon{width:22px;height:22px;flex:none;border-radius:6px;display:flex;align-items:center;justify-content:center;margin-top:1px}
@@ -7273,8 +7276,9 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
   border:1px solid var(--orch-border);background:var(--orch-surface);color:var(--orch-text-2);
   font:inherit;font-size:11px;cursor:not-allowed;opacity:.55}
 /* P2：计划审批面（详情 tab） */
-.orch-approval{display:flex;flex-direction:column;gap:8px;padding:9px 10px;border:1px solid color-mix(in srgb,var(--orch-amber) 42%,var(--orch-border));
-  border-radius:9px;background:var(--orch-amber-soft)}
+/* 审批块只保留警告色描边，不加底色（用户要求）；hover/展开时仍只变边框。 */
+.orch-approval{display:flex;flex-direction:column;gap:8px;padding:9px 10px;border:1px solid color-mix(in srgb,var(--orch-amber) 48%,var(--orch-border));
+  border-radius:9px;background:transparent;transition:border-color .16s ease,background-color .16s ease}
 .orch-approval-h{font-size:12px;font-weight:650;color:var(--orch-text)}
 .orch-plan-checks{display:flex;flex-direction:column;gap:3px;max-height:150px;overflow:auto}
 .orch-plan-check{display:flex;align-items:center;gap:6px;min-width:0;font-size:10.5px;line-height:1.5;color:var(--orch-text-2)}
@@ -7309,7 +7313,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-toast[data-theme="dark"]{background:#1f2125;border-color:#3a3e45;color:#a1a7ae;
   box-shadow:0 8px 16px rgba(0,0,0,.4),0 24px 48px rgba(0,0,0,.5)}
 @keyframes orch-toast-in{from{opacity:0;transform:translateX(-50%) translateY(6px)}to{opacity:1;transform:translateX(-50%) translateY(0)}}
-@media (prefers-reduced-motion:reduce){.orch-panel{transition:none}.orch-toast{animation:none}}
+@media (prefers-reduced-motion:reduce){.orch-panel{transition:none}.orch-toast{animation:none}.orch-modal,.orch-modal-backdrop{animation:none}}
 /* ── P2.5 全局项目总览 / 顶栏 ───────────────────────────────────────── */
 .orch-head{flex:none;height:46px;display:flex;align-items:center;gap:12px;padding:0 16px;
   border-bottom:1px solid var(--orch-border);background:var(--orch-surface);z-index:3}
@@ -7330,7 +7334,11 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-hub{position:relative;flex:1 1 auto;min-height:0;overflow:auto;padding:22px 28px 48px;display:flex;flex-direction:column;gap:20px}
 /* 弹窗层级最高（60）：高于右侧悬浮面板（40）与画布控件，遮罩同时压暗面板。 */
 .orch-modal-backdrop{position:absolute;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(15,23,42,.38)}
-.orch-modal{width:440px;max-width:100%;background:var(--orch-card,#fff);border:1px solid var(--orch-border,#e5e7eb);border-radius:14px;box-shadow:0 24px 60px rgba(15,23,42,.24);padding:18px 20px}
+.orch-modal{width:440px;max-width:100%;background:var(--orch-card,#fff);border:1px solid var(--orch-border,#e5e7eb);border-radius:14px;box-shadow:0 24px 60px rgba(15,23,42,.24);padding:18px 20px;
+  animation:orch-modal-in .16s ease-out}
+@keyframes orch-modal-in{from{opacity:0;transform:translateY(6px) scale(.985)}to{opacity:1;transform:none}}
+@keyframes orch-backdrop-in{from{opacity:0}to{opacity:1}}
+.orch-modal-backdrop{animation:orch-backdrop-in .14s ease-out}
 .orch-modal .orch-create{background:transparent;border:0;box-shadow:none;padding:0}
 .orch-modal .orch-create-title{font-size:15px}
 .orch-hub::-webkit-scrollbar{width:9px}
