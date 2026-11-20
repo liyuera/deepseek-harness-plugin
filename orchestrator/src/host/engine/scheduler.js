@@ -151,7 +151,9 @@ export function planTick(state = {}) {
 
   const byId = new Map(nodes.map((node) => [node.id, node]))
   const waves = computeWaves({ nodes, edges })
-  const active = nodes.filter((node) => ACTIVE_STATUSES.includes(node.status))
+  // P6-05 后容器也会被聚合成 running/queued；容器不派发，绝不能占 worker 名额
+  // （否则根 + 两个阶段 running 就把 slots 吃完，叶子永远 free=0）。
+  const active = nodes.filter((node) => LEAF_KINDS.includes(node.kind) && ACTIVE_STATUSES.includes(node.status))
   const slots = resolveSlots(input.project, input.capacity)
   const free = Math.max(0, slots - active.length)
   const candidates = nodes

@@ -1803,3 +1803,16 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 「明确归属才 violations，其余 foreignChanges + 门禁」）；彻底隔离需要 per-worker worktree（§6.4 预留）。
 
 **测试**：`test/engine-attempt.test.js` 新增 3 例（未声明的越界不阻断、承认越界仍阻断、空声明不能绕过）。
+
+
+## P6-10 容量口径修正（容器不占 worker 名额）
+
+**问题（真机 P5-05 实测发现，与 P6-05 联动）**：P6-05 让容器（project/phase）随子节点聚合成 `running` 后，
+调度器把 `queued/running/verifying` 的**所有节点**都算作活跃 worker；根 + 两个阶段同时 running 就吃掉
+`maxWorkers` 名额，`free = 0`，后续叶子（impl-search-filter 等）一直 `ready` 不派发。真机现象：引擎
+「运行中」、租约在续、但队列不动。
+
+**修正**（`scheduler.js#planTick`）：容量口径只统计**叶子**（LEAF_KINDS = task/review/gate/human）里的
+活跃状态；容器只表示进度聚合，永不占 worker 名额。scope 冲突的 `claimed` 列表同理只来自叶子。
+
+**测试**：`test/engine-scheduler.test.js` 1 例（根 + 阶段 running，两个 ready 叶子仍能派发）。

@@ -343,3 +343,25 @@ test('P6-02：readOnly 任务仍进入派发队列（不被 driver-leaf 跳过�
   })
   assert.equal(plan.queued.some((item) => item.nodeId === 't1'), true, 'readOnly 任务应被调度')
 })
+
+test('P6-10：容器被聚合成 running 不占 worker 名额（叶子仍可派发）', () => {
+  const nodes = [
+    { id: 'root', projectId: 'p1', parentId: null, kind: 'project', name: '根', status: 'running' },
+    { id: 'ph', projectId: 'p1', parentId: 'root', kind: 'phase', name: '阶段', status: 'running' },
+    { id: 't1', projectId: 'p1', parentId: 'ph', kind: 'task', cat: 'api', name: '甲', status: 'ready', scope: ['src/a.js'], acceptance: ['a'] },
+    { id: 't2', projectId: 'p1', parentId: 'ph', kind: 'task', cat: 'api', name: '乙', status: 'ready', scope: ['src/b.js'], acceptance: ['b'] },
+  ]
+  const plan = planTick({
+    project: { id: 'p1', status: 'running', approvedPlanVersion: 1 },
+    nodes,
+    edges: [],
+    driver: { sessionId: 'd1', live: true, expiresAt: Date.now() + 60_000 },
+    now: Date.now(),
+  })
+  assert.equal(plan.ok, true)
+  assert.equal(plan.summary.active, 0, '容器不算活跃 worker')
+  assert.equal(plan.summary.slots, 3)
+  assert.equal(plan.summary.free, 3)
+  assert.deepEqual(plan.queued.map((item) => item.nodeId).sort(), ['t1', 't2'])
+  assert.equal(plan.skipped.some((item) => item.reason === 'capacity'), false)
+})
