@@ -961,3 +961,11 @@ test('P3-14 补漏：画布项目卡有启动/继续引擎按钮（engineRunBtn�
   assert.ok(client.includes('setEngineRunning'), '缺少 setEngineRunning 同步接口')
   assert.ok(client.includes("data-action=\"start\""), '缺少 start 动作')
 })
+
+test('运行态同步接受 idle（待启动），不会被归一化成 live', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
+  assert.ok(client.includes("state === 'paused' || state === 'stopped' || state === 'idle' ? state : 'live'"), 'setRunState 必须接受 idle')
+})

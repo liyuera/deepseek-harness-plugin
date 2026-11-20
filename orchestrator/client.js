@@ -4046,7 +4046,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 
       /** 同步引擎（或宿主快照）给出的运行态；只改 chip，不写状态机。 */
       function setRunState(state) {
-        const nextState = state === 'paused' || state === 'stopped' ? state : 'live'
+        const nextState = state === 'paused' || state === 'stopped' || state === 'idle' ? state : 'live'
         if (nextState === runState) return
         runState = nextState
         renderModeChip()
