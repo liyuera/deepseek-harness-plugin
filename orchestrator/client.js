@@ -2700,8 +2700,10 @@ svg{display:block;flex:none}
 .zoombar{right:16px;bottom:16px;display:flex;align-items:center;gap:2px;padding:3px;background:var(--card);
   border:1px solid var(--border);border-radius:9px;box-shadow:var(--shadow-float)}
 .zoombar .z{font-size:10.5px;color:var(--text-2);padding:0 6px;min-width:40px;text-align:center;font-variant-numeric:tabular-nums}
-.legend{left:16px;bottom:16px;display:flex;align-items:center;gap:10px;font-size:10px;color:var(--text-2);
-  padding:5px 10px;background:color-mix(in srgb,var(--card) 90%,transparent);border:1px solid var(--border);border-radius:9px;backdrop-filter:blur(6px);flex-wrap:wrap;max-width:400px}
+.legend{left:16px;bottom:16px;display:flex;align-items:center;gap:8px;font-size:10px;color:var(--text-2);
+  /* P2.13：图例强制单行（原来 max-width:400px 会折成两行，把高度顶到小地图上造成重叠）。 */
+  padding:5px 10px;background:color-mix(in srgb,var(--card) 90%,transparent);border:1px solid var(--border);border-radius:9px;backdrop-filter:blur(6px);
+  flex-wrap:nowrap;white-space:nowrap;max-width:min(680px,calc(100% - 32px));overflow:hidden}
 .legend i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:4px;vertical-align:1px}
 .legend .ln{display:inline-block;width:14px;height:9px;margin-right:4px;vertical-align:-2px}
 .legend .ln-up{background:linear-gradient(var(--amber),var(--amber)) center/100% 2px no-repeat}

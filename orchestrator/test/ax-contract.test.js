@@ -1061,3 +1061,14 @@ test('P2.11：危险按钮 hover 为实心红白字（不再淡粉填充）', as
   assert.ok(client.includes('.orch-btn-danger:focus-visible{'), '缺少 focus-visible 态')
   assert.equal(client.includes('background:color-mix(in srgb,var(--orch-red) 8%,var(--orch-card))'), false, '不应再有淡粉 hover 背景')
 })
+
+test('P2.13：画布图例单行，不与小地图重叠', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
+  // 图例单行（不再 wrap 成两行顶到 minimap 上）
+  assert.ok(client.includes('flex-wrap:nowrap;white-space:nowrap;max-width:min(680px,calc(100% - 32px))'), '图例应强制单行并放宽最大宽度')
+  // 小地图底边在 56px，图例单行高度约 30px（16+30+10=56 → 不重叠）
+  assert.ok(client.includes('.minimap{left:16px;bottom:56px'), '缺少小地图定位规则')
+})
