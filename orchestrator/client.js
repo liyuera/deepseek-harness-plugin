@@ -1651,8 +1651,9 @@ window.__ModuleLoader__.load({
      * 原型项目卡的暂停/停止在 P1 没有执行引擎：至少让 modechip 与 toast 有可见状态变化。
      */
     function nextCanvasRunState(state, action) {
-        const current = state === 'paused' || state === 'stopped' ? state : 'live'
+        const current = state === 'paused' || state === 'stopped' || state === 'idle' ? state : 'live'
         const liveChip = { label: '运行中', tone: '', title: '执行引擎运行中（2s tick）' }
+        const idleChip = { label: '待启动', tone: 'warn', title: '引擎未启动：点「启动引擎」开始派发' }
         const pausedChip = { label: '已暂停', tone: 'warn', title: '已暂停派发：已开始的 turn 会继续到结束' }
         const stoppedChip = { label: '已停止', tone: 'danger', title: '已停止：在途 turn 已中止，可恢复' }
         const resumedNotice = '已恢复：继续派发'
@@ -1660,7 +1661,7 @@ window.__ModuleLoader__.load({
           if (current === 'live') {
             return { state: 'live', changed: false, modechip: liveChip, notice: action === 'start' ? '已启动：开始派发' : '' }
           }
-          return { state: 'live', changed: true, modechip: liveChip, notice: resumedNotice }
+          return { state: 'live', changed: true, modechip: liveChip, notice: action === 'start' ? '已启动：开始派发' : resumedNotice }
         }
         if (action === 'pause') {
           if (current === 'paused') {
@@ -1687,10 +1688,10 @@ window.__ModuleLoader__.load({
         return {
           state: current,
           changed: false,
-          modechip: current === 'paused' ? pausedChip : current === 'stopped' ? stoppedChip : liveChip,
+          modechip: current === 'paused' ? pausedChip : current === 'stopped' ? stoppedChip : current === 'idle' ? idleChip : liveChip,
           notice: '',
         }
-      }
+}
 
     // ───────────────────────── 原生 Chat（面板「对话」tab 体）─────────────────────────
 
@@ -5137,8 +5138,9 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             desired = project.statusReason !== null && project.statusReason !== undefined && project.statusReason.code === 'stopped'
               ? 'stopped'
               : 'paused'
-          } else if (engine !== null && engine !== undefined && engine.running !== true) {
-            desired = 'paused'
+          } else if (engine === null || engine === undefined || engine.running !== true) {
+            // 项目 running 但引擎没跑：这是「待启动」，不是「已暂停」（避免总览运行中/画布已暂停的矛盾）。
+            desired = 'idle'
           }
           engineRef.current.setRunState(desired)
         }

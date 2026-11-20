@@ -16,8 +16,8 @@
  * 归一化比对，任何一边单独改动都会失败。
  */
 
-/** modechip 的三种状态名（与返回值的 `state` 一致）。 */
-export const CANVAS_RUN_STATES = Object.freeze(['live', 'paused', 'stopped'])
+/** modechip 的状态名（与返回值的 `state` 一致）：idle=项目运行但引擎未启动。 */
+export const CANVAS_RUN_STATES = Object.freeze(['live', 'idle', 'paused', 'stopped'])
 
 /**
  * 根据当前运行态与用户动作（`pause` / `stop`）算出下一态、modechip 与提示文案。
@@ -28,8 +28,9 @@ export const CANVAS_RUN_STATES = Object.freeze(['live', 'paused', 'stopped'])
  *   modechip: {label: string, tone: ''|'warn'|'danger', title: string}, notice: string}}
  */
 export function nextCanvasRunState(state, action) {
-  const current = state === 'paused' || state === 'stopped' ? state : 'live'
+  const current = state === 'paused' || state === 'stopped' || state === 'idle' ? state : 'live'
   const liveChip = { label: '运行中', tone: '', title: '执行引擎运行中（2s tick）' }
+  const idleChip = { label: '待启动', tone: 'warn', title: '引擎未启动：点「启动引擎」开始派发' }
   const pausedChip = { label: '已暂停', tone: 'warn', title: '已暂停派发：已开始的 turn 会继续到结束' }
   const stoppedChip = { label: '已停止', tone: 'danger', title: '已停止：在途 turn 已中止，可恢复' }
   const resumedNotice = '已恢复：继续派发'
@@ -37,7 +38,7 @@ export function nextCanvasRunState(state, action) {
     if (current === 'live') {
       return { state: 'live', changed: false, modechip: liveChip, notice: action === 'start' ? '已启动：开始派发' : '' }
     }
-    return { state: 'live', changed: true, modechip: liveChip, notice: resumedNotice }
+    return { state: 'live', changed: true, modechip: liveChip, notice: action === 'start' ? '已启动：开始派发' : resumedNotice }
   }
   if (action === 'pause') {
     if (current === 'paused') {
@@ -64,7 +65,7 @@ export function nextCanvasRunState(state, action) {
   return {
     state: current,
     changed: false,
-    modechip: current === 'paused' ? pausedChip : current === 'stopped' ? stoppedChip : liveChip,
+    modechip: current === 'paused' ? pausedChip : current === 'stopped' ? stoppedChip : current === 'idle' ? idleChip : liveChip,
     notice: '',
   }
 }

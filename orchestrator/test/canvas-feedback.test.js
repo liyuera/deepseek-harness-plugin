@@ -264,3 +264,20 @@ test('逐项反馈：所有 P1 占位/无后端动作都有可见 toast（不再
   // 点击委托仍挂在 shadowRoot（render 重建卡片不丢监听）。
   assert.ok(CLIENT_TEXT.includes("root.addEventListener('click', onRootClick)"), '点击委托必须挂在 shadowRoot 上')
 })
+
+
+test('运行态 idle：项目 running 但引擎未启动 →「待启动」；点 start → 运行中', () => {
+  const idle = nextCanvasRunState('idle', 'noop')
+  assert.equal(idle.state, 'idle')
+  assert.equal(idle.modechip.label, '待启动')
+  assert.equal(idle.modechip.tone, 'warn')
+
+  const started = nextCanvasRunState('idle', 'start')
+  assert.equal(started.state, 'live')
+  assert.equal(started.changed, true)
+  assert.equal(started.modechip.label, '运行中')
+  assert.match(started.notice, /已启动/)
+
+  const paused = nextCanvasRunState('idle', 'pause')
+  assert.equal(paused.state, 'paused')
+})
