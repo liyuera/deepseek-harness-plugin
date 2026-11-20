@@ -1171,3 +1171,13 @@ test('P6-04：画布按钮回调包含 onUiAction（否则 ui.log 不落盘）',
   assert.ok(client.includes('function reportUiAction(action, detail)'), '缺少画布按钮日志上报函数')
   assert.ok(client.includes("type: 'ui-action'"), '缺少 ui-action 命令')
 })
+
+test('P6-06：命令通道优先用 payload.sessionId 作为认证身份（session/open 断言）', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
+  assert.ok(client.includes("sessionId: (typeof payload?.sessionId === 'string' && payload.sessionId !== '')"),
+    'psSendCommand 应优先使用 payload.sessionId')
+  assert.ok(client.includes('否则宿主按“当前外壳会话的 cwd”校验项目所有权 → 404 unknown-project'), '缺少回归注释')
+})

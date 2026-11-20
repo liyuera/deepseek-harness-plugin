@@ -349,7 +349,11 @@ window.__ModuleLoader__.load({
         commandId,
         type,
         payload: payload ?? {},
-        sessionId: currentDriverSessionId() ?? undefined,
+        // 认证身份：session/open 等命令的 payload.sessionId 是项目工作区的 driver，
+        // 必须优先用它；否则宿主按“当前外壳会话的 cwd”校验项目所有权 → 404 unknown-project。
+        sessionId: (typeof payload?.sessionId === 'string' && payload.sessionId !== '')
+          ? payload.sessionId
+          : (currentDriverSessionId() ?? undefined),
       }
       // 先挂 pending 再发请求，避免结果比响应先到。
       const resultPromise = new Promise((resolve) => {
