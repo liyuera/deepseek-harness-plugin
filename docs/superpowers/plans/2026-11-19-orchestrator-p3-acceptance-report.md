@@ -113,3 +113,13 @@
 | 画布无「返回对话」 | ✅ | 画布右上工具组止于刷新，无退出按钮（Esc 仍可退出） |
 | 图例单行不压小地图 | ✅ | 图例单行渲染，小地图与图例无重叠 |
 | 危险按钮 hover | ⚠️ 仅静态验证 | 合成指针 hover 受系统指针权限限制未实拍；CSS 契约（实心红+白字/active/focus-visible/reduced-motion）有守卫，静态样式已确认 |
+
+
+## 3.5 readOnly / 全任务执行验收（2026-11-21 00:46–00:50，Computer Use + 真实引擎）
+
+| 需求 | 结果 | 证据 |
+| --- | --- | --- |
+| readOnly 任务照常执行 | ✅ | `test3` 的只读任务 `t1`（readOnly:true，cat:test）在「继续」后产生 attempt `proj-mwp3lhuo-cheww6/t1/1`，子代理执行「只回复 ok」→ claim done → node -e 检查退出码 0 → 节点 `done`；画布 2/2 完成、0 运行中 |
+| 只读不写文件 | ✅ | attempt evidence.files = `[]`，changedFiles 空；无 git 写操作/联网/凭据访问 |
+| 设计/调研类 task 也派发 | ✅（单测） | scheduler：spec/decision/contract 三类任务均进入派发队列（executor=worker）；`driver-leaf` 已删除；真机项目暂无此类任务，未做实机复验 |
+| 引擎状态 | ✅ | 验收后暂停引擎，项目 `paused`；`test3` 状态：计划 v1 已批准、2/2 节点完成 |
