@@ -969,3 +969,15 @@ test('运行态同步接受 idle（待启动），不会被归一化成 live', a
   const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
   assert.ok(client.includes("state === 'paused' || state === 'stopped' || state === 'idle' ? state : 'live'"), 'setRunState 必须接受 idle')
 })
+
+
+test('P5-07：总览卡运行态与画布一致（running+引擎未启动 → 待启动）', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
+  assert.ok(client.includes('"hub.status.idle": "待启动"'), '缺少待启动文案')
+  assert.ok(client.includes('hub.status.stopped'), '缺少已停止文案')
+  assert.ok(client.includes('projectStatusMeta(project.status, project.runtime)'), '总览卡未使用 runtime 判定')
+  assert.ok(client.includes('runtime.engineRunning !== true'), '缺少引擎未运行判定')
+})

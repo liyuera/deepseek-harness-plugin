@@ -106,6 +106,18 @@ const staticError = (status, code, message) => json(status, { ok: false, code, m
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
+/** P5-07：项目总览与画布共用运行态 —— projects 路由带上 engineRunning。 */
+function engineRunningOf(engineService, projectId) {
+  if (engineService === undefined || typeof engineService.snapshot !== 'function') return false
+  try {
+    const snapshot = engineService.snapshot({ projectId })
+    return snapshot !== null && snapshot !== undefined && snapshot.ok === true
+      && snapshot.data?.engine?.running === true
+  } catch {
+    return false
+  }
+}
+
 /**
  * P4-05：项目待确认提议摘要（pending + snoozed），供画布/详情待办展示。
  */
@@ -284,7 +296,7 @@ export function makeRouteHandlers({
   }
 
   /** Per-project node counts for the global project hub (small N; one scan per project). */
-  const projectStats = (project) => {
+  const projectStats = (project, engineRunning = false) => {
     const nodes = store.listNodes(project.id)
     const counts = { nodes: nodes.length, done: 0, running: 0, ready: 0, awaitingHuman: 0, blocked: 0 }
     for (const node of nodes) {
@@ -294,7 +306,14 @@ export function makeRouteHandlers({
       else if (node.status === 'awaiting-human') counts.awaitingHuman += 1
       else if (node.status === 'blocked' || node.status === 'failed' || node.status === 'stale') counts.blocked += 1
     }
-    return { ...project, counts }
+    return {
+      ...project,
+      counts,
+      runtime: {
+        engineRunning: engineRunning === true,
+        stopped: project.status === 'paused' && project.statusReason?.code === 'stopped',
+      },
+    }
   }
 
   return {
@@ -302,7 +321,7 @@ export function makeRouteHandlers({
     async projects() {
       const workspaces = knownWorkspaces()
       const projects = store.listProjects()
-        .map(projectStats)
+        .map((project) => projectStats(project, engineRunningOf(engineService, project.id)))
         .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
       return ok({ projects, workspaces })
     },

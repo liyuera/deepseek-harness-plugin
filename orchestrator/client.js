@@ -457,7 +457,9 @@ window.__ModuleLoader__.load({
       "hub.status.planning": "规划中",
       "hub.status.awaitingApproval": "待审批",
       "hub.status.running": "运行中",
+      "hub.status.idle": "待启动",
       "hub.status.paused": "已暂停",
+      "hub.status.stopped": "已停止",
       "hub.status.done": "已完成",
       "plan.title": "生成编排计划",
       "plan.intro": "会在项目自己的 workspace 里打开一个规划会话；agent 只拆解计划，不改代码，提交后仍需你审批。",
@@ -598,7 +600,9 @@ window.__ModuleLoader__.load({
       "hub.status.planning": "Planning",
       "hub.status.awaitingApproval": "Awaiting approval",
       "hub.status.running": "Running",
+      "hub.status.idle": "Idle",
       "hub.status.paused": "Paused",
+      "hub.status.stopped": "Stopped",
       "hub.status.done": "Done",
       "plan.title": "Generate orchestration plan",
       "plan.intro": "Opens a planning conversation in the project workspace; the agent only drafts the plan and does not change code. You still approve it.",
@@ -5327,11 +5331,23 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       planning: { key: 'hub.status.planning', tone: 'slate' },
       'awaiting-approval': { key: 'hub.status.awaitingApproval', tone: 'amber' },
       running: { key: 'hub.status.running', tone: 'green' },
+      idle: { key: 'hub.status.idle', tone: 'amber' },
       paused: { key: 'hub.status.paused', tone: 'slate' },
+      stopped: { key: 'hub.status.stopped', tone: 'red' },
       done: { key: 'hub.status.done', tone: 'accent' },
     })
 
-    function projectStatusMeta(status) {
+    /**
+     * P5-07：总览卡与画布共用运行态 —— 项目 running 但引擎没跑时显示「待启动」，
+     * 避免同一个项目在总览「运行中」、在画布「待启动」。
+     */
+    function projectStatusMeta(status, runtime) {
+      if (status === 'running' && (runtime === null || runtime === undefined || runtime.engineRunning !== true)) {
+        return PROJECT_STATUS_META.idle
+      }
+      if (status === 'paused' && runtime !== null && runtime !== undefined && runtime.stopped === true) {
+        return PROJECT_STATUS_META.stopped
+      }
       return PROJECT_STATUS_META[status] ?? { key: 'hub.status.planning', tone: 'slate' }
     }
 
@@ -5494,7 +5510,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
                 h('code', null, group.workspace === null ? group.projects[0].cwd : group.workspace.path)),
               h('div', { className: 'orch-project-grid' }, group.projects.map(project => {
                 const counts = projectCounts(project)
-                const status = projectStatusMeta(project.status)
+                const status = projectStatusMeta(project.status, project.runtime)
                 return h('button', {
                   key: project.id,
                   type: 'button',

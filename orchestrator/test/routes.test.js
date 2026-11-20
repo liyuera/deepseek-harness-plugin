@@ -85,6 +85,10 @@ test('projects returns the global project list with node counts and workspaces',
     assert.equal(typeof project.counts.nodes, 'number')
     assert.equal(typeof project.counts.done, 'number')
     assert.equal(typeof project.counts.awaitingHuman, 'number')
+    // P5-07：总览卡运行态（与画布同一判定）
+    assert.equal(typeof project.runtime, 'object')
+    assert.equal(typeof project.runtime.engineRunning, 'boolean')
+    assert.equal(typeof project.runtime.stopped, 'boolean')
   }
 })
 
