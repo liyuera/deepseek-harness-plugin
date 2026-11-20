@@ -1722,3 +1722,18 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 ### actor
 
 `{kind: 'user'|'agent'|'engine'|'system', id?, label?}`：人工操作带会话前缀（前 12 位）；工具调用为 agent；引擎为 engine。
+
+
+## P6-05 容器状态聚合（实现 §306）
+
+**问题**：子节点全部 done 后 `root`/`phase` 仍停在 `ready`，画布上容器永不完成（P3 报告 §4 遗留）。
+
+**实现**（`store.js`）：
+- 每次写节点（`putNode`/`transition`）后向上遍历父容器（project/phase），按 §306 优先级聚合：
+  `blocked/failed` > `stale` > `running/verifying/queued` > `awaiting-human` > 全部终态 → `done`；
+  全 draft → `draft`；全 ready → `ready`；其余（done+ready 等混合）→ `running`。
+- 容器聚合直接 `writeNode` 更新，不经过状态机（引擎才是终态写者）；`planning` 阶段跳过聚合，
+  避免计划驳回后容器被写成 `ready`。
+- 用户可见：项目卡/画布容器进度随子节点推进闭合（如 test3 根节点与阶段显示「完成 2/2」）。
+
+**测试**：`test/store-rollup.test.js` 2 例（完成闭合、blocked/stale/running/awaiting-human 优先级）。

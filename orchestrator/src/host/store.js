@@ -134,6 +134,67 @@ export function createStore(domain, options = {}) {
   }
 
   // 调用方负责已在 withWrite 队列内、且 value 已过 NODE_SCHEMA。
+  // P6-05：容器状态聚合（spec §306）：任一 blocked > stale > running/verifying >
+  // awaiting-human > 全部 done → done；全部 draft → draft；其余 ready。
+  const CONTAINER_KINDS = new Set(['project', 'phase'])
+  const isTerminalDone = (status) => status === 'done' || status === 'cancelled'
+  const statusOfAll = (projectId) => rows(nodes).filter(([, value]) => value.projectId === projectId).map(([, value]) => value)
+
+  async function rollupAncestors(projectId, nodeId) {
+    // 规划中（未批准）容器保持 draft，不聚合（否则 reject 后容器会被写成 ready）。
+    const project = getProject(projectId)
+    if (project === undefined || project.status === 'planning') return
+    let current = getNode(projectId, nodeId)
+    if (current === undefined) return
+    let parentId = current.parentId
+    const seen = new Set()
+    while (typeof parentId === 'string' && parentId !== '' && !seen.has(parentId)) {
+      seen.add(parentId)
+      const parent = getNode(projectId, parentId)
+      if (parent === undefined) break
+      if (CONTAINER_KINDS.has(parent.kind) && parent.status !== 'cancelled') {
+        const all = statusOfAll(projectId)
+        const byParent = new Map()
+        for (const node of all) {
+          if (typeof node.parentId !== 'string') continue
+          if (!byParent.has(node.parentId)) byParent.set(node.parentId, [])
+          byParent.get(node.parentId).push(node)
+        }
+        const descendants = []
+        const pending = [parent.id]
+        const visited = new Set()
+        while (pending.length > 0) {
+          const id = pending.shift()
+          if (visited.has(id)) continue
+          visited.add(id)
+          for (const child of byParent.get(id) ?? []) {
+            descendants.push(child)
+            pending.push(child.id)
+          }
+        }
+        if (descendants.length > 0) {
+          const statuses = descendants.map((node) => node.status)
+          const has = (set) => statuses.some((status) => set.includes(status))
+          let next
+          if (has(['blocked', 'failed'])) next = 'blocked'
+          else if (has(['stale'])) next = 'stale'
+          else if (has(['running', 'verifying', 'queued'])) next = 'running'
+          else if (has(['awaiting-human'])) next = 'awaiting-human'
+          else if (statuses.every((status) => isTerminalDone(status))) next = 'done'
+          else if (statuses.every((status) => status === 'draft')) next = 'draft'
+          else if (statuses.every((status) => status === 'ready')) next = 'ready'
+          // 有已完成也有未开始（混合）→ 容器视为进行中。
+          else next = 'running'
+          if (next !== parent.status) {
+            const written = await writeNode({ ...parent, status: next })
+            if (written.ok !== true) return
+          }
+        }
+      }
+      parentId = parent.parentId
+    }
+  }
+
   const writeNode = async (value) => {
     const existing = getNode(value.projectId, value.id)
     const next = { ...value, updatedAt: Date.now() }
@@ -212,7 +273,9 @@ export function createStore(domain, options = {}) {
       if (getProject(parsed.value.projectId) === undefined) {
         return fail('unknown-project', `项目不存在：${parsed.value.projectId}`)
       }
-      return writeNode(parsed.value)
+      const written = await writeNode(parsed.value)
+      if (written.ok === true) await rollupAncestors(parsed.value.projectId, parsed.value.id)
+      return written
     })
   }
 
@@ -651,7 +714,9 @@ export function createStore(domain, options = {}) {
       if (!parsed.ok) return parsed
       const written = await writeNode(parsed.value)
       if (!written.ok) return written
-      return { ok: true, applied: true, node: written.node }
+      await rollupAncestors(projectId, nodeId)
+      const refreshed = getNode(projectId, nodeId)
+      return { ok: true, applied: true, node: refreshed ?? written.node }
     })
   }
 
