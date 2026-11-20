@@ -93,7 +93,7 @@ test('topbar：原型 5 个工具按钮顺序一致，只追加 P1「刷新」',
   assert.deepEqual(protoButtons, ['gridBtn', 'depBtn', 'collapseAllBtn', 'expandAllBtn', 'themeBtn'])
   assert.deepEqual(stageButtons, [...protoButtons, 'refreshBtn'], '工具组必须保持原型顺序，只追加刷新')
   // 原型的搜索 / 筛选 / 返回对话也必须原样保留。
-  for (const required of ['id="search"', 'id="filters"', 'data-action="close-overlay"', 'placeholder="搜索节点…（⏎ 定位）"']) {
+  for (const required of ['id="search"', 'id="filters"', 'placeholder="搜索节点…（⏎ 定位）"']) {
     assert.ok(STAGE.includes(required), `topbar 缺少原型结构：${required}`)
   }
 })

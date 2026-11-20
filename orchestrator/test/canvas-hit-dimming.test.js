@@ -202,34 +202,23 @@ test('inline panel reducer matches shared reducer behavior (Task 6e empty-state 
 
 // ── Task 6e 追加：顶栏「返回对话」移到最右 + 暗色 token + 可见性派生防漂移 ──
 
-test('topbar「返回对话」是最后一个控件（在工具组之后）', () => {
+test('topbar 不再有「返回对话」控件（工具组之后无额外按钮）', () => {
   const stage = templateLiteral('PROTOTYPE_CANVAS_STAGE')
   const start = stage.indexOf('<div class="float topbar-right">')
   assert.notEqual(start, -1, '缺少 topbar-right')
   const end = stage.indexOf('<!-- 左下', start)
   const topbar = stage.slice(start, end)
   const toolgroup = topbar.indexOf('<div class="toolgroup">')
-  const exit = topbar.indexOf('<button class="overlay-exit"')
-  assert.notEqual(toolgroup, -1, 'topbar 缺少工具组')
-  assert.notEqual(exit, -1, 'topbar 缺少返回对话按钮')
-  assert.ok(exit > toolgroup, '「返回对话」必须挪到工具组之后（最右）')
-  // 返回对话之后不能还有其他控件，只允许收尾标签/空白。
-  const tail = topbar.slice(exit)
-  assert.ok(/<\/button>\s*<\/div>\s*$/.test(tail), '「返回对话」必须是 topbar-right 的最后一个元素')
-  // 其余控件顺序不变：搜索 → 筛选 → 工具组。
-  assert.ok(topbar.indexOf('<div class="search">') < topbar.indexOf('<div class="filters"'))
-  assert.ok(topbar.indexOf('<div class="filters"') < toolgroup)
+  // P2.12：画布右上角的「返回对话」按钮已移除（Esc 快捷键仍可退出）。
+  assert.equal(topbar.includes('返回对话'), false, '画布顶栏不应再有返回对话按钮')
+  assert.equal(topbar.includes('overlay-exit'), false, '画布顶栏不应再有 overlay-exit 按钮')
 })
 
-test('暗色下返回对话 / FAB 使用主题 token（原型暗色块覆盖，无硬编码浅色）', () => {
+test('暗色画布色板与 FAB 使用主题 token（无硬编码浅色）', () => {
   const canvasCss = templateLiteral('PROTOTYPE_CANVAS_CSS')
   const overlayCss = templateLiteral('OVERLAY_CSS')
-  const exitRule = /\.overlay-exit\{([^}]*)\}/.exec(canvasCss)
-  assert.notEqual(exitRule, null, '缺少 .overlay-exit 规则')
-  for (const token of ['var(--card)', 'var(--border)', 'var(--text-2)']) {
-    assert.ok(exitRule[1].includes(token), `.overlay-exit 必须用主题 token ${token}`)
-  }
-  assert.equal(/#fff|#ffffff|rgba\(255,\s*255,\s*255/i.test(exitRule[1]), false, '.overlay-exit 不得硬编码浅色')
+  // P2.12：「返回对话」按钮已从画布移除，其专属 .overlay-exit 样式也一并删除。
+  assert.equal(/\.overlay-exit\{/.test(canvasCss), false, '不应再有 .overlay-exit 规则')
   const darkBlock = /:host\(\[data-theme="dark"\]\)\{([\s\S]*?)\n\}/.exec(canvasCss)
   assert.notEqual(darkBlock, null, '缺少 shadow 暗色色板')
   for (const token of ['--card:', '--border:', '--text-2:', '--bg-canvas:']) {

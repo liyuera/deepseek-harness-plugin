@@ -2714,10 +2714,6 @@ svg{display:block;flex:none}
 .mm-node{position:absolute;border-radius:1.5px;opacity:.75}
 .mm-view{position:absolute;border:1.5px solid var(--accent);border-radius:5px;background:color-mix(in srgb,var(--accent) 10%,transparent);pointer-events:none}
 .tbtn[disabled]{opacity:.55;cursor:not-allowed}
-.overlay-exit{display:flex;align-items:center;gap:4px;height:34px;box-sizing:border-box;font-size:11px;padding:0 10px;border-radius:8px;border:1px solid var(--border);
-  background:var(--card);color:var(--text-2);box-shadow:var(--shadow-float);white-space:nowrap}
-.overlay-exit svg{width:12px;height:12px}
-.overlay-exit:hover{color:var(--text);border-color:var(--border-strong)}
 #nodes.measuring .node .actions{display:flex}
 #world[data-zoom-tier="small"] .node{padding:9px 11px}
 #world[data-zoom-tier="small"] .node .intent, #world[data-zoom-tier="small"] .node .meta, #world[data-zoom-tier="small"] .node .metrics, #world[data-zoom-tier="small"] .node .progress{display:none}
@@ -2821,7 +2817,6 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       <button class="iconbtn" id="themeBtn" title="主题"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13 9.6A5.6 5.6 0 0 1 6.4 3a5.6 5.6 0 1 0 6.6 6.6Z"/></svg></button>
       <button class="iconbtn" id="refreshBtn" title="刷新项目与节点（重新 fit、清选中）"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5V5H11"/></svg></button>
     </div>
-    <button class="overlay-exit" data-action="close-overlay" title="返回对话：回到原生会话（Esc）"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13 8H3M7 4 3 8l4 4"/></svg>返回对话</button>
   </div>
 
   <!-- 左下：小地图 + 图例 -->

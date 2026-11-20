@@ -171,7 +171,6 @@ test('shadow stage markup reuses the prototype structure', () => {
     'class="float legend"',
     'class="float zoombar"',
     'class="float hint"',
-    'data-action="close-overlay"',
     // Task 6c：原型可点的浮层也要搬进来（右键菜单 / 快捷键浮层 / overlay 提示）。
     'id="ctxMenu"',
     'id="shortcuts"',
