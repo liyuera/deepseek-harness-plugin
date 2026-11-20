@@ -56,6 +56,7 @@ async function seeded({
   scope = ['src/**'],
   status = 'queued',
   settings = {},
+  readOnly = false,
 } = {}) {
   const store = createStore(fakeDomain())
   await store.openProject({ id: 'p1', name: '演示', cwd, status: 'running', planVersion: 1, approvedPlanVersion: 1, settings })
@@ -72,6 +73,7 @@ async function seeded({
     acceptance: ['登录可用'],
     checks,
     intent: '实现登录接口',
+    ...(readOnly ? { readOnly: true } : {}),
   })
   return { store }
 }
@@ -420,4 +422,49 @@ test('非 queued 节点不执行（返回 not-queued，不写 attempt）', async
   assert.equal(result.code, 'not-queued')
   assert.equal(store.getNode('p1', 't1').status, 'ready')
   assert.deepEqual(store.listAttempts('p1', 't1'), [])
+})
+
+
+test('P6-02：readOnly 任务照常执行；修改文件 → blocked(readonly-violation)', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd, scope: [], readOnly: true })
+  assert.equal(store.getNode('p1', 't1').readOnly, true, 'seed readOnly')
+  const { executor } = executorFor(store, {
+    sendTurn: async () => {
+      await mkdir(join(cwd, 'src'), { recursive: true })
+      await writeFile(join(cwd, 'src', 'x.js'), 'x\n')
+      return { claim: { status: 'done', summary: '完成' }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'readonly-violation')
+  assert.equal(store.getNode('p1', 't1').status, 'blocked')
+  assert.equal(store.getNode('p1', 't1').blockedReason.code, 'readonly-violation')
+})
+
+test('P6-02：readOnly 任务无文件改动 → 正常通过', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd, scope: [], readOnly: true })
+  const { executor } = executorFor(store, {
+    sendTurn: async () => ({
+      claim: { status: 'done', summary: '只读检查完成：无写入', changedFiles: [] },
+      turnStart: 1,
+      turnEnd: 2,
+    }),
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, true)
+  assert.equal(store.getNode('p1', 't1').status, 'done')
+})
+
+test('P6-02：readOnly prompt 明确「执行但不写文件」', () => {
+  const { text } = buildAttemptPrompt({
+    project: { name: '演示' },
+    node: { name: '只读检查', intent: '检查状态', scope: ['.'], acceptance: ['给出结论'], readOnly: true },
+    nonce: 'DATA-RO-1',
+  })
+  assert.equal(text.includes('只读任务（readOnly=true）'), true)
+  assert.equal(text.includes('不得修改任何文件'), true)
+  assert.equal(text.includes('写范围：无（只读，禁止写入）'), true)
 })

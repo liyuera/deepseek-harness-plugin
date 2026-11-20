@@ -52,12 +52,14 @@ const inputOf = (over = {}) => ({
   ...over,
 })
 
-test('executorOf：task→worker，test→system，review→verifier，设计类→driver，门禁→human', () => {
+test('executorOf：task→worker（含 readOnly），test→system，review→verifier，设计类→driver，门禁→human', () => {
   assert.equal(executorOf(task('a')), 'worker')
   assert.equal(executorOf(task('a', { cat: 'test' })), 'system')
   assert.equal(executorOf(task('a', { kind: 'review' })), 'verifier')
   assert.equal(executorOf(task('a', { cat: 'spec' })), 'driver')
-  assert.equal(executorOf(task('a', { readOnly: true })), 'driver')
+  // readOnly 只限制写文件，不改变执行者：仍要派发（P6-02 修正）
+  assert.equal(executorOf(task('a', { readOnly: true })), 'worker')
+  assert.equal(executorOf(task('a', { readOnly: true, cat: 'test' })), 'system')
   assert.equal(executorOf(task('a', { kind: 'gate' })), 'human')
   assert.equal(executorOf(task('a', { kind: 'human' })), 'human')
   assert.equal(executorOf(task('a', { kind: 'phase' })), 'none')
@@ -319,4 +321,19 @@ test('tick 遇到 CAS 失败不抛错，记录在 applied 结果里', async () =
   assert.equal(result.ok, true)
   assert.equal(result.applied[0].ok, false)
   assert.equal(result.applied[0].code, 'stale-transition')
+})
+
+test('P6-02：readOnly 任务仍进入派发队列（不被 driver-leaf 跳过）', () => {
+  const nodes = [
+    { id: 'root', kind: 'project', parentId: null, status: 'ready', acceptance: [], scope: [] },
+    { id: 't1', kind: 'task', cat: 'test', parentId: 'root', status: 'ready', acceptance: ['ok'], scope: [], readOnly: true, checks: [] },
+  ]
+  const plan = planTick({
+    project: { id: 'p1', status: 'running', planVersion: 1, approvedPlanVersion: 1 },
+    nodes,
+    edges: [],
+    driver: { sessionId: 's1', live: true, expiresAt: Date.now() + 60_000 },
+    now: Date.now(),
+  })
+  assert.equal(plan.queued.some((item) => item.nodeId === 't1'), true, 'readOnly 任务应被调度')
 })

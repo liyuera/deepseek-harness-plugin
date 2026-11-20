@@ -32,9 +32,15 @@ export function buildAttemptPrompt({ project, node, upstream = [], previousFailu
   }
 
   const scope = Array.isArray(source.scope) ? source.scope.filter((item) => typeof item === 'string' && item !== '') : []
-  lines.push(scope.length > 0
-    ? `写范围（只允许修改这些路径）：${scope.join('、')}`
-    : '写范围：本节点只读，不得修改任何文件。')
+  const readOnly = source.readOnly === true
+  if (readOnly) {
+    lines.push('本节点是只读任务（readOnly=true）：仍然需要执行并产出结论/证据，但**不得修改任何文件**；任何 changedFiles 都算违规。')
+    lines.push('写范围：无（只读，禁止写入）。')
+  } else {
+    lines.push(scope.length > 0
+      ? `写范围（只允许修改这些路径）：${scope.join('、')}`
+      : '写范围：本节点不写文件，不得修改任何文件。')
+  }
 
   lines.push('硬约束：不执行 git commit/push/checkout/reset/merge/rebase；不联网；不读凭据或 ~/.dsh；不调用调度/计划/消息类工具；不使用 run_in_background；必须越界时立刻停下，并在 deviations 里说明。')
 

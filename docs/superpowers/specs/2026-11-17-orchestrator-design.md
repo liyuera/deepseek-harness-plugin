@@ -247,7 +247,7 @@
 | `title` / `intent` | string | 标题 / 这个节点要达成什么（1–5 句） |
 | `acceptance` | string[] | 可验收条目（≥1，叶子必填） |
 | `scope` | string[] | 写范围 glob（相对工作区）；只读类为空；**human-only** |
-| `readOnly` | boolean | 只读节点（设计/验证类） |
+| `readOnly` | boolean | 只读任务：**不得修改任何文件**，但仍会被派发执行（P6-02 修正：不再等同于「不执行」） |
 | `executor` | enum | v0.5 由会话角色与 `cat` 预设决定（planner/worker/verifier/runner/gate/human）；不再作为 agent 可自由修改的独立字段 |
 | `gate` | enum | `none` `human`；`human` 表示完成前必须人工确认；**human-only** |
 | `freezeState` | enum | `none` `pending` `frozen`（仅 contract：冻结后消费方可开工；修改进入 pending） |
@@ -1667,3 +1667,16 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 ### 与引擎 tick 的区别
 
 引擎 tick（`ENGINE_TICK_MS=2000`）是宿主调度循环（派发/看门狗/预算），与订阅通道无关；订阅只负责把 tick 之后的状态变化推给 UI。
+
+
+## P6-02 readOnly 语义修正（只读 ≠ 不执行）
+
+**问题**：`executorOf()` 曾把 `readOnly:true` 归为 `driver`（orchestrator 叶子），调度时按 `driver-leaf` 跳过，导致只读任务永不派发（真机表现为引擎运行中但无 attempt）。
+
+**修正**：
+1. `executorOf()` 不再看 `readOnly`：task 仍按 `cat` 分类（`test`→system、其余→worker），review→verifier，gate/human→human；只有 `spec/decision/contract`（orchestrator 设计类）走 driver 叶子。
+2. attempt prompt：`readOnly:true` 时明确「仍然执行并产出结论/证据，但不得修改任何文件；任何 changedFiles 都算违规」，写范围固定为「无」。
+3. attempt 验收：只读节点出现任何文件改动（`files ∪ outOfScope`）→ `blocked(readonly-violation)`，该 attempt 失败并停派发。
+4. 规划提示词（`buildPlanDraftPrompt`）明确：`readOnly` 只表示不得修改文件，仍会被派发；不要用它表示「不执行」。
+
+**测试**：scheduler 分类/派发 2 例、prompt 1 例、attempt 执行与违规 2 例（共 432）。

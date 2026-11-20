@@ -10,7 +10,7 @@
  *   3. 叶子状态 ∈ {ready, stale}，依赖（depends/consumes/verifies）全部 done，
  *      祖先链上没有 draft/cancelled、祖先 gate 未决；
  *   4. executor ∈ {worker, verifier, system} 才占 worker 队列；orchestrator 叶子
- *      （spec/decision/contract/readOnly）与 gate/human 只进 skipped 说明；
+ *      （spec/decision/contract）与 gate/human 只进 skipped 说明；readOnly 只限制写文件，任务仍派发（P6-02）；
  *   5. 容量 `min(设置值, maxActiveSubagents-2)`，active = queued+running+verifying；
  *   6. 写范围冲突与 running/queued/verifying 及同批候选串行（保守：可能重叠即冲突）。
  *
@@ -44,7 +44,9 @@ export function executorOf(node) {
   if (node.kind === 'gate' || node.kind === 'human') return 'human'
   if (node.kind === 'review') return 'verifier'
   if (node.kind !== 'task') return 'none'
-  if (node.readOnly === true || ORCHESTRATOR_CATS.includes(node.cat)) return 'driver'
+  // readOnly 只限制「不得修改文件」，不改变执行者：任务仍要派发执行。
+  // 只有设计/决策/契约类（ORCHESTRATOR_CATS）作为 orchestrator 叶子由主控处理。
+  if (ORCHESTRATOR_CATS.includes(node.cat)) return 'driver'
   if (node.cat === 'test') return 'system'
   return 'worker'
 }

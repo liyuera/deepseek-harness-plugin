@@ -34,6 +34,7 @@ export function buildPlanDraftPrompt(project, requirement) {
     '2. 如需要，调用 `orch_project` 的 open/status 读取项目现状；不要修改项目。',
     '3. 调用 `orch_plan`，mode 使用 merge。nodes 只能用 project/phase/task/review/gate/human；task 用 cat 区分 spec/contract/api/page/component/migration/integration/test/doc/bugfix；写代码的 task 必须有 scope；每个叶子必须有 acceptance；edges 用 depends/consumes/verifies。',
     '4. 计划只做拆解与验收定义。不要自行批准计划，不要调用审批动作，不要写实现代码。',
+    '   注意：task.readOnly 只表示「该任务不得修改文件」（仍会被派发执行、必须产出结论/证据），不要用它表示「不执行」。',
     '5. 如果 orch_plan 返回 invalid-plan，按 errors[].rule 修正后重新提交；成功后简要报告 planVersion、门禁节点和被拆出的任务。',
   ].join('\n')
 }

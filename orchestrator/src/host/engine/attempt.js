@@ -218,6 +218,21 @@ export function createAttemptExecutor({
       const attribution = attributeOutOfScope({ store, project, nodeId, outOfScope: evidence.outOfScope })
       evidence.violations = attribution.violations
       evidence.foreignChanges = attribution.foreign
+      // readOnly 节点：仍然执行，但产物不得包含任何文件改动。
+      // 注意：只读节点 scope 为空，改动会落在 outOfScope 里（files 只含 scope 内文件），
+      // 因此这里把两组合并判断。
+      const readonlyChanges = [...evidence.files, ...evidence.outOfScope]
+      if (node.readOnly === true && readonlyChanges.length > 0) {
+        return finishBlocked({
+          project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
+          code: 'readonly-violation', stopReason: 'completed',
+          reason: {
+            code: 'readonly-violation',
+            message: `只读任务修改了文件：${readonlyChanges.slice(0, 3).join(', ')}${readonlyChanges.length > 3 ? ' 等' : ''}`,
+          },
+          turn: currentTurn, result: currentClaim, evidence, event: 'fail',
+        })
+      }
       if (attribution.violations.length > 0) {
         return finishBlocked({
           project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
