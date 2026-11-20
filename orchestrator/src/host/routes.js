@@ -925,6 +925,7 @@ export function makeRouteHandlers({
     let heartbeat = null
     let projectTimer = null
     let projectsTimer = null
+    let attachment = null
     const stream = new ReadableStream({
       start(controller) {
         const enqueue = (event) => {
@@ -969,7 +970,7 @@ export function makeRouteHandlers({
           }
           enqueue(event)
         }
-        const attachment = pubsub.attach({ clientId, projectId, send })
+        attachment = pubsub.attach({ clientId, projectId, send })
         if (attachment === null) {
           closed = true
           try { controller.close() } catch { /* 已关闭 */ }
@@ -1001,6 +1002,8 @@ export function makeRouteHandlers({
         if (heartbeat !== null) clearInterval(heartbeat)
         if (projectTimer !== null) clearTimeout(projectTimer)
         if (projectsTimer !== null) clearTimeout(projectsTimer)
+        // 流被取消（未走 abort）时也要摘订阅，避免 hub 里留死连接。
+        if (attachment !== null) attachment.detach()
       },
     })
     return new Response(stream, {
