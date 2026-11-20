@@ -262,6 +262,7 @@ export function createHostEngine({
     stop: (input) => withDriver(input, (args) => controller.stop(args)),
     step: (input) => withDriver(input, (args) => controller.step(args)),
     continue: (input) => withDriver(input, (args) => controller.resume(args)),
+    forgetProject: (input) => controller.forget(input),
   }
 
   /**

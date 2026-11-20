@@ -382,6 +382,17 @@ export function makeRouteHandlers({
           edges: store.listEdges(found.project.id),
         })
       }
+      if (payload.action === 'delete') {
+        const found = globalProject(payload.projectId)
+        if (found.error !== undefined) return found.error
+        // 先停该项目引擎（清计时器/abort 在途），再删存储行；顺序反了会在途 tick 读到半删状态。
+        if (engineService !== undefined && typeof engineService.forgetProject === 'function') {
+          try { await engineService.forgetProject({ projectId: found.project.id }) } catch { /* best effort */ }
+        }
+        const removed = await store.deleteProject(found.project.id)
+        if (removed.ok !== true) return storeError(400, removed)
+        return ok({ projectId: found.project.id, removed: removed.removed })
+      }
       if (payload.action !== 'create') return staticError(400, 'invalid-action', '未知 action')
 
       // Create targets a registered workspace. The browser picks one explicitly;

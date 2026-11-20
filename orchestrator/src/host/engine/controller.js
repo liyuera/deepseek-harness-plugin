@@ -171,6 +171,24 @@ export function createEngineController({
     }
   }
 
+  /**
+   * 删除项目前的运行时清理：停计时器、abort 在途、丢弃该项目的内存引擎状态。
+   * 存储行由 store.deleteProject 删除（本函数只动内存）。
+   */
+  function forget({ projectId } = {}) {
+    if (typeof projectId !== 'string' || projectId === '') return fail('invalid-arguments', 'projectId 必填')
+    const runtime = engines.get(projectId)
+    if (runtime !== undefined) {
+      runtime.running = false
+      stopTimer(projectId)
+      for (const [, entry] of [...runtime.dispatching.entries()]) {
+        try { entry.controller.abort() } catch { /* best effort */ }
+      }
+      engines.delete(projectId)
+    }
+    return { ok: true, forgotten: runtime !== undefined }
+  }
+
   /** 项目状态（GET /snapshot 用）：项目 + 节点/边 + 执行态 + 统计。 */
   function snapshot({ projectId } = {}) {
     const project = projectOf(projectId)
@@ -331,5 +349,5 @@ export function createEngineController({
     engines.clear()
   }
 
-  return { snapshot, start, pause, resume, stop, step, continue: resume, dispose, tickNow }
+  return { snapshot, start, pause, resume, stop, step, continue: resume, forget, dispose, tickNow }
 }

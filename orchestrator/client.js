@@ -2985,9 +2985,10 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       applyStaticAriaLabels()
 
       // 原型冻结常量（NW/GAPX/GAPY/OX/OY/LEAF_H/CONT_H）。
+      // P2.8：节点间距整体加宽 100%（原 84/26 → 168/52），画布更疏朗。
       const NW = 268
-      const GAPX = 84
-      const GAPY = 26
+      const GAPX = 168
+      const GAPY = 52
       const OX = 9000
       const OY = 7000
       const LEAF_H = 136
@@ -5639,7 +5640,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
     }
 
     /** 主面板顶栏：总览 ↔ 项目；项目视图提供「全部项目」返回。 */
-    function OrchestratorBar({ view, project, counts, onBack, onRefresh, onNewProject, creating }) {
+    function OrchestratorBar({ view, project, counts, onBack, onRefresh, onNewProject, onDeleteProject, creating }) {
       const inProject = view === 'project' && project !== null && project !== undefined
       const nodeCounts = counts ?? { nodes: 0, done: 0, awaitingHuman: 0 }
       return h('header', { className: 'orch-head', 'data-orch-head': view },
@@ -5665,6 +5666,15 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
               disabled: creating === true,
               onClick: onNewProject,
             }, svgIcon('plus', 12), t('hub.newProject')),
+          inProject
+            ? h('button', {
+              type: 'button',
+              className: 'orch-btn orch-btn-danger',
+              'data-orch-act': 'delete-project',
+              title: '删除项目（含节点与执行记录，不可恢复）',
+              onClick: onDeleteProject,
+            }, '删除')
+            : null,
           h('button', {
             type: 'button',
             className: 'orch-btn',
@@ -5736,6 +5746,9 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const [planDraftOpen, setPlanDraftOpen] = React.useState(false)
       const [planDraftBusy, setPlanDraftBusy] = React.useState(false)
       const [planDraftError, setPlanDraftError] = React.useState(null)
+      /** 删除项目确认弹窗（项目视图顶栏「删除」）。 */
+      const [deleteConfirmOpen, setDeleteConfirmOpen] = React.useState(false)
+      const [deleteBusy, setDeleteBusy] = React.useState(false)
       /** 空项目是否在画布上合成/选中项目节点（生成计划后为 true；已有 plan 的项目也会在 planner 存在时显示）。 */
       const [showProjectNode, setShowProjectNode] = React.useState(false)
       /** nodeId → { parentSessionId, childSessionId }（本页打开过的节点会话绑定）。 */
@@ -5913,6 +5926,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         setCreateError(null)
         setPlanDraftOpen(false)
         setPlanDraftError(null)
+        setDeleteConfirmOpen(false)
         setShowProjectNode(false)
         dispatchPanel({ type: 'deselect' })
         setData(previous => ({
@@ -5928,6 +5942,26 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           error: null,
         }))
       }, [])
+
+      /** 删除项目：二次确认 → 先停引擎再删存储行 → 回总览。 */
+      const runDeleteProject = React.useCallback(async () => {
+        const project = data.project
+        if (project === null || deleteBusy) return
+        setDeleteBusy(true)
+        try {
+          const body = await postJson(API.project, { action: 'delete', projectId: project.id })
+          if (body.ok !== true) {
+            showToast(errorText(body))
+            return
+          }
+          setDeleteConfirmOpen(false)
+          backToProjects()
+          setReloadToken(value => value + 1)
+          showToast('项目已删除')
+        } finally {
+          setDeleteBusy(false)
+        }
+      }, [data.project, deleteBusy, backToProjects, showToast])
 
       /** 新建项目：显式选择工作区目录，创建成功后直接进入项目。 */
       const createProject = React.useCallback(async (input) => {
@@ -6634,6 +6668,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         onBack: backToProjects,
         onRefresh: refresh,
         onNewProject: startCreateProject,
+        onDeleteProject: () => { setDeleteConfirmOpen(true) },
       }),
       inOverview
         ? h(ProjectHub, {
@@ -6671,6 +6706,30 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
               onRefresh: refresh,
               onStartPlan: data.phase === 'ready' ? startPlanDraft : null,
             }),
+          deleteConfirmOpen && data.project !== null
+            ? h('div', {
+              className: 'orch-modal-backdrop',
+              'data-orch-modal': 'delete-project',
+              onClick: (event) => { if (event.target === event.currentTarget && !deleteBusy) setDeleteConfirmOpen(false) },
+            },
+            h('div', { className: 'orch-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': '删除项目' },
+              h('div', { className: 'orch-modal-title' }, '删除项目？'),
+              h('div', { className: 'orch-note' }, `将删除项目「${data.project.name}」及其全部节点、边、执行记录与提议，不可恢复。`),
+              h('div', { className: 'orch-create-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'orch-btn orch-btn-danger',
+                  'data-orch-act': 'confirm-delete-project',
+                  disabled: deleteBusy,
+                  onClick: () => { void runDeleteProject() },
+                }, deleteBusy ? '删除中…' : '删除'),
+                h('button', {
+                  type: 'button',
+                  className: 'orch-btn',
+                  disabled: deleteBusy,
+                  onClick: () => { setDeleteConfirmOpen(false) },
+                }, '取消'))))
+            : null,
           planDraftOpen && data.project !== null
             ? h(PlanDraftForm, {
               project: data.project,
@@ -7171,6 +7230,10 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-scopelist code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;width:fit-content;max-width:100%;
   overflow-wrap:anywhere;background:var(--orch-slate-soft);padding:2px 6px;border-radius:5px;color:var(--orch-text-2)}
 .orch-note{font-size:11.5px;line-height:1.6;color:var(--orch-text-2)}
+.orch-btn-danger{color:var(--orch-red);border-color:color-mix(in srgb,var(--orch-red) 34%,var(--orch-border))}
+.orch-btn-danger:hover{background:color-mix(in srgb,var(--orch-red) 8%,var(--orch-card));border-color:color-mix(in srgb,var(--orch-red) 52%,var(--orch-border))}
+.orch-btn-danger:disabled{opacity:.55}
+.orch-modal-title{font-size:14px;font-weight:650;color:var(--orch-text);margin-bottom:6px}
 /* P2.7 修复：待人工/停滞提示在 **light DOM**（悬浮面板）里，必须用 overlay 的 --orch-* tokens；
    之前样式只写在画布 shadow CSS，面板里等于没样式（浏览器默认按钮）。 */
 .orch-cp-alert{display:flex;align-items:flex-start;gap:8px;margin:8px 12px 0;padding:8px 10px;border-radius:10px;

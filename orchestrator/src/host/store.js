@@ -239,6 +239,43 @@ export function createStore(domain, options = {}) {
     })
   }
 
+  /**
+   * 删除项目及其全部派生数据（节点/边/attempt/通知/提议），写队列内原子执行。
+   * 调用方负责先停止该项目引擎（controller.forgetProject）。
+   */
+  async function deleteProject(projectId) {
+    if (typeof projectId !== 'string' || projectId === '') return fail('invalid-arguments', 'projectId 必填')
+    return withWrite(async () => {
+      if (getProject(projectId) === undefined) return fail('unknown-project', `项目不存在：${projectId}`)
+      const nodeKeys = [...nodes.entries()].filter(([, value]) => value.projectId === projectId).map(([key]) => key)
+      const edgeKeys = [...edges.entries()].filter(([, value]) => value.projectId === projectId).map(([key]) => key)
+      const attemptKeys = [...attempts.entries()].filter(([, value]) => value.projectId === projectId).map(([key]) => key)
+      const notificationKeys = [...notifications.keys()].filter((key) => String(key).startsWith(`${projectId}/`))
+      const proposalKeys = [...proposals.entries()].filter(([, value]) => value.projectId === projectId).map(([key]) => key)
+      try {
+        for (const key of nodeKeys) await nodes.delete(key)
+        for (const key of edgeKeys) await edges.delete(key)
+        for (const key of attemptKeys) await attempts.delete(key)
+        for (const key of notificationKeys) await notifications.delete(key)
+        for (const key of proposalKeys) await proposals.delete(key)
+        await projects.delete(projectId)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return {
+        ok: true,
+        removed: {
+          nodes: nodeKeys.length,
+          edges: edgeKeys.length,
+          attempts: attemptKeys.length,
+          notifications: notificationKeys.length,
+          proposals: proposalKeys.length,
+        },
+      }
+    })
+  }
+
   async function deleteNode(projectId, nodeId, { cascade = false } = {}) {
     return withWrite(async () => {
       if (getNode(projectId, nodeId) === undefined) return fail('unknown-node', `节点不存在：${nodeId}`)
@@ -624,7 +661,7 @@ export function createStore(domain, options = {}) {
     putEdge, listEdges, setNodeCollapsed, setNodeChat, setNodeActiveSession, setNodeStalled,
     putAttempt, getAttempt, listAttempts, getActiveAttemptBySession, setAttemptClaim,
     putNotification, getNotification, listNotifications, ackNotification,
-    putProposal, getProposal, listProposals,
+    putProposal, getProposal, listProposals, deleteProject,
     transition,
     health: () => ({
       openedAt,

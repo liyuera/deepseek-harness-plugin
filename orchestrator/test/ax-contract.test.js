@@ -1020,3 +1020,16 @@ test('P2.7：顶部不再有「主控会话」按钮；待人工提醒按插件�
   assert.ok(client.includes('color-mix(in srgb,var(--orch-red) 7%,var(--orch-card))'), '面板提示缺少 light DOM 样式')
   assert.ok(client.includes('.orch-cp-alert .a-act{flex:none;align-self:center;border:1px solid color-mix(in srgb,var(--orch-red)'), '面板动作按钮缺少 light DOM 描边样式')
 })
+
+
+test('P2.8：节点间距翻倍（GAPX 168 / GAPY 52）与项目删除入口', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
+  assert.ok(client.includes('const GAPX = 168'), '水平间距应为原来的 2 倍（168）')
+  assert.ok(client.includes('const GAPY = 52'), '垂直间距应为原来的 2 倍（52）')
+  assert.ok(client.includes("'data-orch-act': 'delete-project'"), '顶栏缺少删除项目按钮')
+  assert.ok(client.includes("'data-orch-act': 'confirm-delete-project'"), '缺少删除确认按钮')
+  assert.ok(client.includes("action: 'delete'"), '删除请求应走 action:delete')
+})

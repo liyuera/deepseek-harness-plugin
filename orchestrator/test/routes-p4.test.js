@@ -185,3 +185,19 @@ test('POST /retry：blocked → ready；非 blocked 409；未知节点 404', asy
   const missing = await handlers.retry({ body: { projectId: 'p1', nodeId: 'nope' } })
   assert.equal(missing.status, 404)
 })
+
+
+test('POST /project delete：级联删除项目并返回 removed 统计', async () => {
+  const { store } = await seeded()
+  const handlers = makeRouteHandlers({ store })
+  assert.ok(store.getProject('p1'))
+  const deleted = await handlers.project({ body: { action: 'delete', projectId: 'p1' } })
+  assert.equal(deleted.status, 200)
+  const body = await readJson(deleted)
+  assert.equal(body.ok, true)
+  assert.equal(body.data.projectId, 'p1')
+  assert.ok(body.data.removed.nodes >= 3)
+  assert.equal(store.getProject('p1'), undefined)
+  const again = await handlers.project({ body: { action: 'delete', projectId: 'p1' } })
+  assert.equal(again.status, 404)
+})
