@@ -1,6 +1,6 @@
 # 编排台 P6 开发任务：订阅发布 / 语义修正 / 文件审计 / 容器聚合
 
-> 状态：**P6-01–P6-05 已交付（离线验收全绿，真机复核项见文末）**。
+> 状态：**P6-01–P6-10 已交付**（离线验收全绿，P6-05/06/07/09/10 已随 P5-05 真机端到端复核）。
 > 契约：spec §P6-01 ~ §P6-05（`2026-11-17-orchestrator-design.md`）。
 > 入口条件：P5 已完成（重载恢复/租约/多项目/压测）；插件可热重载。
 > 验证口径：`cd orchestrator && npm test`（441/441）+ `scripts/verify-domain-schema.mjs` + 真机复核。
@@ -19,7 +19,12 @@
 | P6-02 ✅ | **readOnly 语义修正** | `executorOf()` 不再把 `readOnly` 当 driver 叶子；prompt 写明「仍执行、不得写文件、写范围=无」；attempt 校验 `files ∪ outOfScope` 非空 → `blocked(readonly-violation)` | `test/engine-scheduler.test.js`、`test/engine-attempt.test.js`；真机：test3 `t1`（readOnly）实际执行到 done，证据 `files=[]` |
 | P6-03 ✅ | **所有 task 都执行** | 删除 `driver-leaf` 跳过；只有 gate/human 不派发；`orch_node complete` 仅保留给人工/外部产物 | 同上（同一批测试覆盖派发队列） |
 | P6-04 ✅ | **操作日志（只落文件）** | `src/host/audit.js`（`createAuditLog`/`withAuditStore`）+ `src/host/audit-files.js`（`<项目>-<id12>/<日期>/{engine,human,ui,agent,system}.log`，JSON Lines，`_global/` 兜底，异步旁路）；**不建存储表、不提供读接口** | `test/audit.test.js` 6 例；真机：`~/.dsh/orchestrator/logs/test3-mwp3lhuo-che/2026-11-21/{engine,human,ui}.log` 均有内容 |
-| P6-05 ✅ | **容器状态聚合** | `store.writeNode` 内统一向上聚合（带重入保护）；优先级 blocked/failed > stale > running/verifying/queued > awaiting-human > 全 done→done；全 draft→draft；全 ready→ready；混合→running；`planning` 项目跳过 | `test/store-rollup.test.js` 2 例；真机待复核（见下） |
+| P6-05 ✅ | **容器状态聚合** | `store.writeNode` 内统一向上聚合（带重入保护）；优先级 blocked/failed > stale > running/verifying/queued > awaiting-human > 全 done→done；全 draft→draft；全 ready→ready；混合→running；`planning` 项目跳过 | `test/store-rollup.test.js` 2 例；真机：P5-05 端到端里根节点随阶段聚合到 `done`，失败时聚合 `blocked` |
+| P6-06 ✅ | **规划 schema 内联** | planner prompt 内联计划 schema 速查 + 禁止读插件源码猜 schema | `test/plan-prompt.test.js` 3 例；真机：2.6M token/40+ 步未出计划 → 176k token/5 步出 15 节点合法计划 |
+| P6-07 ✅ | **并发写入归属扩窗** | 归属集合加入「attempt 时间窗重叠」的其它节点 scope；prior-attempt 不背锅 | `test/engine-attempt.test.js` +3 例；真机：`impl-note-model` 越界误判修复 |
+| P6-08 ✅ | **orch_retry 工具** | `blocked → ready` 走状态机 unblock，agent 可自行重试 | `test/tools.test.js` +1 例；真机：用 `orch_retry` 解除两次误判阻塞 |
+| P6-09 ✅ | **claim 归属兜底** | claim 声明了具体文件时，未声明的越界文件记 `unclaimedChanges` 不阻断；承认越界仍阻断；空声明不能绕过 | `test/engine-attempt.test.js` +3 例；真机：主会话并行写文档不再误杀 |
+| P6-10 ✅ | **容量口径修正** | 调度容量只统计叶子，容器（P6-05 后为 running）不占 worker 名额 | `test/engine-scheduler.test.js` +1 例；真机：修复后叶子恢复派发，e2e 15/15 done |
 
 ## 关键设计
 

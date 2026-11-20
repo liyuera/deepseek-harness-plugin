@@ -123,3 +123,33 @@
 | 只读不写文件 | ✅ | attempt evidence.files = `[]`，changedFiles 空；无 git 写操作/联网/凭据访问 |
 | 设计/调研类 task 也派发 | ✅（单测） | scheduler：spec/decision/contract 三类任务均进入派发队列（executor=worker）；`driver-leaf` 已删除；真机项目暂无此类任务，未做实机复验 |
 | 引擎状态 | ✅ | 验收后暂停引擎，项目 `paused`；`test3` 状态：计划 v1 已批准、2/2 节点完成 |
+
+
+## 3.6 P5-05 端到端真机验收（2026-11-21 01:14–01:53，Computer Use + 真实引擎 + 真实模型）
+
+**目标**：一句话需求 → 规划代理出计划 → 人工审批 → 引擎自动执行 → 全部节点 done → 可追溯证据。
+**示例工程**：`examples/quick-notes/`（零依赖速记应用，工作区 = 插件仓库）。
+**项目**：`速记增强`（`proj-mwp8sz6z-v8vb0o`），需求：「给 examples/quick-notes 速记应用加搜索与标签过滤：
+支持按标题/内容关键字搜索、按标签筛选、一键清除筛选，并补单元测试（node --test 全绿）。」
+
+| 环节 | 结果 | 证据 |
+| --- | --- | --- |
+| 新建项目（UI 弹窗，选工作区 + 命名） | ✅ | 项目创建为 `planning`，cwd = 插件仓库 |
+| 一句话需求 → 规划会话 | ✅ | 规划代理 1 轮 5 步 / 176k token 产出 **15 节点**合法计划（含 1 个 `sys:plan-approval-v1` 门禁），`planVersion=1`，无 `invalid-plan` |
+| 人工审批（画布门禁 → 详情 → 批准计划） | ✅ | 项目 `awaiting-approval` → 批准后 `running`、`approvedPlanVersion=1`；门禁 `done`；`human.log` 记 `command:action:approve-plan` |
+| 引擎自动执行（真实模型子代理） | ✅ | 12 个 attempt：spec×2、contract、impl-note、impl-search-filter、impl-ui-markup、impl-ui-bind、test-unit、review 全部执行；**15/15 节点 done**，根节点聚合 `done` |
+| 产物与证据可追溯 | ✅ | `app.js`（Note v2 + `filterNotes/collectTags/clearFilters` + `bindApp` 接线）、`app.test.mjs`（11 例）、`index.html`（搜索框/标签 select/清除按钮）、`style.css`；attempt.evidence.files 精确到每个节点 |
+| 测试通过 | ✅ | `node --test examples/quick-notes/app.test.mjs` → **tests 11 / pass 11 / fail 0，exit 0** |
+| 引擎动作审计 | ✅ | `~/.dsh/orchestrator/logs/速记增强-mwp8sz6z-v8v/2026-11-21/{engine,human,ui,agent}.log`：engine 记 transition/putAttempt 等，human 记审批/启动，ui 记画布按钮 |
+| 评论/评审节点发现 | ✅ | `review-acceptance` 独立评审发现 `index.html` 仍是 classic script 加载 ESM（浏览器 `SyntaxError`）与「无打标签入口」两个非阻塞问题（真机已复现，作为后续计划 v2 的输入） |
+| 引擎空闲状态 | ✅ | 全部 done 后引擎仍 `运行中` 但无派发（符合设计：项目状态由人决定暂停/停止） |
+
+**本轮暴露并修复的引擎问题（均已单测覆盖）**：
+1. P6-07：并发 worker 先收尾导致越界误判（`impl-note-model` 被 `impl-ui-markup` 的 index.html/style.css 波及）。
+2. P6-09：主会话在 attempt 期间写文档也被算成 worker 越界（claim 归属兜底）。
+3. P6-10：容器被聚合成 `running` 后占满 `maxWorkers` 名额，叶子永远排不上（真机卡死约 6 分钟的根因）。
+4. P6-06：规划代理逆向读插件源码，1 轮 40+ 步 / 2.6M token 仍未出计划 → prompt 内联 schema 后 176k token 出计划。
+
+**已知仍未覆盖**：
+- `readonly-violation` 仅有单测；本项目的只读任务（spec/contract/review）实跑均未写文件，未触发违规。
+- attempt turn 失败（子代理崩溃）只能靠 10 分钟 claim 超时兜底，真机曾出现一次 7 分钟空转后自动重试成功。

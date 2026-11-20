@@ -7,3 +7,58 @@ input { flex: 1; padding: 8px 10px; border: 1px solid #d5d5cf; border-radius: 8p
 button { padding: 8px 14px; border: 0; border-radius: 8px; background: #4d6bfe; color: #fff; }
 ul { margin: 16px 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
 li { padding: 8px 10px; background: #fff; border: 1px solid #e7e7e2; border-radius: 8px; }
+
+/* 筛选区：搜索 + 标签 + 清除，窄屏换行，不覆盖笔记列表 */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+  padding: 10px 12px;
+  background: #fff;
+  border: 1px solid #e7e7e2;
+  border-radius: 10px;
+}
+.filters label { flex: 0 0 auto; font-size: 13px; color: #555; }
+.filters input {
+  flex: 1 1 160px;
+  min-width: 0;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  box-sizing: border-box;
+}
+.filters select {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #d5d5cf;
+  border-radius: 8px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  box-sizing: border-box;
+}
+.filters button {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  border: 1px solid #cfd6fb;
+  background: #eef1ff;
+  color: #2f3fae;
+  font: inherit;
+  cursor: pointer;
+}
+.filters button:hover { background: #e2e7ff; }
+.filters button:focus-visible,
+.filters input:focus-visible,
+.filters select:focus-visible { outline: 2px solid #4d6bfe; outline-offset: 1px; }
+
+@media (max-width: 480px) {
+  .filters { align-items: stretch; }
+  .filters label { flex-basis: 100%; }
+  .filters input,
+  .filters select,
+  .filters button { flex: 1 1 100%; width: 100%; }
+}
