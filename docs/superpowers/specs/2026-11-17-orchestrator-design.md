@@ -1816,3 +1816,16 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 活跃状态；容器只表示进度聚合，永不占 worker 名额。scope 冲突的 `claimed` 列表同理只来自叶子。
 
 **测试**：`test/engine-scheduler.test.js` 1 例（根 + 阶段 running，两个 ready 叶子仍能派发）。
+
+
+## P6-11 项目卡统计忽略已取消节点
+
+**问题（P5-05 计划 v2 后真机发现）**：`速记增强` 20 节点（19 done + 1 `cancelled` 旧版计划门禁）时，
+画布项目卡显示「13/14 完成 · 1 待审批」——`canvasProjectSummary` 把已取消节点算成未完成叶子，
+并把取消的门禁算进「待审批」。总览页（host `projectStats`）数字是对的，只有画布卡片错。
+
+**修正**（`src/shared/canvas-data.js` + `client.js` 内联副本）：统计前跳过 `disabled === true`
+（即 `status === 'cancelled'`）的节点——既不算叶子、也不算待审批。漂移由 `client-drift.test.js` 守。
+
+**测试**：`test/canvas-data.test.js` 1 例（取消节点不计叶子/不计数；client-drift 保持两副本一致）。
+**真机**：热重载后同项目卡片变为「13/13 完成 · 0 待人工 · 0 待审批」。
