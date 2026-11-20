@@ -386,11 +386,15 @@ test('global hub: overview reads /projects, not the on-screen session workspace'
   assert.match(CLIENT_TEXT, /GET \/api\/orchestrator\/projects/)
 })
 
-test('native fallback: remembers the ordinary-conversation target and renders reopen state', () => {
-  // fallback 成功写 module 级 map；ChatPanel 在 target 为空、nativeTarget 非空时展示「已在普通对话中打开」。
-  assert.match(CLIENT_TEXT, /nativeChatTargets\.set\(nativeKey/)
-  assert.match(CLIENT_TEXT, /nativeChatTargets\.get\(`\$\{data\.project === null \? '' : data\.project\.id\}\/\$\{panel\.selectedNodeId\}`\)/)
-  assert.match(CLIENT_TEXT, /nativeTarget: selectedNativeTarget/)
-  assert.match(CLIENT_TEXT, /data-orch-act': 'reopen-native-chat'/)
-  assert.match(CLIENT_TEXT, /panel\.nativeOpenedTitle/)
+test('node chat always embeds the subagent inside the panel (no conversation jump)', () => {
+  // 非 inline 场景：先 session/ensure 拿驱动，再 session/open，然后 setTargets 在悬浮窗内嵌。
+  assert.match(CLIENT_TEXT, /const openEmbedded = async \(\) => \{/)
+  assert.match(CLIENT_TEXT, /API\.sessionEnsure, \{ projectId: project\.id \}/)
+  assert.match(CLIENT_TEXT, /setTargets\(previous => \(\{ \.\.\.previous, \[nodeId\]: \{ parentSessionId, childSessionId \} \}\)\)/)
+  assert.match(CLIENT_TEXT, /dispatchPanel\(\{ type: 'set-tab', tab: 'chat' \}\)/)
+  // 不再把用户带到普通对话：openNodeChat 里不应出现 workspace.openSession。
+  const start = CLIENT_TEXT.indexOf('const openNodeChat = React.useCallback')
+  const end = CLIENT_TEXT.indexOf('void openEmbedded()', start)
+  assert.ok(start !== -1 && end > start, '找不到 openNodeChat/openEmbedded')
+  assert.equal(CLIENT_TEXT.slice(start, end).includes('workspace.openSession'), false, '打开节点会话不应跳转普通对话')
 })

@@ -355,7 +355,7 @@ window.__ModuleLoader__.load({
       "panel.noSelectionTitle": "未选择节点",
       "panel.noSelectionText": "点击画布上的节点卡片查看详情；点卡片上的「对话」在右侧打开该节点的原生 DSH 对话。",
       "panel.nativeOpenedTitle": "已在普通对话中打开",
-      "panel.nativeOpenedText": "当前会话不属于该项目工作区，无法在这个面板内嵌；该节点会话已在普通 DSH 对话中打开。",
+      "panel.nativeOpenedText": "节点会话已在悬浮窗内打开。",
       "panel.reopenNative": "再次打开普通对话",
       "shortcuts.title": "画布快捷键与节点状态",
       "shortcuts.pan": "平移画布",
@@ -498,7 +498,7 @@ window.__ModuleLoader__.load({
       "panel.noSelectionTitle": "No node selected",
       "panel.noSelectionText": "Click a node card to view details; click \"Chat\" on a card to open that node's native DSH conversation.",
       "panel.nativeOpenedTitle": "Opened in a regular conversation",
-      "panel.nativeOpenedText": "The current session is outside this project workspace, so it cannot be embedded here; the node session is open as a regular DSH conversation.",
+      "panel.nativeOpenedText": "The node session is open inside this panel.",
       "panel.reopenNative": "Reopen regular conversation",
       "shortcuts.title": "Canvas shortcuts and node states",
       "shortcuts.pan": "Pan canvas",
@@ -2312,7 +2312,7 @@ window.__ModuleLoader__.load({
             title: '这个节点还没有打开对话',
             detail: inlineChat === true
               ? '点「打开节点会话」在面板里与节点子代理对话（原生 DSH Chat）。'
-              : '当前没有可嵌入的会话；点「打开节点会话」会在普通对话中打开该节点的子代理。',
+              : '点「打开节点会话」，在悬浮窗内与节点子代理对话（原生 DSH Chat）。',
           })
           inner = h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, flex: 1, justifyContent: 'center' } },
             inner,
@@ -6137,30 +6137,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         if (openingRef.current !== null) return
         const project = data.project
         if (project === null) return
-        const inline = data.context?.inlineChat === true && data.driverId !== null
-        const driverId = inline ? data.driverId : null
-        const nativeKey = `${project.id}/${nodeId}`
-        // 已在本页通过 fallback 打开过普通对话：直接回到那个会话，不再重建 driver。
-        if (!inline) {
-          const known = nativeChatTargets.get(nativeKey)
-          const workspace = uiWorkspaceService
-          if (known !== undefined && workspace !== null && workspace !== undefined
-            && typeof workspace.openSession === 'function') {
-            try {
-              workspace.openSession(known.childSessionId)
-              showToast(t('hub.chatOpened'))
-              return
-            } catch {
-              /* 打开失败则走下面的重建/重开路径 */
-            }
-          }
-        }
-        // 复用路径：节点已经由本 driver 建过 continuable 子会话（host 判据同款）。
-        if (inline && typeof node.chatSessionId === 'string' && node.chatSessionId !== ''
-          && node.chatParentSessionId === driverId) {
-          setTargets(previous => ({ ...previous, [nodeId]: { parentSessionId: driverId, childSessionId: node.chatSessionId } }))
-          return
-        }
+        const driverId = data.driverId
         openingRef.current = nodeId
         setOpeningNodeId(nodeId)
         setChatErrors(previous => {
@@ -6182,39 +6159,25 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           }))
         }
 
-        const openInline = async () => {
-          const body = await postJson(API.sessionOpen, {
-            sessionId: driverId,
-            projectId: project.id,
-            nodeId,
-          }, OPEN_TIMEOUT_MS)
-          if (body.ok !== true) {
-            fail(errorText(body))
-            return
-          }
-          const parentSessionId = typeof body.data?.parentSessionId === 'string' && body.data.parentSessionId !== ''
-            ? body.data.parentSessionId
-            : driverId
-          const childSessionId = typeof body.data?.childSessionId === 'string' ? body.data.childSessionId : ''
-          if (childSessionId === '') {
-            fail('session/open: 响应缺少 data.childSessionId')
-            return
-          }
-          nativeChatTargets.delete(nativeKey)
-          setTargets(previous => ({ ...previous, [nodeId]: { parentSessionId, childSessionId } }))
-          applyChild(parentSessionId, childSessionId)
-        }
-
-        const openAsConversation = async () => {
-          const ensured = await postJson(API.sessionEnsure, { projectId: project.id })
-          if (ensured.ok !== true) {
-            fail(errorText(ensured))
-            return
-          }
-          const driverSessionId = typeof ensured.data?.driverSessionId === 'string' ? ensured.data.driverSessionId : ''
-          if (driverSessionId === '') {
-            fail('session/ensure: 响应缺少 data.driverSessionId')
-            return
+        /**
+         * 统一在悬浮窗内嵌节点子代理会话（不再把用户带到普通对话）：
+         * 1) 有同工作区 on-screen driver → 直接用它；否则 session/ensure 准备一个；
+         * 2) session/open 创建/复用 continuable 子会话；
+         * 3) setTargets(parent/child) → 面板「对话」tab 内嵌渲染。
+         */
+        const openEmbedded = async () => {
+          let driverSessionId = typeof driverId === 'string' && driverId !== '' ? driverId : null
+          if (driverSessionId === null) {
+            const ensured = await postJson(API.sessionEnsure, { projectId: project.id })
+            if (ensured.ok !== true) {
+              fail(errorText(ensured))
+              return
+            }
+            driverSessionId = typeof ensured.data?.driverSessionId === 'string' ? ensured.data.driverSessionId : ''
+            if (driverSessionId === '') {
+              fail('session/ensure: 响应缺少 data.driverSessionId')
+              return
+            }
           }
           const body = await postJson(API.sessionOpen, {
             sessionId: driverSessionId,
@@ -6233,32 +6196,17 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             fail('session/open: 响应缺少 data.childSessionId')
             return
           }
+          setTargets(previous => ({ ...previous, [nodeId]: { parentSessionId, childSessionId } }))
           applyChild(parentSessionId, childSessionId)
-          nativeChatTargets.set(nativeKey, { parentSessionId, childSessionId })
-          const workspace = uiWorkspaceService
-          if (workspace === null || workspace === undefined || typeof workspace.openSession !== 'function') {
-            fail('节点会话已创建，但当前没有可用的会话导航服务')
-            return
-          }
-          try {
-            workspace.openSession(childSessionId)
-            showToast(t('hub.chatOpened'))
-          } catch {
-            fail('节点会话已创建，但打开对话失败')
-          }
+          dispatchPanel({ type: 'expand' })
+          dispatchPanel({ type: 'set-tab', tab: 'chat' })
         }
 
-        const open = async () => {
-          try {
-            if (inline) await openInline()
-            else await openAsConversation()
-          } finally {
-            openingRef.current = null
-            setOpeningNodeId(null)
-          }
-        }
-        void open()
-      }, [data.context, data.driverId, data.project, targets, showToast])
+        void openEmbedded().finally(() => {
+          openingRef.current = null
+          setOpeningNodeId(null)
+        })
+      }, [data.driverId, data.project, targets])
 
       const refresh = React.useCallback(() => {
         openingRef.current = null
