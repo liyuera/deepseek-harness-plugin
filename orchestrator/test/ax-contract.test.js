@@ -1139,3 +1139,24 @@ test('P2.17：计划审批门禁不再渲染「影响门禁」块（只认 sys:g
   // 计划门禁判定仍以 sys:plan-approval-v 前缀为准
   assert.ok(client.includes("node.id.startsWith('sys:plan-approval-v')"), '缺少计划门禁判定')
 })
+
+test('P6-01：画布读写走订阅发布（SSE + 命令通道），不再轮询', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
+  // 订阅通道
+  assert.ok(client.includes("const PUBSUB_PATH = '/api/orchestrator/subscribe'"), '缺订阅路径')
+  assert.ok(client.includes('new Ctor(`${PUBSUB_PATH}?${params.toString()}`)'), '缺 EventSource 订阅')
+  assert.ok(client.includes("event.type === 'command-result'"), '缺命令结果回传处理')
+  // 写通道
+  assert.ok(client.includes("const COMMAND_PATH = '/api/orchestrator/command'"), '缺命令路径')
+  assert.ok(client.includes('const commandType = COMMAND_TYPES.get(url)'), 'postJson 未接命令通道')
+  assert.ok(client.includes('await psWaitReady()'), '命令发送前应等订阅就绪')
+  // 不再 2s 轮询
+  assert.equal(client.includes('setInterval(() => {'), false, '画布不应再有轮询 setInterval')
+  assert.equal(client.includes('更新项目/节点/执行面，不切 loading 相位（2s 轮询用）'), false, '轮询注释应移除')
+  // 读取走订阅（初始 projects/state 由 SSE 推送；仅断线降级 GET）
+  assert.ok(client.includes("event.type === 'projects'"), '缺 projects 推送处理')
+  assert.ok(client.includes("event.type === 'state'"), '缺 state 推送处理')
+})

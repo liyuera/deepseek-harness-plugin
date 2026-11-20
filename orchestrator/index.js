@@ -34,6 +34,7 @@ import { createPlanService } from './src/host/plan.js'
 import { makeRouteHandlers, registerChannelRoutes } from './src/host/routes.js'
 import { createNodeSessionService } from './src/host/sessions.js'
 import { createStore } from './src/host/store.js'
+import { createHub, withPubSub } from './src/host/pubsub.js'
 import { createDriverEnsurer } from './src/host/driver.js'
 import { createProjectAgentService } from './src/host/project-agent.js'
 import { createHostEngine } from './src/host/engine/host-engine.js'
@@ -63,7 +64,9 @@ export function apply(ctx) {
           await closeDomain(handle)
           return undefined
         }
-        const store = createStore(handle.domain)
+        // P6-01：写操作统一经 pub-sub 发布，客户端通过 SSE 订阅读取状态。
+        const hub = createHub({ log: (message) => ctx.logger?.warn?.(message) })
+        const store = withPubSub(createStore(handle.domain), hub)
         const agents = readService(storageCtx, 'agents')
         // Do not cache optional services at cold-start: sessionController and
         // workspaceRegistry may become active after this plugin's fiber. Resolve
@@ -248,6 +251,7 @@ export function apply(ctx) {
           proposalService,
           propagationService,
           gateService: propagationService,
+          pubsub: hub,
         })
         const connection = readService(storageCtx, 'connection')
         let disposeRoutes

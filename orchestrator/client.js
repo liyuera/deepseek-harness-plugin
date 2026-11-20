@@ -191,6 +191,190 @@ window.__ModuleLoader__.load({
     const REQUEST_TIMEOUT_MS = 20_000
     const OPEN_TIMEOUT_MS = 150_000
 
+    // ───────────────────────── P6-01 订阅发布（pub-sub）─────────────────────────
+    //
+    // 读：`GET /api/orchestrator/subscribe`（SSE，EventSource）——连接即推
+    //     `hello`→`projects`→（指定项目时）`state`，之后宿主写操作触发
+    //     `project-dirty/projects-dirty` 时由服务端合并重建快照再推 `state/projects`。
+    // 写：`POST /api/orchestrator/command`（命令通道）——结果通过同一订阅连接的
+    //     `command-result` 事件回传，客户端不再依赖“请求-响应拿状态”。
+    // 降级：SSE 不可用/未就绪时，命令响应会携带 `delivered:false + result`，客户端
+    //       直接用响应结果；读取仅在订阅断线时用一次 GET /state 兜底（见 silentRefresh）。
+
+    const PUBSUB_PATH = '/api/orchestrator/subscribe'
+    const COMMAND_PATH = '/api/orchestrator/command'
+    /** POST 路由 → 命令类型（写操作统一走命令通道）。 */
+    const COMMAND_TYPES = new Map([
+      [API.project, 'project'],
+      [API.node, 'node'],
+      [API.sessionOpen, 'sessionOpen'],
+      [API.sessionEnsure, 'sessionEnsure'],
+      [API.planDraft, 'planDraft'],
+      [API.action, 'action'],
+      [API.engine, 'engine'],
+      [API.proposal, 'proposal'],
+      [API.gate, 'gate'],
+      [API.retry, 'retry'],
+    ])
+
+    const newClientId = () => {
+      try {
+        if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return `orch-${crypto.randomUUID()}`
+      } catch { /* fall through */ }
+      return `orch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    }
+
+    const pubsubClient = {
+      clientId: newClientId(),
+      es: null,
+      projectId: null,
+      sessionId: null,
+      connected: false,
+      ready: null,
+      readyResolve: null,
+      pending: new Map(),
+      stateWaiters: new Set(),
+      onEvent: null,
+      onStatus: null,
+    }
+
+    const psStatus = (status) => {
+      if (typeof pubsubClient.onStatus === 'function') {
+        try { pubsubClient.onStatus(status) } catch { /* 忽略渲染层错误 */ }
+      }
+    }
+
+    function psClose() {
+      const es = pubsubClient.es
+      pubsubClient.es = null
+      pubsubClient.connected = false
+      if (es !== null && es !== undefined) {
+        try { es.close() } catch { /* 已关闭 */ }
+      }
+      pubsubClient.ready = null
+      pubsubClient.readyResolve = null
+      for (const resolve of pubsubClient.stateWaiters) resolve(null)
+      pubsubClient.stateWaiters.clear()
+      psStatus('closed')
+    }
+
+    function psConnect({ projectId = null, sessionId = null, onEvent, onStatus } = {}) {
+      psClose()
+      pubsubClient.projectId = typeof projectId === 'string' && projectId !== '' ? projectId : null
+      pubsubClient.sessionId = typeof sessionId === 'string' && sessionId !== '' ? sessionId : null
+      pubsubClient.onEvent = typeof onEvent === 'function' ? onEvent : null
+      pubsubClient.onStatus = typeof onStatus === 'function' ? onStatus : null
+      const Ctor = typeof window !== 'undefined' ? window.EventSource : undefined
+      if (typeof Ctor !== 'function') {
+        psStatus('unsupported')
+        return null
+      }
+      const params = new URLSearchParams()
+      params.set('clientId', pubsubClient.clientId)
+      if (pubsubClient.projectId !== null) params.set('projectId', pubsubClient.projectId)
+      if (pubsubClient.sessionId !== null) params.set('sessionId', pubsubClient.sessionId)
+      pubsubClient.ready = new Promise((resolve) => { pubsubClient.readyResolve = resolve })
+      const source = new Ctor(`${PUBSUB_PATH}?${params.toString()}`)
+      pubsubClient.es = source
+      source.onmessage = (message) => {
+        let event
+        try { event = JSON.parse(message.data) } catch { return }
+        if (event === null || typeof event !== 'object') return
+        if (event.type === 'hello') {
+          pubsubClient.connected = true
+          if (typeof pubsubClient.readyResolve === 'function') pubsubClient.readyResolve(true)
+          psStatus('connected')
+          return
+        }
+        if (event.type === 'ping') return
+        if (event.type === 'command-result') {
+          const resolve = pubsubClient.pending.get(event.commandId)
+          if (resolve !== undefined) {
+            pubsubClient.pending.delete(event.commandId)
+            resolve(event.result)
+          }
+          return
+        }
+        if (event.type === 'state') {
+          for (const resolve of [...pubsubClient.stateWaiters]) {
+            pubsubClient.stateWaiters.delete(resolve)
+            resolve(event)
+          }
+        }
+        if (typeof pubsubClient.onEvent === 'function') pubsubClient.onEvent(event)
+      }
+      source.onerror = () => {
+        pubsubClient.connected = false
+        psStatus('reconnecting')
+      }
+      return source
+    }
+
+    /** 等订阅就绪（hello）；超时则按降级路径继续（命令响应会带回结果）。 */
+    function psWaitReady(timeoutMs = 2500) {
+      const ready = pubsubClient.ready
+      if (ready === null) return Promise.resolve(false)
+      return Promise.race([
+        ready,
+        new Promise((resolve) => setTimeout(() => resolve(false), timeoutMs)),
+      ])
+    }
+
+    /** 等下一次 `state` 事件（命令后刷新用；超时返回 null 由调用方兜底）。 */
+    function psWaitState(timeoutMs = 6000) {
+      return new Promise((resolve) => {
+        const done = (event) => {
+          clearTimeout(timer)
+          pubsubClient.stateWaiters.delete(done)
+          resolve(event)
+        }
+        const timer = setTimeout(() => {
+          pubsubClient.stateWaiters.delete(done)
+          resolve(null)
+        }, timeoutMs)
+        pubsubClient.stateWaiters.add(done)
+      })
+    }
+
+    /**
+     * 发布写命令并等待 `command-result`。
+     * 返回与旧 POST 相同的 `{ ok, code?, message?, data? }` 形状。
+     */
+    async function psSendCommand(type, payload, timeoutMs = REQUEST_TIMEOUT_MS) {
+      const commandId = newClientId()
+      const body = {
+        clientId: pubsubClient.clientId,
+        commandId,
+        type,
+        payload: payload ?? {},
+        sessionId: currentDriverSessionId() ?? undefined,
+      }
+      // 先挂 pending 再发请求，避免结果比响应先到。
+      const resultPromise = new Promise((resolve) => {
+        pubsubClient.pending.set(commandId, (result) => resolve(result))
+        setTimeout(() => {
+          if (pubsubClient.pending.delete(commandId)) {
+            resolve({ ok: false, code: 'command-timeout', message: '命令结果超时（订阅通道未回传）' })
+          }
+        }, timeoutMs)
+      })
+      await psWaitReady()
+      const accepted = await requestJson(COMMAND_PATH, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(body),
+      }, timeoutMs)
+      if (accepted.ok !== true) {
+        pubsubClient.pending.delete(commandId)
+        return accepted
+      }
+      if (accepted.data?.delivered === false && accepted.data?.result !== undefined) {
+        pubsubClient.pending.delete(commandId)
+        return accepted.data.result
+      }
+      return resultPromise
+    }
+
     // ───────────────────────── 节点元数据（照原型 KIND/TONE/STATUS）─────────────────────────
     // 颜色全部映射到 `--dsw-alias-*` 真 token（见 CSS 里的 --orch-* 变量）；原型字面值只作 fallback。
     const KIND_META = Object.freeze({
@@ -1186,6 +1370,9 @@ window.__ModuleLoader__.load({
 
     /** POST 一个 JSON body（content-type 必须显式给：carrier 只按 JSON 解析 buffered body）。 */
     function postJson(url, payload, timeoutMs = REQUEST_TIMEOUT_MS) {
+      // P6-01：写操作统一走命令通道（结果由订阅连接的 command-result 回传）。
+      const commandType = COMMAND_TYPES.get(url)
+      if (commandType !== undefined) return psSendCommand(commandType, payload, timeoutMs)
       return requestJson(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -5807,23 +5994,21 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         }
       }, [panelVisible])
 
-      // 数据层 1/2：项目总览。全局功能，不读 on-screen 会话；每次进入编排台都先停在
-      // 总览（不自动打开上次项目），由用户显式选择项目。
+      // 数据层（P6-01）：读写全部走订阅发布。
+      //
+      // - 读：一条 SSE 连接（EventSource）；连接即收到 `projects`（总览）与（选中项目时）
+      //   `state`（画布快照），之后宿主写操作触发的事件由服务端合并重建后推送。
+      // - 写：`postJson` 拦截 POST 路由 → 命令通道，结果经同一连接回传（见 psSendCommand）。
+      // - 降级：订阅 3s 未就绪（如宿主通道不可用）时用一次 GET 拉快照，且仅在断线时兜底。
       React.useEffect(() => {
-        if (!panel.overlayOpen) return undefined
+        if (!panel.overlayOpen) {
+          psClose()
+          return undefined
+        }
         let cancelled = false
-        const load = async () => {
-          diag.dataPhase = 'loading'
-          setData(previous => ({ ...previous, phase: 'loading', view: 'overview', error: null }))
-          const body = await requestJson(API.projects, { method: 'GET', headers: { accept: 'application/json' } })
-          if (cancelled) return
-          if (body.ok !== true) {
-            diag.dataPhase = 'error'
-            setData(previous => ({ ...previous, phase: 'error', view: 'overview', error: errorText(body) }))
-            return
-          }
-          const projects = Array.isArray(body.data?.projects) ? body.data.projects : []
-          const workspaces = Array.isArray(body.data?.workspaces) ? body.data.workspaces : []
+        const projectId = selectedProjectId
+        const applyProjects = (projects, workspaces) => {
+          if (cancelled || !Array.isArray(projects) || !Array.isArray(workspaces)) return
           const current = selectedProjectRef.current
           let next = current !== null && projects.some(project => project.id === current) ? current : null
           if (next === null && resumeProjectId !== null && projects.some(project => project.id === resumeProjectId)) {
@@ -5844,40 +6029,13 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             setSelectedProjectId(next)
           }
         }
-        void load()
-        return () => { cancelled = true }
-      }, [panel.overlayOpen, reloadToken])
-
-      // 数据层 2/2：单个项目状态。`sessionId` 只用来让 host 判断能否在面板内嵌
-      // 节点对话；项目本身全局可读，不要求会话属于该工作区。
-      React.useEffect(() => {
-        if (!panel.overlayOpen) return undefined
-        if (selectedProjectId === null) {
-          setData(previous => previous.view === 'overview'
-            ? previous
-            : { ...previous, view: 'overview', phase: 'overview', project: null, nodes: [], edges: [], plan: null, execution: null, proposals: null, error: null })
-          return undefined
-        }
-        let cancelled = false
-        const load = async () => {
-          diag.dataPhase = 'project-loading'
-          setData(previous => ({ ...previous, view: 'project', phase: 'project-loading', error: null }))
-          const driverId = currentDriverSessionId()
-          const query = `projectId=${encodeURIComponent(selectedProjectId)}`
-            + (driverId === null ? '' : `&sessionId=${encodeURIComponent(driverId)}`)
-          const body = await requestJson(`${API.state}?${query}`, { method: 'GET', headers: { accept: 'application/json' } })
-          if (cancelled) return
-          if (body.ok !== true) {
-            diag.dataPhase = 'project-error'
-            setData(previous => ({ ...previous, phase: 'project-error', view: 'project', error: errorText(body) }))
-            return
-          }
-          const context = body.data?.context !== null && typeof body.data?.context === 'object'
-            ? body.data.context
+        const applyState = (event) => {
+          if (cancelled || event?.project?.id === undefined || event.project.id !== projectId) return
+          const context = event.context !== null && typeof event.context === 'object'
+            ? event.context
             : { driverSessionId: null, driverCwd: null, inlineChat: false }
           const nextDriver = typeof context.driverSessionId === 'string' ? context.driverSessionId : null
-          // driver 变了（用户在原生会话间切换后再进主面板）：在请求返回前就清掉上一
-          // driver 的节点会话绑定，避免渲染旧 driver 的 ghost reference。
+          // driver 变了（用户在原生会话间切换后再进主面板）：清掉上一 driver 的节点会话绑定。
           if (loadedDriverRef.current !== nextDriver) {
             setTargets({})
             setChatErrors({})
@@ -5892,19 +6050,52 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             phase: 'ready',
             view: 'project',
             driverId: nextDriver,
-            project: body.data?.project ?? previous.project,
-            projects: previous.projects,
-            nodes: Array.isArray(body.data?.nodes) ? body.data.nodes : [],
-            edges: Array.isArray(body.data?.edges) ? body.data.edges : [],
-            plan: body.data?.plan ?? null,
+            project: event.project ?? previous.project,
+            nodes: Array.isArray(event.nodes) ? event.nodes : [],
+            edges: Array.isArray(event.edges) ? event.edges : [],
+            plan: event.plan ?? null,
             context,
-            execution: body.data?.execution ?? null,
-            proposals: body.data?.proposals ?? null,
+            execution: event.execution ?? null,
+            proposals: event.proposals ?? null,
             error: null,
           }))
         }
-        void load()
-        return () => { cancelled = true }
+        diag.dataPhase = 'loading'
+        setData(previous => ({
+          ...previous,
+          phase: projectId === null ? 'loading' : 'project-loading',
+          view: projectId === null ? 'overview' : 'project',
+          error: null,
+        }))
+        const source = psConnect({
+          projectId,
+          sessionId: currentDriverSessionId(),
+          onEvent: (event) => {
+            if (event.type === 'projects') applyProjects(event.projects, event.workspaces)
+            else if (event.type === 'state') applyState(event)
+          },
+          onStatus: (status) => { diag.pubsub = status },
+        })
+        // 仅订阅不可用（无 EventSource / 3s 未 hello）时降级读一次；正常路径不轮询。
+        const fallback = setTimeout(async () => {
+          if (cancelled || pubsubClient.connected || source === null) return
+          const body = projectId === null
+            ? await requestJson(API.projects, { method: 'GET', headers: { accept: 'application/json' } })
+            : await requestJson(`${API.state}?projectId=${encodeURIComponent(projectId)}${currentDriverSessionId() === null ? '' : `&sessionId=${encodeURIComponent(currentDriverSessionId())}`}`, { method: 'GET', headers: { accept: 'application/json' } })
+          if (cancelled || pubsubClient.connected) return
+          if (body.ok !== true) {
+            diag.dataPhase = 'error'
+            setData(previous => ({ ...previous, phase: projectId === null ? 'error' : 'project-error', view: projectId === null ? 'overview' : 'project', error: errorText(body) }))
+            return
+          }
+          if (projectId === null) applyProjects(body.data?.projects, body.data?.workspaces)
+          else applyState({ type: 'state', projectId, ...body.data })
+        }, 3000)
+        return () => {
+          cancelled = true
+          clearTimeout(fallback)
+          psClose()
+        }
       }, [panel.overlayOpen, selectedProjectId, reloadToken])
 
       /** 打开一个项目（总览卡片点击 / 新建成功）。 */
@@ -6255,10 +6446,15 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         setReloadToken(value => value + 1)
       }, [])
 
-      /** 静默刷新：只更新项目/节点/执行面，不切 loading 相位（2s 轮询用）。 */
+      /**
+       * 静默刷新（P6-01）：等订阅推来下一次 `state` 快照（不切 loading 相位）。
+       * 订阅已断线时才用一次 GET /state 兜底（正常路径没有轮询）。
+       */
       const silentRefresh = React.useCallback(async () => {
         const projectId = selectedProjectRef.current
         if (projectId === null) return
+        const pushed = await psWaitState(4000)
+        if (pushed !== null) return
         const driverId = currentDriverSessionId()
         const query = `projectId=${encodeURIComponent(projectId)}`
           + (driverId === null ? '' : `&sessionId=${encodeURIComponent(driverId)}`)
@@ -6363,21 +6559,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         showToast(action === 'approve' ? '门禁已批准：受影响分支重排' : '门禁已驳回')
       }, [data.project, silentRefresh, showToast])
 
-      // P3-14：项目画布可见时轮询执行面（可见 2s / 隐藏 ~10s）。
-      React.useEffect(() => {
-        if (!panel.overlayOpen || data.view !== 'project' || selectedProjectId === null) return undefined
-        let hiddenTicks = 0
-        const timer = setInterval(() => {
-          if (document.hidden) {
-            hiddenTicks += 1
-            if (hiddenTicks % 5 !== 0) return
-          } else {
-            hiddenTicks = 0
-          }
-          void silentRefresh()
-        }, 2000)
-        return () => clearInterval(timer)
-      }, [panel.overlayOpen, data.view, selectedProjectId, silentRefresh])
+      // P6-01：画布不再轮询；状态由订阅连接的 `state` 事件推送（见数据层 effect）。
 
       /** 计划审批（human-only）：批准 / 驳回当前 planVersion，成功后重读 state。 */
       const runPlanAction = React.useCallback(async (action, extra) => {

@@ -227,6 +227,7 @@ export function makeRouteHandlers({
   proposalService,
   propagationService,
   gateService,
+  pubsub,
 } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeRouteHandlers({ store }) requires the opened project store')
@@ -316,14 +317,53 @@ export function makeRouteHandlers({
     }
   }
 
-  return {
+  /** 项目总览快照（GET /projects 与 SSE `projects` 事件共用）。 */
+  const projectsPayload = () => {
+    const workspaces = knownWorkspaces()
+    const projects = store.listProjects()
+      .map((project) => projectStats(project, engineRunningOf(engineService, project.id)))
+      .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
+    return { projects, workspaces }
+  }
+
+  /**
+   * 单项目画布快照（GET /state 与 SSE `state` 事件共用）。
+   * @returns {Promise<{data?: object, error?: Response}>}
+   */
+  const statePayload = async (projectId, sessionId) => {
+    const global = globalProject(projectId)
+    if (global.error !== undefined) return { error: global.error }
+    let driverCwd
+    try {
+      driverCwd = nonEmptyString(sessionId) ? lookupWorkspace(sessionId)?.cwd : undefined
+    } catch {
+      driverCwd = undefined
+    }
+    const inlineChat = nonEmptyString(driverCwd) && driverCwd === global.project.cwd
+    const summary = planService !== undefined && typeof planService.planSummary === 'function'
+      ? await planService.planSummary(global.project.id)
+      : null
+    return {
+      data: {
+        project: global.project,
+        nodes: store.listNodes(global.project.id),
+        edges: store.listEdges(global.project.id),
+        plan: summary !== null && summary.ok === true ? summary.summary : null,
+        context: {
+          driverSessionId: inlineChat ? sessionId : null,
+          driverCwd: inlineChat ? driverCwd : null,
+          inlineChat,
+        },
+        execution: describeExecution(store, engineService, global.project),
+        proposals: summarizeProposals(proposalService, global.project.id),
+      },
+    }
+  }
+
+  const api = {
     /** @param {{sessionId?: string, url: URL}} input */
     async projects() {
-      const workspaces = knownWorkspaces()
-      const projects = store.listProjects()
-        .map((project) => projectStats(project, engineRunningOf(engineService, project.id)))
-        .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
-      return ok({ projects, workspaces })
+      return ok(projectsPayload())
     },
 
     /**
@@ -336,33 +376,9 @@ export function makeRouteHandlers({
      */
     async state({ sessionId, url } = {}) {
       const projectId = url?.searchParams?.get('projectId') ?? null
-      const global = globalProject(projectId)
-      if (global.error !== undefined) return global.error
-      let driverCwd
-      try {
-        driverCwd = nonEmptyString(sessionId) ? lookupWorkspace(sessionId)?.cwd : undefined
-      } catch {
-        driverCwd = undefined
-      }
-      const inlineChat = nonEmptyString(driverCwd) && driverCwd === global.project.cwd
-      const summary = planService !== undefined && typeof planService.planSummary === 'function'
-        ? await planService.planSummary(global.project.id)
-        : null
-      return ok({
-        project: global.project,
-        nodes: store.listNodes(global.project.id),
-        edges: store.listEdges(global.project.id),
-        plan: summary !== null && summary.ok === true ? summary.summary : null,
-        context: {
-          driverSessionId: inlineChat ? sessionId : null,
-          driverCwd: inlineChat ? driverCwd : null,
-          inlineChat,
-        },
-        // P3-14：执行面（引擎状态 + attempt 摘要 + 预算），供画布/详情展示。
-        execution: describeExecution(store, engineService, global.project),
-        // P4-05：待确认提议（影响卡/详情待办）。
-        proposals: summarizeProposals(proposalService, global.project.id),
-      })
+      const built = await statePayload(projectId, sessionId)
+      if (built.error !== undefined) return built.error
+      return ok(built.data)
     },
 
     /** @param {{sessionId?: string, body?: object}} input */
@@ -846,6 +862,159 @@ export function makeRouteHandlers({
       return ok({ driverSessionId: result.sessionId })
     },
   }
+
+  /**
+   * 统一命令通道（写操作）：客户端 POST `/command` 发布命令，结果通过订阅连接的
+   * `command-result` 事件回传（响应只回 accepted，避免依赖请求-响应语义）。
+   * 无订阅者时把命令结果直接放进 HTTP 响应，作为降级路径。
+   */
+  api.command = async ({ sessionId, body } = {}) => {
+    if (pubsub === undefined || pubsub === null || typeof pubsub.sendTo !== 'function') {
+      return staticError(503, 'pubsub-unavailable', '命令通道不可用')
+    }
+    if (!isPlainObject(body)) return staticError(400, 'invalid-body', '请求体必须是 JSON 对象')
+    const clientId = typeof body.clientId === 'string' && body.clientId !== '' ? body.clientId : ''
+    const commandId = typeof body.commandId === 'string' && body.commandId !== '' ? body.commandId : ''
+    if (clientId === '' || commandId === '') return staticError(400, 'invalid-arguments', 'clientId/commandId 必填')
+    const type = typeof body.type === 'string' ? body.type : ''
+    const dispatchTable = {
+      project: api.project,
+      node: api.node,
+      sessionOpen: api.sessionOpen,
+      sessionEnsure: api.sessionEnsure,
+      planDraft: api.planDraft,
+      action: api.action,
+      engine: api.engine,
+      proposal: api.proposal,
+      gate: api.gate,
+      retry: api.retry,
+    }
+    const handler = dispatchTable[type]
+    if (typeof handler !== 'function') return staticError(400, 'invalid-command', `未知命令类型：${type}`)
+    const payload = isPlainObject(body.payload) ? body.payload : {}
+    let response
+    try {
+      response = await handler({ sessionId, body: payload })
+    } catch {
+      return staticError(500, 'internal-error', '编排台服务内部错误')
+    }
+    let result
+    try {
+      result = await response.json()
+    } catch {
+      result = { ok: false, code: 'invalid-response', message: '命令结果不可解析' }
+    }
+    const delivered = pubsub.sendTo(clientId, { type: 'command-result', commandId, result })
+    return ok({ commandId, delivered, ...(delivered ? {} : { result }) })
+  }
+
+  /**
+   * SSE 订阅（读通道）：连接建立即推送 `hello` + `projects`（+ 指定项目 `state`），
+   * 之后由 store 写操作触发的 `project-dirty` / `projects-dirty` 合并重建快照后推送。
+   * 15s 心跳；客户端断开（request.signal abort 或流 cancel）时清理订阅。
+   */
+  api.subscribe = async ({ sessionId, url, request } = {}) => {
+    if (pubsub === undefined || pubsub === null || typeof pubsub.attach !== 'function') {
+      return staticError(503, 'pubsub-unavailable', '订阅通道不可用')
+    }
+    const clientId = url?.searchParams?.get('clientId') ?? ''
+    if (clientId === '') return staticError(400, 'invalid-arguments', 'clientId 必填')
+    const projectId = url?.searchParams?.get('projectId') ?? ''
+    const encoder = new TextEncoder()
+    let closed = false
+    let heartbeat = null
+    let projectTimer = null
+    let projectsTimer = null
+    const stream = new ReadableStream({
+      start(controller) {
+        const enqueue = (event) => {
+          if (closed) return
+          try {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
+          } catch {
+            cleanup()
+          }
+        }
+        const pushState = async (targetProjectId) => {
+          if (closed) return
+          const built = await statePayload(targetProjectId, sessionId)
+          if (built.error !== undefined || closed) return
+          enqueue({ type: 'state', projectId: targetProjectId, ...built.data })
+        }
+        const pushProjects = () => {
+          if (closed) return
+          enqueue({ type: 'projects', ...projectsPayload() })
+        }
+        const scheduleState = (targetProjectId) => {
+          if (closed) return
+          if (projectTimer !== null) clearTimeout(projectTimer)
+          projectTimer = setTimeout(() => {
+            projectTimer = null
+            void pushState(targetProjectId)
+          }, 120)
+        }
+        const send = (event) => {
+          if (closed) return
+          if (event?.type === 'project-dirty') {
+            scheduleState(typeof event.projectId === 'string' && event.projectId !== '' ? event.projectId : projectId)
+            return
+          }
+          if (event?.type === 'projects-dirty') {
+            if (projectsTimer !== null) clearTimeout(projectsTimer)
+            projectsTimer = setTimeout(() => {
+              projectsTimer = null
+              pushProjects()
+            }, 120)
+            return
+          }
+          enqueue(event)
+        }
+        const attachment = pubsub.attach({ clientId, projectId, send })
+        if (attachment === null) {
+          closed = true
+          try { controller.close() } catch { /* 已关闭 */ }
+          return
+        }
+        const cleanup = () => {
+          if (closed) return
+          closed = true
+          if (heartbeat !== null) clearInterval(heartbeat)
+          if (projectTimer !== null) clearTimeout(projectTimer)
+          if (projectsTimer !== null) clearTimeout(projectsTimer)
+          attachment.detach()
+          try { controller.close() } catch { /* 已关闭 */ }
+        }
+        if (request !== null && request !== undefined && typeof request.signal?.addEventListener === 'function') {
+          if (request.signal.aborted) {
+            cleanup()
+            return
+          }
+          request.signal.addEventListener('abort', cleanup, { once: true })
+        }
+        enqueue({ type: 'hello', clientId })
+        pushProjects()
+        if (projectId !== '') void pushState(projectId)
+        heartbeat = setInterval(() => enqueue({ type: 'ping', at: Date.now() }), 15000)
+      },
+      cancel() {
+        closed = true
+        if (heartbeat !== null) clearInterval(heartbeat)
+        if (projectTimer !== null) clearTimeout(projectTimer)
+        if (projectsTimer !== null) clearTimeout(projectsTimer)
+      },
+    })
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+      },
+    })
+  }
+
+  return api
 }
 
 /**
@@ -875,10 +1044,10 @@ async function readJsonBody(request) {
 async function dispatch(handler, request, { withBody }) {
   try {
     const url = new URL(request.url)
-    if (!withBody) return await handler({ sessionId: url.searchParams.get('sessionId') ?? undefined, url })
+    if (!withBody) return await handler({ sessionId: url.searchParams.get('sessionId') ?? undefined, url, request })
     const parsed = await readJsonBody(request)
     if (parsed.error !== undefined) return parsed.error
-    return await handler({ sessionId: parsed.body.sessionId, body: parsed.body, url })
+    return await handler({ sessionId: parsed.body.sessionId, body: parsed.body, url, request })
   } catch {
     // Carrier/handler failure: answer with a static body, never the exception.
     return staticError(500, 'internal-error', '编排台服务内部错误')
@@ -910,7 +1079,7 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
       path,
       methods,
       requestBody: 'buffered',
-      fetch: (request) => dispatch(handler, request, { withBody: handlerName !== 'state' && handlerName !== 'projects' && handlerName !== 'snapshot' && handlerName !== 'impact' }),
+      fetch: (request) => dispatch(handler, request, { withBody: handlerName !== 'state' && handlerName !== 'projects' && handlerName !== 'snapshot' && handlerName !== 'impact' && handlerName !== 'subscribe' }),
     }
     try {
       disposers.push(register(route))
@@ -936,6 +1105,8 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
     ['/api/orchestrator/proposal', ['POST'], 'proposal'],
     ['/api/orchestrator/gate', ['POST'], 'gate'],
     ['/api/orchestrator/retry', ['POST'], 'retry'],
+    ['/api/orchestrator/subscribe', ['GET'], 'subscribe'],
+    ['/api/orchestrator/command', ['POST'], 'command'],
   ]
   const registered = routeSpecs
     .filter(([path, methods, handlerName]) => registerRoute(path, methods, handlerName))

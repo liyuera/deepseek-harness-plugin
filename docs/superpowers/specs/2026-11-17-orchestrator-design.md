@@ -1271,6 +1271,7 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 - 超出 200 或用视口裁剪：只渲染可见 + 一层邻居；不引虚拟滚动库。
 - 变换只改 world transform；拖节点只改该卡片 `left/top`（不整树重渲染）；面板消息增量 append。
 - 轮询：可见且 running 2s，不可见 10s；快照 ≤200KB；失败退避 2/4/8/16/30s。
+  > **P6-01 已由订阅发布取代**：画布/总览状态改为 SSE 推送（见「P6-01 订阅发布」一节），客户端不再轮询。
 
 ### 11.15 冻结红线、已批准修正与"必须有但原型未画"的面
 
@@ -1624,3 +1625,45 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 9. 低缩放（k<0.5）信息降级阈值与"缩放条被面板遮挡"的取舍？（v1 接受，v1.5 再动）
 10. checks 在审批页全量展示会让计划很长——是否默认折叠到「危险命令/首波」？（建议折叠其余）
 11. 每 attempt 的 token 预估校准周期与超限策略（硬停 vs 只告警）？
+
+
+## P6-01 订阅发布（取代画布轮询）
+
+### 目标
+
+把画布/总览的「读状态」和「写操作」都收敛到一条订阅通道上：宿主侧任何写入都发布变更事件，客户端订阅后收到合并重建的完整快照；写操作经命令通道发布，结果通过同一连接回传。不再有 2s 定时轮询。
+
+### 通道
+
+| 方向 | 端点 | 说明 |
+| --- | --- | --- |
+| 读（订阅） | `GET /api/orchestrator/subscribe?clientId&projectId&sessionId` | SSE；连接即推 `hello` → `projects` →（有 projectId 时）`state`；15s 心跳 `ping`；断开自动重连 |
+| 写（发布命令） | `POST /api/orchestrator/command` | body `{clientId, commandId, type, payload, sessionId}`；`type ∈ project/node/sessionOpen/sessionEnsure/planDraft/action/engine/proposal/gate/retry`；响应只回 `accepted`，执行结果经订阅回传 |
+| 事件回传 | SSE `command-result` | `{commandId, result}`；客户端按 commandId 匹配 Promise |
+
+### 事件
+
+| 事件 | 触发 | 内容 |
+| --- | --- | --- |
+| `hello` | 订阅建立 | `{clientId}`；客户端视为通道就绪 |
+| `projects` | 连接建立 / 项目创建或删除 | `{projects, workspaces}`（带 counts/runtime） |
+| `state` | 连接建立（指定项目）/ 该项目任何写入 | `{projectId, project, nodes, edges, plan, context, execution, proposals}` |
+| `project-dirty` → 合并 | 单项目写操作（节点/边/attempt/通知/提议/审批/引擎状态） | 服务端 120ms 去抖后重建 `state` 再推 |
+| `projects-dirty` → 合并 | 项目创建/删除 | 服务端 120ms 去抖后推 `projects` |
+| `ping` | 每 15s | 保活 |
+
+### 实现
+
+- 宿主 `src/host/pubsub.js`：`createHub`（订阅者表、项目过滤、`publishProject/publishProjects`、`sendTo`）+ `withPubSub`（包装 store 写方法，成功才发布；projectId 从参数/结果推导）。
+- `routes.js`：`subscribe`（ReadableStream SSE，`request.signal` abort 清理）、`command`（复用既有 handler，结果写回订阅连接；无订阅者时响应降级携带 `result`）。
+- 客户端 `psConnect/psClose/psWaitReady/psWaitState/psSendCommand`；`postJson` 按路由表自动改走命令通道；数据层 effect 建订阅并应用 `projects/state` 事件。
+
+### 降级
+
+- 无 `EventSource` 或 3s 未 `hello`：用一次 GET 快照（projects/state）渲染；命令响应会带 `{delivered:false, result}`，客户端直接采用。
+- 命令结果 20s 未回传：返回 `command-timeout` 静态错误（可见 toast）。
+- SSE 断线：EventSource 自动重连；重连后服务端重新推 `hello/projects/state`。
+
+### 与引擎 tick 的区别
+
+引擎 tick（`ENGINE_TICK_MS=2000`）是宿主调度循环（派发/看门狗/预算），与订阅通道无关；订阅只负责把 tick 之后的状态变化推给 UI。

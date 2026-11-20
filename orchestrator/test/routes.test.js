@@ -176,13 +176,14 @@ function fakeConnection() {
   }
 }
 
-test('channel registers fourteen exact routes and enforces the JSON body contract', async () => {
+test('channel registers sixteen exact routes and enforces the JSON body contract', async () => {
   const connection = fakeConnection()
   const warnings = []
   const dispose = registerChannelRoutes(connection, routes, { log: (message) => warnings.push(message) })
-  assert.equal(connection.registered.size, 14)
+  assert.equal(connection.registered.size, 16)
   assert.deepEqual([...connection.registered.keys()].sort(), [
     '/api/orchestrator/action',
+    '/api/orchestrator/command',
     '/api/orchestrator/engine',
     '/api/orchestrator/gate',
     '/api/orchestrator/impact',
@@ -196,6 +197,7 @@ test('channel registers fourteen exact routes and enforces the JSON body contrac
     '/api/orchestrator/session/open',
     '/api/orchestrator/snapshot',
     '/api/orchestrator/state',
+    '/api/orchestrator/subscribe',
   ])
   assert.deepEqual(connection.registered.get('/api/orchestrator/projects').methods, ['GET'])
   assert.deepEqual(connection.registered.get('/api/orchestrator/state').methods, ['GET'])
@@ -205,6 +207,10 @@ test('channel registers fourteen exact routes and enforces the JSON body contrac
   assert.equal(connection.registered.get('/api/orchestrator/session/open').requestBody, 'buffered')
   assert.deepEqual(connection.registered.get('/api/orchestrator/action').methods, ['POST'])
   assert.equal(connection.registered.get('/api/orchestrator/action').requestBody, 'buffered')
+  // P6-01：SSE 订阅（读）与命令通道（写）
+  assert.deepEqual(connection.registered.get('/api/orchestrator/subscribe').methods, ['GET'])
+  assert.deepEqual(connection.registered.get('/api/orchestrator/command').methods, ['POST'])
+  assert.equal(connection.registered.get('/api/orchestrator/command').requestBody, 'buffered')
   assert.deepEqual(warnings, [])
 
   const state = connection.registered.get('/api/orchestrator/state')
