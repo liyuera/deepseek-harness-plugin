@@ -64,3 +64,21 @@
 - **容器状态未聚合**：批准后容器 `ready` 不再随子节点推进；P3-14 的运行时展示以叶子为准，容器状态聚合/进度留给 P4/P5。
 - `stalled` 升级通知的真机链路（watchdog→ping→escalate）只有单测。
 - 多项目并发、驱动租约续期、200 节点压测属 P5。
+
+## 3.2 真机验收（2026-11-20 22:40–23:00，agent 用 Computer Use 自行操作桌面 DSH）
+
+环境：桌面 DSH（liyu/标准模式会话），Computer Use 授权 Accessibility + Screen Recording；CUA provider 通过 profile patch 临时 `agentPreset:false` 暴露给主会话（备份 `~/.dsh/profiles/desktop/cordis.patch.yml.bak-cua-global-*`）。
+
+| 用例 | 结果 | 证据 |
+| --- | --- | --- |
+| P3-1 暂停/停止/继续按钮 | ✅ | 运行中点「停止」→ chip「已停止」+ 按钮变「继续」；点「继续」→ chip「运行中」 |
+| P3-2 启动引擎 + 真实模型 turn | ✅ | 「启动引擎」→ chip「运行中」/按钮「引擎运行中」；`t1` 运行中 → 完成（真实 turn ≈55–67s） |
+| P3-3 详情 attempt/证据/预算 | ✅ | 详情显示 attempt #1 · completed、证据 `c1 (exit 0)`、改动 0、预算 attempts 1/?、activeMs 67320ms |
+| P3-7 停止/恢复 | ✅ | 见 P3-1（停止→已停止→继续→运行中） |
+| P3-8 重载恢复/中断收口 | ✅ | 旧进程遗留的 `t1`「运行中」（无 attempt）在启动时自动收口为「受阻·interrupted」，详情出现「重试」；点重试 → 运行中 → 完成（P5-06） |
+| 视觉：总览 vs 画布状态色 | ✅ | 两处「待启动」均为琥珀底 `#fdf3e2` + 棕字 `#8a4f08`（裁剪对比图 `/tmp/chip-compare.png`）；运行中绿/已停止红同源 |
+| P4 影响审批闭环 | ✅ | 主控会话 `orch_propose`（contract v3）→ proposal pending → 详情「待确认变更（1）」→ 批准 → 生成 `sys:gate-prop-mwp3cfyb-ayuuw7`（待人工）→ 门禁详情批准 → gate done、`gateDecision=approved`、4/4 完成 |
+
+**验收中顺带修复**：孤儿 running 节点对账/停止收口、人工重试入口、画布 idle 状态与色板、总览 runtime 字段、check kind 别名、传播 patch 保留引擎字段、启动/继续按钮、过期的 P1 占位文案。
+
+**未覆盖**：运行中 Cmd+Q 重启后的自动恢复只验证了「无 attempt 孤儿」路径（等价收口），未在真实 turn 进行中做重启；预算耗尽/越界写/崩溃重试仍只有离线 e2e 覆盖。
