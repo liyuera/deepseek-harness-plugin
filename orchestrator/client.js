@@ -5897,6 +5897,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         setCreateError(null)
         setPlanDraftOpen(false)
         setPlanDraftError(null)
+        // 换项目时重置「合成项目节点」显式开关（已有 planner 的项目会自动重新显示）。
+        setShowProjectNode(false)
         dispatchPanel({ type: 'deselect' })
         setData(previous => ({ ...previous, view: 'project', phase: 'project-loading', error: null }))
       }, [])
