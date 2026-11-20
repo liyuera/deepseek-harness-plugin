@@ -1129,3 +1129,13 @@ test('P2.16：审批块仅警告色描边无底色；CSS 有过渡动画', async
   assert.ok(client.includes('@keyframes orch-modal-in'), '弹窗缺少入场动画')
   assert.ok(client.includes('.orch-modal,.orch-modal-backdrop{animation:none}'), 'reduced-motion 应关闭弹窗动画')
 })
+
+test('P2.17：计划审批门禁不再渲染「影响门禁」块（只认 sys:gate-）', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
+  assert.match(client, /const gatePending = [^\n]*startsWith\('sys:gate-'\)/, '影响门禁判定必须限定 sys:gate- 前缀')
+  // 计划门禁判定仍以 sys:plan-approval-v 前缀为准
+  assert.ok(client.includes("node.id.startsWith('sys:plan-approval-v')"), '缺少计划门禁判定')
+})

@@ -1958,7 +1958,11 @@ window.__ModuleLoader__.load({
       const nodeProposals = proposals !== null && proposals !== undefined && Array.isArray(proposals.pending)
         ? proposals.pending.filter((item) => item.nodeId === model.id)
         : []
-      const gatePending = node !== null && node !== undefined && node.kind === 'gate' && node.system === true && node.status === 'awaiting-human'
+      // 影响门禁只认提议派生的 `sys:gate-<proposalId>`；计划审批门禁是
+      // `sys:plan-approval-vN`，由下方「审批」块单独渲染（否则同一节点会渲染两组
+      // 批准/驳回，且顶部那组走 decideGate 会报“门禁/提议不存在”）。
+      const gatePending = node !== null && node !== undefined && node.kind === 'gate' && node.system === true
+        && node.status === 'awaiting-human' && typeof node.id === 'string' && node.id.startsWith('sys:gate-')
       if (model === null) {
         return h(PanelPlaceholder, { title: t('detail.noNodeTitle'), detail: t('detail.noNodeText') })
       }
