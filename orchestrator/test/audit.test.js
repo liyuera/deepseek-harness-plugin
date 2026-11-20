@@ -34,31 +34,14 @@ const record = (over = {}) => ({
   ...over,
 })
 
-test('audit store：追加/列表/上限淘汰/项目隔离', async () => {
-  const store = createStore(fakeDomain(), { auditLimit: 3 })
-  for (let index = 0; index < 5; index += 1) {
-    const result = await store.appendAudit({ at: 1000 + index, action: `a${index}`, actor: { kind: 'user' }, source: 'ui', projectId: 'p1' })
-    assert.equal(result.ok, true)
-  }
-  const entries = store.listAudit('p1')
-  assert.equal(entries.length, 3, '应淘汰最旧记录')
-  assert.deepEqual(entries.map(entry => entry.action), ['a4', 'a3', 'a2'])
-  await store.appendAudit({ at: 2000, action: 'g1', actor: { kind: 'system' }, source: 'system', projectId: null })
-  assert.equal(store.listAudit('p1').length, 3, '全局日志不混入项目')
-  assert.equal(store.listAudit(null).length, 1)
-})
-
-test('audit：createAuditLog 落存储 + 文件日志（项目/日期/类型）', async () => {
-  const store = createStore(fakeDomain())
+test('audit：createAuditLog 只写文件（项目/日期/类型）', async () => {
   const written = []
-  const fileLog = { append: async (entry) => { written.push(entry); return { ok: true } } }
-  const audit = createAuditLog({ store, fileLog, now: () => 1795190000000 })
+  const audit = createAuditLog({ fileLog: { append: async (entry) => { written.push(entry); return { ok: true } } }, now: () => 1795190000000 })
   await audit.record({ actor: { kind: 'engine' }, action: 'engine:transition', source: 'engine', projectId: 'p1', detail: { to: 'done' } })
   await audit.record({ actor: { kind: 'user' }, action: 'ui:canvas:gridBtn', source: 'ui', projectId: 'p1' })
-  const entries = store.listAudit('p1', { limit: 10 })
-  assert.equal(entries.length, 2)
-  assert.equal(written.length, 2, '文件日志同步写入')
+  assert.equal(written.length, 2)
   assert.equal(written[0].action, 'engine:transition')
+  assert.equal(written[0].projectId, 'p1')
 })
 
 test('withAuditStore：写成功/失败都记录，且带 projectId/target', async () => {
@@ -109,39 +92,29 @@ test('boundedDetail：超长截断、字符串保留、不可序列化降级', (
 })
 
 
-test('routes：命令/画布按钮写入审计，GET /audit 可读', async () => {
+test('routes：命令/画布按钮写入文件审计', async () => {
   const store = createStore(fakeDomain())
   await store.openProject({ id: 'p1', name: '演示', cwd: '/tmp/demo', status: 'running' })
-  const audit = createAuditLog({ store })
+  const written = []
+  const audit = createAuditLog({ fileLog: { append: async (entry) => { written.push(entry); return { ok: true } } } })
   const pubsub = createHub()
   const handlers = makeRouteHandlers({ store, lookupWorkspace: () => undefined, pubsub, audit })
 
-  // 画布按钮：只记日志
   const uiCommand = await handlers.command({
     body: { clientId: 'c1', commandId: 'cmd-ui', type: 'ui-action', payload: { action: 'canvas:gridBtn', projectId: 'p1' } },
   })
   assert.equal((await uiCommand.json()).ok, true)
 
-  // 写命令：执行 + 记日志（pubsub 未连接 → 降级响应带结果）
   const command = await handlers.command({
-    body: { clientId: 'c1', commandId: 'cmd-1', type: 'project', payload: { action: 'list' } },
+    body: { clientId: 'c1', commandId: 'cmd-1', type: 'project', payload: { action: 'open', projectId: 'p1' } },
   })
-  const accepted = await command.json()
-  assert.equal(accepted.ok, true)
-  assert.equal(accepted.data.delivered, false)
+  assert.equal((await command.json()).ok, true)
 
-  // 日志写入是异步旁路（不阻塞命令响应），测试里等它落库。
   await new Promise((resolve) => setTimeout(resolve, 50))
-  const read = await handlers.auditRead({ url: new URL('http://x/api/orchestrator/audit?projectId=p1&limit=10') })
-  const body = await read.json()
-  assert.equal(body.ok, true)
-  const actions = body.data.entries.map((entry) => entry.action)
+  const actions = written.map((entry) => entry.action)
   assert.ok(actions.includes('ui:canvas:gridBtn'), `缺少画布按钮日志：${actions.join(',')}`)
-  const ui = body.data.entries.find((entry) => entry.action === 'ui:canvas:gridBtn')
+  assert.ok(actions.some((action) => action.startsWith('command:project')), `缺少命令日志：${actions.join(',')}`)
+  const ui = written.find((entry) => entry.action === 'ui:canvas:gridBtn')
   assert.equal(ui.source, 'ui')
   assert.deepEqual(ui.actor, { kind: 'user' })
-  // 无项目上下文的命令进全局日志（不混入项目日志）。
-  const globalRead = await handlers.auditRead({ url: new URL('http://x/api/orchestrator/audit?limit=10') })
-  const globalActions = (await globalRead.json()).data.entries.map((entry) => entry.action)
-  assert.ok(globalActions.some((action) => action.startsWith('command:project')), `缺少命令日志：${globalActions.join(',')}`)
 })

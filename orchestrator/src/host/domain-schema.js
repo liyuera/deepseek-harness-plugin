@@ -35,13 +35,13 @@
 import { NODE_KINDS, NODE_STATUSES } from './domain.js'
 
 export const DOMAIN_NAME = 'orchestrator'
-/** P6-04：v4 = 操作审计（audit）表；v3 = proposals（P3-01 的 v2 已含 attempts/notifications）。 */
-export const DOMAIN_VERSION = 4
-/** v1/v2/v3 记录必须仍可打开；新表由 backend 初始化为空。 */
-export const COMPATIBLE_VERSIONS = Object.freeze([1, 2, 3])
+/** P4-02：v3 = 影响传播的 proposals 表（P3-01 的 v2 已含 attempts/notifications）。 */
+export const DOMAIN_VERSION = 3
+/** v1/v2 记录必须仍可打开；新表由 backend 初始化为空。 */
+export const COMPATIBLE_VERSIONS = Object.freeze([1, 2])
 
 /** Declared table names, in declaration order. */
-export const TABLE_NAMES = Object.freeze(['projects', 'nodes', 'edges', 'attempts', 'notifications', 'proposals', 'audit', 'meta'])
+export const TABLE_NAMES = Object.freeze(['projects', 'nodes', 'edges', 'attempts', 'notifications', 'proposals', 'meta'])
 
 const EDGE_TYPES = Object.freeze(['depends', 'informs', 'blocks', 'verifies', 'consumes'])
 const NODE_KIND_NAMES = Object.freeze([...NODE_KINDS])
@@ -210,25 +210,6 @@ export function buildValueSchemas({ z } = {}) {
     // (`invalid-record`) right after the first write. Accept both shapes so the
     // store contract and the forward-compatible object form both load; the
     // value is observational either way.
-    // P6-04：操作日志。detail 是有界 JSON（已由 audit.js 截断），未知键保留。
-    auditValueSchema: z.looseObject({
-      id: z.string().min(1),
-      at: z.number(),
-      actor: z.looseObject({
-        kind: z.enum(['user', 'agent', 'engine', 'system']),
-        id: z.string().max(200).optional(),
-        label: z.string().max(200).optional(),
-      }),
-      action: z.string().min(1).max(200),
-      source: z.string().min(1).max(100),
-      projectId: z.string().min(1).nullable().optional(),
-      target: z.unknown().optional(),
-      detail: z.unknown().optional(),
-      result: z.looseObject({
-        ok: z.boolean(),
-        code: z.string().max(100).optional(),
-      }).optional(),
-    }),
     metaValueSchema: z.union([
       z.number().nonnegative(),
       z.looseObject({ seq: z.number().nonnegative() }),
@@ -264,7 +245,6 @@ export function buildDomainSpec({ z, defineDomain, schemas } = {}) {
       attempts: { valueSchema: built.attemptValueSchema },
       notifications: { valueSchema: built.notificationValueSchema },
       proposals: { valueSchema: built.proposalValueSchema },
-      audit: { valueSchema: built.auditValueSchema },
       meta: { valueSchema: built.metaValueSchema },
     },
   })

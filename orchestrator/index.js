@@ -77,7 +77,7 @@ export function apply(ctx) {
             : {}),
           projectNameOf: (projectId) => rawStore.getProject(projectId)?.name,
         })
-        const audit = createAuditLog({ store, fileLog: fileAudit })
+        const audit = createAuditLog({ fileLog: fileAudit })
         // engine 的自动写库统一记为 engine 类型；tools 的写库记为 agent。
         const engineStore = withAuditStore(store, audit, { actor: { kind: 'engine' }, source: 'engine' })
         const toolStore = withAuditStore(store, audit, { actor: { kind: 'agent' }, source: 'tool' })

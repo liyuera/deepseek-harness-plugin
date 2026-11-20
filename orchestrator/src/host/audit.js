@@ -1,13 +1,12 @@
 /**
- * P6-04 操作日志（append-only audit）。
+ * P6-04 操作日志（只写文件：`<root>/<项目>/<日期>/<类型>.log`）。
  *
- * 记录所有会改变项目/节点/执行状态的操作 + 画布人工按钮：
- *   - actor: user（UI 命令 / 画布按钮）/ agent（orch_* 工具）/ engine（自动执行）/ system；
- *   - action: 稳定动词串（`command:approve-plan`、`tool:orch_plan`、`engine:transition`、`ui:open-chat` …）；
- *   - source: `http` / `command` / `tool` / `engine` / `ui` / `recovery`；
- *   - detail: 有界 JSON（序列化后 ≤2000 字符），不落凭据/完整会话 id。
+ * - actor: user / agent / engine / system；
+ * - action: 稳定动词串（`command:approve-plan`、`tool:putNode`、`engine:transition`、`ui:canvas:gridBtn` …）；
+ * - source: http / command / tool / engine / ui / system；
+ * - detail: 有界 JSON（≤2000 字符），不落凭据/完整会话 id。
  *
- * 写入失败绝不抛出：日志不能影响主流程。
+ * 日志写入是异步旁路，失败绝不抛出（不影响主流程）。
  */
 
 /** detail 序列化上限（字符）。 */
@@ -29,71 +28,43 @@ export function boundedDetail(value, max = AUDIT_DETAIL_MAX) {
 }
 
 /**
- * @param {{store: object, now?: () => number}} deps
+ * @param {{fileLog: object, now?: () => number}} deps
  */
-export function createAuditLog({ store, now = Date.now, fileLog = null, projectNameOf = null } = {}) {
-  if (store === null || typeof store !== 'object' || typeof store.appendAudit !== 'function') {
-    throw new TypeError('createAuditLog({ store }) requires the opened store')
+export function createAuditLog({ fileLog, now = Date.now } = {}) {
+  if (fileLog === null || typeof fileLog !== 'object' || typeof fileLog.append !== 'function') {
+    throw new TypeError('createAuditLog({ fileLog }) requires the file audit sink')
   }
-  let seq = 0
   const timestamp = () => (Number.isFinite(now()) ? now() : Date.now())
 
-  /**
-   * 追加一条日志（永不抛出）。
-   * @param {{actor?: object, action?: string, source?: string, projectId?: string|null, target?: unknown, detail?: unknown, result?: {ok?: boolean, code?: string}}} input
-   */
+  /** 追加一条日志（只写文件；永不抛出）。 */
   async function record(input) {
     const source = typeof input?.source === 'string' && input.source !== '' ? input.source : 'system'
     const action = typeof input?.action === 'string' && input.action !== '' ? input.action : `${source}:unknown`
     const actor = isRecord(input?.actor) && typeof input.actor.kind === 'string' ? input.actor : { kind: 'system' }
+    const entry = {
+      at: timestamp(),
+      actor: {
+        kind: ['user', 'agent', 'engine', 'system'].includes(actor.kind) ? actor.kind : 'system',
+        ...(typeof actor.id === 'string' && actor.id !== '' ? { id: actor.id.slice(0, 200) } : {}),
+        ...(typeof actor.label === 'string' && actor.label !== '' ? { label: actor.label.slice(0, 200) } : {}),
+      },
+      action,
+      source,
+      projectId: typeof input?.projectId === 'string' && input.projectId !== '' ? input.projectId : null,
+      target: input?.target === undefined ? null : input.target,
+      detail: boundedDetail(input?.detail),
+      result: isRecord(input?.result)
+        ? { ok: input.result.ok === true, ...(typeof input.result.code === 'string' && input.result.code !== '' ? { code: input.result.code.slice(0, 100) } : {}) }
+        : { ok: true },
+    }
     try {
-      const written = await store.appendAudit({
-        id: `audit-${timestamp().toString(36)}-${(seq += 1)}`,
-        at: timestamp(),
-        actor: {
-          kind: ['user', 'agent', 'engine', 'system'].includes(actor.kind) ? actor.kind : 'system',
-          ...(typeof actor.id === 'string' && actor.id !== '' ? { id: actor.id.slice(0, 200) } : {}),
-          ...(typeof actor.label === 'string' && actor.label !== '' ? { label: actor.label.slice(0, 200) } : {}),
-        },
-        action,
-        source,
-        projectId: typeof input?.projectId === 'string' && input.projectId !== '' ? input.projectId : null,
-        target: input?.target === undefined ? null : input.target,
-        detail: boundedDetail(input?.detail),
-        result: isRecord(input?.result)
-          ? { ok: input.result.ok === true, ...(typeof input.result.code === 'string' && input.result.code !== '' ? { code: input.result.code.slice(0, 100) } : {}) }
-          : { ok: true },
-      })
-      return written
+      return await fileLog.append(entry)
     } catch {
       return { ok: false, code: 'audit-failed' }
-    } finally {
-      // 文件层（`项目/日期/类型.log`）独立写；存储失败也尽量落盘。
-      if (fileLog !== null && typeof fileLog.append === 'function') {
-        try {
-          void fileLog.append({
-            at: timestamp(),
-            actor,
-            action,
-            source,
-            projectId: typeof input?.projectId === 'string' && input.projectId !== '' ? input.projectId : null,
-            target: input?.target ?? null,
-            detail: boundedDetail(input?.detail),
-            result: isRecord(input?.result) ? { ok: input.result.ok === true, ...(input.result.code === undefined ? {} : { code: input.result.code }) } : { ok: true },
-          })
-        } catch {
-          /* 文件日志写失败不影响主流程 */
-        }
-      }
     }
   }
 
-  /** 最近日志（项目/全局）；给 GET /audit 用。 */
-  function list(projectId, options = {}) {
-    return store.listAudit(projectId, options)
-  }
-
-  return { record, list, detailOf: boundedDetail }
+  return { record, detailOf: boundedDetail }
 }
 
 /** 派生 projectId/nodeId（包装 store 写方法时用）。 */
@@ -122,7 +93,7 @@ const MUTATING = Object.freeze([
 ])
 
 /**
- * 包装 store：每次写库自动记一条 audit（actor/source 由包装方指定）。
+ * 包装 store：每次写库自动记一条日志（actor/source 由包装方指定）。
  *
  * @param {object} store
  * @param {ReturnType<typeof createAuditLog>} audit
@@ -153,7 +124,7 @@ export function withAuditStore(store, audit, { actor = { kind: 'system' }, sourc
   return wrapped
 }
 
-/** 参数摘录：只留原语/短数组，避免把整棵树写进日志。 */
+/** 参数摘录：只留原语/短字段，避免把整棵树写进日志。 */
 function summarizeArgs(args) {
   const first = args[0]
   if (typeof first === 'string') return { projectId: first, second: typeof args[1] === 'string' ? args[1] : undefined }

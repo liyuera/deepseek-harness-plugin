@@ -1086,17 +1086,6 @@ export function makeRouteHandlers({
     })
   }
 
-  /** P6-04：读最近操作日志（项目/全局）。 */
-  api.auditRead = async ({ url } = {}) => {
-    if (audit === undefined || audit === null || typeof audit.list !== 'function') {
-      return staticError(503, 'audit-unavailable', '操作日志不可用')
-    }
-    const projectId = url?.searchParams?.get('projectId') ?? null
-    const limitParam = Number(url?.searchParams?.get('limit'))
-    const limit = Number.isInteger(limitParam) && limitParam > 0 ? Math.min(limitParam, 1000) : 200
-    return ok({ projectId, entries: audit.list(projectId, { limit }) })
-  }
-
   return api
 }
 
@@ -1162,7 +1151,7 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
       path,
       methods,
       requestBody: 'buffered',
-      fetch: (request) => dispatch(handler, request, { withBody: handlerName !== 'state' && handlerName !== 'projects' && handlerName !== 'snapshot' && handlerName !== 'impact' && handlerName !== 'subscribe' && handlerName !== 'auditRead' }),
+      fetch: (request) => dispatch(handler, request, { withBody: handlerName !== 'state' && handlerName !== 'projects' && handlerName !== 'snapshot' && handlerName !== 'impact' && handlerName !== 'subscribe' }),
     }
     try {
       disposers.push(register(route))
@@ -1190,7 +1179,6 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
     ['/api/orchestrator/retry', ['POST'], 'retry'],
     ['/api/orchestrator/subscribe', ['GET'], 'subscribe'],
     ['/api/orchestrator/command', ['POST'], 'command'],
-    ['/api/orchestrator/audit', ['GET'], 'auditRead'],
   ]
   const registered = routeSpecs
     .filter(([path, methods, handlerName]) => registerRoute(path, methods, handlerName))

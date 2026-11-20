@@ -1693,7 +1693,7 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 4. 设计文档 §8.1/§8.2「orchestrator 叶子走驱动会话待办」标记为**被 P6-03 取代**；`orch_node complete` 仅保留给人工/外部产物提交。
 
 
-## P6-04 操作日志（审计）
+## P6-04 操作日志（审计，只落文件）
 
 **目标**：所有改变插件状态的操作可追溯——自动执行、人工审核、agent 工具、画布人工按钮。
 
@@ -1702,16 +1702,23 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 | 来源 | source | 类型文件 | 示例 action |
 | --- | --- | --- | --- |
 | 引擎自动执行（dispatch/transition/attempt/recovery） | `engine` | `engine.log` | `engine:transition`、`engine:putAttempt` |
-| 人工审核（批准/驳回计划、门禁、提议） | `command`（actor=user） | `human.log` | `command:action:approve-plan`、`command:gate:approve` |
+| 人工审核（批准/驳回计划、门禁、提议） | `command`（actor=user） | `human.log` | `command:action:approve-plan` |
 | agent 工具（`orch_*`）写库 | `tool` | `agent.log` | `tool:putNode` |
 | 画布人工按钮（顶栏/节点动作/筛选/小地图/布局…） | `ui` | `ui.log` | `ui:canvas:gridBtn`、`ui:canvas:node-action` |
 | 其余系统事件 | `system` | `system.log` | — |
 
-### 双写
+### 文件布局（唯一持久化形式）
 
-1. **存储表 `audit`**（domain v4，v1–v3 文件兼容）：每项目/全局各最多 2000 条，超出淘汰最旧；`GET /api/orchestrator/audit?projectId=&limit=` 读最近记录。`deleteProject` 级联删除该项目日志。
-2. **文件**：`<root>/<项目名安全化>-<projectId 前 12 位>/<YYYY-MM-DD>/<类型>.log`，每行一条 JSON（ts / actor / action / source / projectId / target / result / detail≤2000 字符）；无项目事件进 `_global/`。根目录默认 `~/.dsh/orchestrator/logs`，`DSH_ORCHESTRATOR_LOG_DIR` 覆盖。写入是异步旁路，失败不影响主流程（不阻塞命令响应）。
+```
+<root>/<项目名安全化>-<projectId 前 12 位>/<YYYY-MM-DD>/<类型>.log
+<root>/_global/<YYYY-MM-DD>/<类型>.log      # 无项目上下文的操作
+```
+
+- 默认 `root = ~/.dsh/orchestrator/logs`；`DSH_ORCHESTRATOR_LOG_DIR` 可覆盖。
+- 每行一条 JSON：`ts / actor{kind,id?} / action / source / projectId / target / result / detail`；
+- `detail` 为有界 JSON（序列化后 ≤2000 字符），不落凭据/完整会话 id；
+- **不写存储表、不提供读接口**（直接看文件）；写入是异步旁路，失败不影响命令响应。
 
 ### actor
 
-`{kind: 'user'|'agent'|'engine'|'system', id?, label?}`：人工操作带会话前缀（只留前 12 位）；工具调用为 agent；引擎为 engine。detail 不落凭据、完整会话 id 与大对象（有界 JSON）。
+`{kind: 'user'|'agent'|'engine'|'system', id?, label?}`：人工操作带会话前缀（前 12 位）；工具调用为 agent；引擎为 engine。
