@@ -185,6 +185,11 @@ export const TOOL_PARAMETERS = Object.freeze({
   status: objectSchema({
     projectId: { type: 'string', description: '要读取状态的项目 id' },
   }, ['projectId']),
+  retry: objectSchema({
+    projectId: { type: 'string', description: '所属项目 id' },
+    nodeId: { type: 'string', description: '要重试的 blocked 节点 id' },
+    reason: { type: 'string', description: '重试说明（可选，写入审计）' },
+  }, ['projectId', 'nodeId']),
 })
 
 /** Tool descriptions (shared by registration and diagnostics). */
@@ -197,6 +202,7 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   impact: '编排台影响面预演（只读）：给出变更类别、受影响节点（下游/上游/兄弟+原因）、首跳计数与自动/人工传播判定；不落库。',
   propose: '编排台变更提议：把既有节点的 spec/contract/structure/scope 变更写入 proposals（同 node+类别合并）、返回影响面；人工批准后由宿主执行传播，不直接改节点。',
   submitResult: '编排台节点执行结果：在 task/review 节点会话里提交 claim（status/summary/changedFiles…）。claim 只触达验收流程，不直接写 done；终态由引擎写。',
+  retry: '编排台重试：把 blocked 节点解除阻塞回 ready（引擎会重新派发）；非 blocked 节点拒绝。与画布「重试」按钮同义。',
 })
 
 /**
@@ -383,6 +389,43 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
             done: nodes.filter((node) => node.status === 'done').length,
             running: nodes.filter((node) => node.status === 'running').length,
           },
+        },
+      }
+    },
+
+    /**
+     * P6-08：解除阻塞（与 `POST /api/orchestrator/retry` 同义）。引擎只派发 ready，
+     * blocked 节点必须显式重试；这里只走状态机 unblock，不写终态。
+     *
+     * @param {{projectId?: string, nodeId?: string, reason?: string}} args
+     * @param {{cwd: string, sessionId?: string}} workspace
+     */
+    async retry(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const input = isPlainObject(args) ? args : {}
+      const guard = assertProject(input.projectId, current)
+      if (!guard.ok) return guard
+      if (!nonEmptyString(input.nodeId)) return fail('invalid-arguments', 'nodeId 必填')
+      const node = store.getNode(guard.project.id, input.nodeId)
+      if (node === undefined) return fail('unknown-node', `节点不存在：${input.nodeId}`)
+      if (node.status !== 'blocked') {
+        return fail('invalid-status', `节点状态 ${node.status} 不能重试（仅 blocked 可重试）`)
+      }
+      const transitioned = await store.transition(guard.project.id, node.id, {
+        to: 'ready',
+        event: 'unblock',
+        expectedStatus: 'blocked',
+        reason: nonEmptyString(input.reason)
+          ? { code: 'manual-retry', message: String(input.reason).slice(0, 200) }
+          : undefined,
+      })
+      if (transitioned.ok !== true) return fail(transitioned.code ?? 'retry-failed', transitioned.message ?? '重试失败')
+      return {
+        ok: true,
+        data: {
+          node: transitioned.node,
+          previous: { status: 'blocked', blockedReason: node.blockedReason ?? null },
         },
       }
     },
@@ -599,6 +642,8 @@ export function makeToolDefinitions({ store, workspaceOf, planService, proposalS
       (args, workspace) => handlers.node(args, workspace)),
     define('orch_status', TOOL_DESCRIPTIONS.status, TOOL_PARAMETERS.status,
       (args, workspace) => handlers.status(args, workspace)),
+    define('orch_retry', TOOL_DESCRIPTIONS.retry, TOOL_PARAMETERS.retry,
+      (args, workspace) => handlers.retry(args, workspace)),
     define('orch_scan', TOOL_DESCRIPTIONS.scan, TOOL_PARAMETERS.scan,
       (args, workspace) => handlers.scan(args, workspace)),
     define('orch_plan', TOOL_DESCRIPTIONS.plan, TOOL_PARAMETERS.plan,

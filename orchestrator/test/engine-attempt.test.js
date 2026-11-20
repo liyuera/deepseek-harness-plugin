@@ -468,3 +468,78 @@ test('P6-02：readOnly prompt 明确「执行但不写文件」', () => {
   assert.equal(text.includes('不得修改任何文件'), true)
   assert.equal(text.includes('写范围：无（只读，禁止写入）'), true)
 })
+
+test('P6-07：并发 worker 已收尾（节点 done）但 attempt 时间窗重叠 → 仍算 foreignChange', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd, scope: ['src/**'], status: 'queued' })
+  // 并发的另一节点已经 done（真机 P5-05：impl-note-model 被先收尾的 impl-ui-markup 误判），
+  // 但它的 attempt 与本 attempt 时间窗重叠。
+  await store.putNode({
+    id: 't2', projectId: 'p1', parentId: 'root', kind: 'task', cat: 'page', name: '界面',
+    status: 'done', scope: ['docs/**'],
+  })
+  await store.putAttempt({
+    attemptId: 'attempt-other', projectId: 'p1', nodeId: 't2', attemptNo: 1,
+    startedAt: 900, endedAt: 1100, turnStart: 900, turnEnd: 1100, stopReason: 'completed',
+  })
+  const { executor } = executorFor(store, {
+    sendTurn: async () => {
+      await mkdir(join(cwd, 'docs'), { recursive: true })
+      await writeFile(join(cwd, 'docs', 'x.md'), 'x\n')
+      return { claim: { status: 'done', summary: '完成' }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, true, '先收尾的并发写入不应判越界')
+  const attempt = store.getAttempt('p1', 't1', 1)
+  assert.deepEqual(attempt.evidence.foreignChanges, ['docs/x.md'])
+  assert.deepEqual(attempt.evidence.violations, [])
+  assert.equal(attempt.evidence.foreignFrom.includes('t2'), true, 't2 是并发写入者')
+  assert.equal(attempt.evidence.foreignFrom.includes('t1'), false)
+})
+
+test('P6-07：不重叠的历史 attempt 不背锅——非并发写入仍判 scope-violation', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd, scope: ['src/**'] })
+  await store.putNode({
+    id: 't2', projectId: 'p1', parentId: 'root', kind: 'task', cat: 'doc', name: '文档',
+    status: 'done', scope: ['docs/**'],
+  })
+  await store.putAttempt({
+    attemptId: 'attempt-old', projectId: 'p1', nodeId: 't2', attemptNo: 1,
+    startedAt: 10, endedAt: 20, turnStart: 10, turnEnd: 20, stopReason: 'completed',
+  })
+  const { executor } = executorFor(store, {
+    sendTurn: async () => {
+      await mkdir(join(cwd, 'docs'), { recursive: true })
+      await writeFile(join(cwd, 'docs', 'x.md'), 'x\n')
+      return { claim: { status: 'done', summary: '完成' }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'scope-violation')
+})
+
+test('P6-07：readOnly 任务期间并发 worker 写文件 → 不算只读违规', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd, scope: [], readOnly: true })
+  await store.putNode({
+    id: 't2', projectId: 'p1', parentId: 'root', kind: 'task', cat: 'page', name: '界面',
+    status: 'done', scope: ['src/**'],
+  })
+  await store.putAttempt({
+    attemptId: 'attempt-writer', projectId: 'p1', nodeId: 't2', attemptNo: 1,
+    startedAt: 900, endedAt: 1100, turnStart: 900, turnEnd: 1100, stopReason: 'completed',
+  })
+  const { executor } = executorFor(store, {
+    sendTurn: async () => {
+      await mkdir(join(cwd, 'src'), { recursive: true })
+      await writeFile(join(cwd, 'src', 'x.js'), 'x\n')
+      return { claim: { status: 'done', summary: '只读完成，未改文件', changedFiles: [] }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, true, '并发写入不应把只读任务判成 readonly-violation')
+  assert.deepEqual(store.getAttempt('p1', 't1', 1).evidence.foreignChanges, ['src/x.js'])
+})

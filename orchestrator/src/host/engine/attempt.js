@@ -215,13 +215,23 @@ export function createAttemptExecutor({
       const evidence = await collectEvidence({ project, node, snapshot, compareSnapshot })
       // 归属：别的在途节点 scope 内的改动算 foreignChange（只提示）；其余越界 = violation
       // （明确归属本节点 → blocked(scope-violation)，立即停派发，不进入 continuation）。
-      const attribution = attributeOutOfScope({ store, project, nodeId, outOfScope: evidence.outOfScope })
+      // P6-07：归属窗口不只看「现在还在途的节点」，还看**与本 attempt 时间窗重叠的**其它
+      // attempt —— 并发 worker 先收尾时节点已 done，按状态判断会把它的写入误判成本节点越界。
+      const attribution = attributeOutOfScope({
+        store,
+        project,
+        nodeId,
+        outOfScope: evidence.outOfScope,
+        attemptStart: Number.isFinite(attempt.startedAt) ? attempt.startedAt : null,
+        attemptEnd: Number.isFinite(now()) ? now() : null,
+      })
       evidence.violations = attribution.violations
       evidence.foreignChanges = attribution.foreign
+      evidence.foreignFrom = attribution.foreignFrom
       // readOnly 节点：仍然执行，但产物不得包含任何文件改动。
-      // 注意：只读节点 scope 为空，改动会落在 outOfScope 里（files 只含 scope 内文件），
-      // 因此这里把两组合并判断。
-      const readonlyChanges = [...evidence.files, ...evidence.outOfScope]
+      // 注意：只读节点 scope 为空，改动会落在 outOfScope 里（files 只含 scope 内文件）；
+      // 并发 worker 的写入（foreignChanges）不算本节点改动。
+      const readonlyChanges = [...evidence.files, ...attribution.violations]
       if (node.readOnly === true && readonlyChanges.length > 0) {
         return finishBlocked({
           project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
@@ -554,21 +564,52 @@ function normalizeChecks(node, project) {
 }
 
 /**
- * 归属三分（P3-06 收尾）：基线 diff 里 scope 之外的改动，落在**其它在途节点** scope 内的
- * 记为 foreignChange（并发 worker，只提示）；其余视为本节点越界（violation）。
+ * 归属三分（P3-06 收尾，P6-07 扩窗）：基线 diff 里 scope 之外的改动，落在**并发节点**
+ * scope 内的记为 foreignChange（只提示）；其余视为本节点越界（violation）。
+ *
+ * 「并发」= 满足任一条：
+ *   1. 节点状态仍为 queued/running/verifying（在途，写入可能尚未收尾）；
+ *   2. 该节点有一次 attempt 的时间窗与本次 attempt 重叠（先收尾的并发 worker 已经
+ *      done，只看状态会误判 —— 真机 P5-05 验收中 impl-note-model 就被并发的
+ *      impl-ui-markup 写入误判成 scope-violation）。
  */
-function attributeOutOfScope({ store, project, nodeId, outOfScope }) {
+function attributeOutOfScope({ store, project, nodeId, outOfScope, attemptStart = null, attemptEnd = null }) {
   const list = Array.isArray(outOfScope) ? outOfScope.filter((path) => typeof path === 'string' && path !== '') : []
-  if (list.length === 0) return { violations: [], foreign: [] }
-  let otherScopes = []
+  if (list.length === 0) return { violations: [], foreign: [], foreignFrom: [] }
+  let nodes = []
   try {
-    otherScopes = store.listNodes(project.id)
-      .filter((node) => node.id !== nodeId && ['queued', 'running', 'verifying'].includes(node.status))
-      .flatMap((node) => (Array.isArray(node.scope) ? node.scope : []))
-      .filter((scope) => typeof scope === 'string' && scope !== '')
+    nodes = store.listNodes(project.id)
   } catch {
-    otherScopes = []
+    nodes = []
   }
+  const scopeById = new Map(nodes.map((node) => [node.id, Array.isArray(node.scope) ? node.scope : []]))
+  const concurrentIds = new Set()
+  for (const node of nodes) {
+    if (node.id === nodeId) continue
+    if (['queued', 'running', 'verifying'].includes(node.status)) concurrentIds.add(node.id)
+  }
+  // 时间窗重叠：本次 attempt 运行期间别的节点也跑过 attempt（无论现在什么状态）。
+  if (Number.isFinite(attemptStart)) {
+    let attempts = []
+    try {
+      attempts = typeof store.listAttempts === 'function' ? store.listAttempts(project.id) : []
+    } catch {
+      attempts = []
+    }
+    const start = attemptStart
+    const end = Number.isFinite(attemptEnd) ? attemptEnd : Number.POSITIVE_INFINITY
+    for (const other of attempts) {
+      if (other === null || typeof other !== 'object') continue
+      if (other.nodeId === nodeId || typeof other.nodeId !== 'string') continue
+      const otherStart = Number.isFinite(other.startedAt) ? other.startedAt : null
+      if (otherStart === null) continue
+      const otherEnd = Number.isFinite(other.endedAt) ? other.endedAt : Number.POSITIVE_INFINITY
+      if (otherStart <= end && otherEnd >= start) concurrentIds.add(other.nodeId)
+    }
+  }
+  const otherScopes = [...concurrentIds]
+    .flatMap((id) => scopeById.get(id) ?? [])
+    .filter((scope) => typeof scope === 'string' && scope !== '')
   const inOther = compileScope(otherScopes)
   const violations = []
   const foreign = []
@@ -576,7 +617,7 @@ function attributeOutOfScope({ store, project, nodeId, outOfScope }) {
     if (inOther(path)) foreign.push(path)
     else violations.push(path)
   }
-  return { violations, foreign }
+  return { violations, foreign, foreignFrom: [...concurrentIds].sort() }
 }
 
 async function collectEvidence({ project, node, snapshot, compareSnapshot }) {

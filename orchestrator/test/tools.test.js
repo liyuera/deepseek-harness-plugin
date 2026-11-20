@@ -125,7 +125,7 @@ test('tool definitions resolve the workspace from exec.agent and reject unknown 
       return typeof cwd === 'string' && cwd !== '' ? { cwd, sessionId: agent.id } : undefined
     },
   })
-  assert.deepEqual(definitions.map((definition) => definition.name).sort(), ['orch_impact', 'orch_node', 'orch_plan', 'orch_project', 'orch_propose', 'orch_scan', 'orch_status', 'orch_submit_result'])
+  assert.deepEqual(definitions.map((definition) => definition.name).sort(), ['orch_impact', 'orch_node', 'orch_plan', 'orch_project', 'orch_propose', 'orch_retry', 'orch_scan', 'orch_status', 'orch_submit_result'])
   for (const definition of definitions) {
     assert.equal(definition.parameters.additionalProperties, false)
     assert.equal(typeof definition.execute, 'function')
@@ -260,4 +260,34 @@ test('orch_plan: valid v0.5 plan enters awaiting-approval; invalid plan writes n
   assert.ok(invalid.errors.some((error) => error.rule === 'V15'))
   const after = await handlers.status({ projectId }, workspace)
   assert.equal(after.data.nodes.length, before)
+})
+
+test('P6-08 orch_retry：blocked → ready（走状态机 unblock），非 blocked 拒绝', async () => {
+  const store = createStore(fakeDomain())
+  const workspace = { cwd: '/tmp/retry-demo' }
+  const handlers = makeToolHandlers({ store })
+  const project = await store.openProject({ id: 'p1', name: '重试', cwd: workspace.cwd, status: 'running', planVersion: 1, approvedPlanVersion: 1 })
+  assert.equal(project.ok, true)
+  await store.putNode({ id: 'root', projectId: 'p1', parentId: null, kind: 'project', name: '重试' })
+  await store.putNode({
+    id: 't1', projectId: 'p1', parentId: 'root', kind: 'task', cat: 'api', name: '接口',
+    status: 'blocked', scope: ['src/**'], acceptance: ['可用'],
+    blockedReason: { code: 'scope-violation', message: '越界写入：docs/x.md' },
+  })
+  const blocked = await handlers.retry({ projectId: 'p1', nodeId: 't1', reason: '修好归属后重试' }, workspace)
+  assert.equal(blocked.ok, true)
+  assert.equal(blocked.data.node.status, 'ready')
+  assert.deepEqual(blocked.data.previous.blockedReason, { code: 'scope-violation', message: '越界写入：docs/x.md' })
+  assert.equal(store.getNode('p1', 't1').status, 'ready')
+
+  // 非 blocked（已 ready）→ invalid-status，不改状态。
+  const again = await handlers.retry({ projectId: 'p1', nodeId: 't1' }, workspace)
+  assert.equal(again.ok, false)
+  assert.equal(again.code, 'invalid-status')
+  // 未知项目 → unknown-project（跨工作区不可探测）。
+  const other = await handlers.retry({ projectId: 'p1', nodeId: 't1' }, { cwd: '/tmp/other' })
+  assert.equal(other.code, 'unknown-project')
+  // 缺 nodeId / 未知节点。
+  assert.equal((await handlers.retry({ projectId: 'p1' }, workspace)).code, 'invalid-arguments')
+  assert.equal((await handlers.retry({ projectId: 'p1', nodeId: 'ghost' }, workspace)).code, 'unknown-node')
 })
