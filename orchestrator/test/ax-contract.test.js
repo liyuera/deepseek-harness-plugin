@@ -1016,4 +1016,7 @@ test('P2.7：顶部不再有「主控会话」按钮；待人工提醒按插件�
   assert.ok(client.includes('.orch-cp-alert .a-act{flex:none;align-self:center;border:1px solid'), '待人工动作应为描边小按钮')
   assert.ok(client.includes('.orch-cp-alert .a-act:hover'), '缺少按钮 hover 态')
   assert.ok(client.includes('.human-banner .hb-ic{width:14px;height:14px;border-radius:50%'), '画布横幅应使用同款徽标')
+  // 面板是 light DOM：必须使用 --orch-* tokens 的样式，而不是 shadow 里那套 --red/--amber。
+  assert.ok(client.includes('color-mix(in srgb,var(--orch-red) 7%,var(--orch-card))'), '面板提示缺少 light DOM 样式')
+  assert.ok(client.includes('.orch-cp-alert .a-act{flex:none;align-self:center;border:1px solid color-mix(in srgb,var(--orch-red)'), '面板动作按钮缺少 light DOM 描边样式')
 })

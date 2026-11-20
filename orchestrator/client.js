@@ -7171,6 +7171,23 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-scopelist code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;width:fit-content;max-width:100%;
   overflow-wrap:anywhere;background:var(--orch-slate-soft);padding:2px 6px;border-radius:5px;color:var(--orch-text-2)}
 .orch-note{font-size:11.5px;line-height:1.6;color:var(--orch-text-2)}
+/* P2.7 修复：待人工/停滞提示在 **light DOM**（悬浮面板）里，必须用 overlay 的 --orch-* tokens；
+   之前样式只写在画布 shadow CSS，面板里等于没样式（浏览器默认按钮）。 */
+.orch-cp-alert{display:flex;align-items:flex-start;gap:8px;margin:8px 12px 0;padding:8px 10px;border-radius:10px;
+  font-size:11px;line-height:1.55;font-weight:400;color:var(--orch-text-2);
+  border:1px solid color-mix(in srgb,var(--orch-red) 30%,var(--orch-border));
+  background:color-mix(in srgb,var(--orch-red) 7%,var(--orch-card))}
+.orch-cp-alert[data-tone="warn"]{border-color:color-mix(in srgb,var(--orch-amber) 32%,var(--orch-border));background:color-mix(in srgb,var(--orch-amber) 9%,var(--orch-card))}
+.orch-cp-alert .a-ic{width:14px;height:14px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;
+  background:var(--orch-red);color:#fff;font-size:9px;font-weight:800;line-height:1;flex:none;margin-top:1px}
+.orch-cp-alert[data-tone="warn"] .a-ic{background:var(--orch-amber)}
+.orch-cp-alert .a-text{flex:1;min-width:0}
+.orch-cp-alert .a-text b{color:var(--orch-text);font-weight:650}
+.orch-cp-alert .a-act{flex:none;align-self:center;border:1px solid color-mix(in srgb,var(--orch-red) 34%,var(--orch-border));
+  background:var(--orch-card);padding:2px 9px;border-radius:7px;font:inherit;font-size:10.5px;font-weight:650;
+  color:var(--orch-red);cursor:pointer;white-space:nowrap}
+.orch-cp-alert .a-act:hover{background:color-mix(in srgb,var(--orch-red) 12%,var(--orch-card));border-color:color-mix(in srgb,var(--orch-red) 52%,var(--orch-border))}
+.orch-cp-alert[data-tone="warn"] .a-act{color:var(--orch-amber);border-color:color-mix(in srgb,var(--orch-amber) 34%,var(--orch-border))}
 .orch-note code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;background:var(--orch-slate-soft);padding:1px 4px;border-radius:4px}
 .orch-approve{display:inline-flex;align-items:center;gap:5px;align-self:flex-start;padding:4px 12px;border-radius:7px;
   border:1px solid var(--orch-border);background:var(--orch-surface);color:var(--orch-text-2);
