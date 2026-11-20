@@ -1,6 +1,6 @@
 # 编排台 P3 开发任务：自动执行引擎
 
-> 状态：**P3 完成（离线端到端验收通过；真机待执行）**。P3-01–P3-15 全部实现，验收报告见 `2026-11-19-orchestrator-p3-acceptance-report.md`。
+> 状态：**P3 完成（离线端到端 + 真机验收均通过）**。P3-01–P3-15 全部实现；真机验收见 `2026-11-19-orchestrator-p3-acceptance-report.md` §3.1–§3.9（含 P5-05 端到端、计划 v2 增量、readonly 探针）。
 > 契约：`docs/superpowers/specs/2026-11-17-orchestrator-design.md` §8 / §8.10 / §10 / §13；本文只拆任务，冲突以 spec 为准。
 > 入口条件：项目 `status=running` 且 `approvedPlanVersion` 存在；叶子 `ready`；驱动会话 live 或可恢复。
 

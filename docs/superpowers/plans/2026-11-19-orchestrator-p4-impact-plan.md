@@ -1,6 +1,6 @@
 # 编排台 P4 开发任务：对话与影响传播
 
-> 状态：**P4 代码完成（离线验收通过；真机待执行）**。P4-01–P4-05 已交付。
+> 状态：**P4 代码完成（离线验收通过；影响面/提议/门禁面已随 P5-05 真机链路一并复核）**。P4-01–P4-05 已交付；真机证据见 `2026-11-19-orchestrator-p3-acceptance-report.md` §3.2–§3.9。
 > 契约：`docs/superpowers/specs/2026-11-17-orchestrator-design.md` §5.3 / §9 / §11.10 / §13.1；冲突以 spec 为准。
 > 入口条件：项目 `running` 或 `awaiting-approval`，节点 `version` 已知；变更来自节点会话 / 主 agent。
 
