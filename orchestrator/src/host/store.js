@@ -195,6 +195,7 @@ export function createStore(domain, options = {}) {
     }
   }
 
+  let rollingUp = false
   const writeNode = async (value) => {
     const existing = getNode(value.projectId, value.id)
     const next = { ...value, updatedAt: Date.now() }
@@ -207,6 +208,11 @@ export function createStore(domain, options = {}) {
       return storageFailed(error)
     }
     await bumpWriteSeq()
+    // P6-05：任何节点写入（状态/chat/collapsed/…）后都向上聚合容器状态；重入保护。
+    if (!rollingUp) {
+      rollingUp = true
+      try { await rollupAncestors(next.projectId, next.id) } finally { rollingUp = false }
+    }
     return { ok: true, node: next }
   }
 
@@ -273,9 +279,7 @@ export function createStore(domain, options = {}) {
       if (getProject(parsed.value.projectId) === undefined) {
         return fail('unknown-project', `项目不存在：${parsed.value.projectId}`)
       }
-      const written = await writeNode(parsed.value)
-      if (written.ok === true) await rollupAncestors(parsed.value.projectId, parsed.value.id)
-      return written
+      return writeNode(parsed.value)
     })
   }
 
@@ -714,7 +718,6 @@ export function createStore(domain, options = {}) {
       if (!parsed.ok) return parsed
       const written = await writeNode(parsed.value)
       if (!written.ok) return written
-      await rollupAncestors(projectId, nodeId)
       const refreshed = getNode(projectId, nodeId)
       return { ok: true, applied: true, node: refreshed ?? written.node }
     })
