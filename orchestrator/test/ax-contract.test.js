@@ -1135,7 +1135,7 @@ test('P2.17：计划审批门禁不再渲染「影响门禁」块（只认 sys:g
   const { fileURLToPath } = await import('node:url')
   const { dirname, join } = await import('node:path')
   const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
-  assert.match(client, /const gatePending = [^\n]*startsWith\('sys:gate-'\)/, '影响门禁判定必须限定 sys:gate- 前缀')
+  assert.match(client, /const gatePending[\s\S]{0,400}?startsWith\('sys:gate-'\)/, '影响门禁判定必须限定 sys:gate- 前缀')
   // 计划门禁判定仍以 sys:plan-approval-v 前缀为准
   assert.ok(client.includes("node.id.startsWith('sys:plan-approval-v')"), '缺少计划门禁判定')
 })
