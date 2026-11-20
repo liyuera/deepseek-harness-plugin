@@ -7347,7 +7347,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-field input,.orch-field select{height:30px;border:1px solid var(--orch-border);border-radius:7px;
   background:var(--orch-bg);color:var(--orch-text);font:inherit;font-size:12px;padding:0 9px;outline:none;min-width:0}
 .orch-field input:focus,.orch-field select:focus{border-color:var(--orch-accent)}
-.orch-create-actions{display:flex;align-items:center;gap:8px}
+.orch-create-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}
 .orch-form-error{font-size:11.5px;line-height:1.6;color:var(--orch-red);padding:6px 8px;border-radius:6px;
   background:var(--orch-red-soft);overflow-wrap:anywhere}
 .orch-hub-state{flex:1;min-height:280px;display:flex;flex-direction:column;align-items:center;justify-content:center;

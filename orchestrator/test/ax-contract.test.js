@@ -1033,3 +1033,11 @@ test('P2.8：节点间距翻倍（GAPX 168 / GAPY 52）与项目删除入口', a
   assert.ok(client.includes("'data-orch-act': 'confirm-delete-project'"), '缺少删除确认按钮')
   assert.ok(client.includes("action: 'delete'"), '删除请求应走 action:delete')
 })
+
+test('P2.9：新建/删除项目弹窗主按钮组右对齐', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
+  assert.ok(client.includes('.orch-create-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}'), '弹窗按钮组应右对齐')
+})
