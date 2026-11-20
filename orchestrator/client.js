@@ -2308,20 +2308,20 @@ window.__ModuleLoader__.load({
             renderFactorySlot,
           }))
         } else {
-          inner = h(PanelPlaceholder, {
-            title: '这个节点还没有打开对话',
-            detail: inlineChat === true
-              ? '点「打开节点会话」在面板里与节点子代理对话（原生 DSH Chat）。'
-              : '点「打开节点会话」，在悬浮窗内与节点子代理对话（原生 DSH Chat）。',
-          })
-          inner = h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, flex: 1, justifyContent: 'center' } },
-            inner,
-            h('button', {
-              type: 'button',
-              className: 'orch-btn',
-              'data-orch-act': 'open-chat',
-              onClick: () => { onOpenChat() },
-            }, svgIcon('chat', 13), '打开节点会话'))
+          // 文案与「打开节点会话」作为一组居中（按钮紧贴文案下方，不再被 placeholder 的
+          // flex:1 撑到面板底部）。
+          inner = h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, flex: 1, justifyContent: 'center', textAlign: 'center' } },
+            h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 } },
+              h(PanelPlaceholder, {
+                title: '这个节点还没有打开对话',
+                detail: '点「打开节点会话」，在悬浮窗内与节点子代理对话（原生 DSH Chat）。',
+              }),
+              h('button', {
+                type: 'button',
+                className: 'orch-btn',
+                'data-orch-act': 'open-chat',
+                onClick: () => { onOpenChat() },
+              }, svgIcon('chat', 13), '打开节点会话')))
         }
         chatBody = h('div', {
           className: 'orch-cp-chat',
