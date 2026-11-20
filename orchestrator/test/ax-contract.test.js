@@ -981,3 +981,26 @@ test('P5-07：总览卡运行态与画布一致（running+引擎未启动 → �
   assert.ok(client.includes('projectStatusMeta(project.status, project.runtime)'), '总览卡未使用 runtime 判定')
   assert.ok(client.includes('runtime.engineRunning !== true'), '缺少引擎未运行判定')
 })
+
+test('P2.6：创建用 modal；生成计划留在画布；项目节点内嵌主控会话；空项目隐藏面板/FAB', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
+  // 1) 创建项目 = 弹窗（不是内联表单）
+  assert.ok(client.includes("'data-orch-modal': 'create-project'"), '缺少创建项目弹窗')
+  assert.ok(client.includes('orch-modal-backdrop'), '缺少弹窗遮罩')
+  // 2) 空项目不显示悬浮窗/FAB
+  assert.ok(client.includes('emptyNoPlan'), '缺少空项目隐藏面板/FAB 的判据')
+  // 3) 合成项目节点 + 项目节点内嵌主控会话（裸 SessionId retain）
+  assert.ok(client.includes("const PROJECT_NODE_ID = '__project__'"), '缺少合成项目节点 id')
+  assert.ok(client.includes('plainSessionId'), '缺少主控会话直连 retain')
+  // 4) 「开始规划」不再打开/跳转会话
+  const start = client.indexOf('const createPlanDraft = React.useCallback')
+  const end = client.indexOf('}, [data.project, planDraftBusy, showToast])', start)
+  assert.ok(start !== -1 && end > start, '找不到 createPlanDraft')
+  const body = client.slice(start, end + 40)
+  assert.equal(body.includes('openSession'), false, '开始规划不应跳转会话')
+  assert.ok(body.includes('setShowProjectNode(true)'), '开始规划后应显示项目节点')
+  assert.ok(body.includes("nodeId: PROJECT_NODE_ID"), '开始规划后应选中项目节点')
+})

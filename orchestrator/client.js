@@ -137,6 +137,8 @@ window.__ModuleLoader__.load({
     const PANEL_SURFACE = 'main.panel'
     /** `main` 槽的 key，同时是 `sidebar.panellist` 行的 id（shell 点击行时按同名 id 选面板）。 */
     const PANEL_KEY = 'orchestrator'
+    /** 空项目在画布上的合成项目节点 id（真实 plan 到达前用它承载项目主控会话）。 */
+    const PROJECT_NODE_ID = '__project__'
     /** 侧栏面板行元数据：`order` 11 = 紧跟「自动化任务」（schedules，order 10）。 */
     const PANEL_ROW = Object.freeze({ id: PANEL_KEY, order: 11, label: '编排台' })
     /** 只为拿 `SessionProvider` 注入而声明的 session 作用域子槽（不渲染）。 */
@@ -436,7 +438,7 @@ window.__ModuleLoader__.load({
       "hub.loadingHint": "项目列表来自 host 的全局存储，不依赖当前打开的会话。",
       "hub.errorTitle": "读取项目失败",
       "hub.emptyTitle": "还没有编排项目",
-      "hub.emptyText": "选择一个工作区新建项目；也可以让 agent 用 orch_project 创建。",
+      "hub.emptyText": "选择一个工作区新建项目。",
       "hub.workspace": "工作区",
       "hub.noWorkspace": "没有可用工作区",
       "hub.name": "项目名称",
@@ -579,7 +581,7 @@ window.__ModuleLoader__.load({
       "hub.loadingHint": "The project list comes from global host storage, not the open conversation.",
       "hub.errorTitle": "Failed to load projects",
       "hub.emptyTitle": "No orchestration projects yet",
-      "hub.emptyText": "Create one in a workspace, or ask the agent to use orch_project.",
+      "hub.emptyText": "Create one in a workspace.",
       "hub.workspace": "Workspace",
       "hub.noWorkspace": "No workspace available",
       "hub.name": "Project name",
@@ -1724,11 +1726,15 @@ window.__ModuleLoader__.load({
      * 旧 reference，再 `sessions.retain(SubagentAddress)` 新 reference，失败可重试。
      * 只有关闭面板 / 换节点 / 退出主面板会 unmount（= release）；收起不 unmount。
      */
-    function PanelChatBody({ parentSessionId, childSessionId, sessions: sessionsService, SessionProvider, renderFactorySlot }) {
+    function PanelChatBody({ parentSessionId, childSessionId, plainSessionId, sessions: sessionsService, SessionProvider, renderFactorySlot }) {
       const [held, setHeld] = React.useState({ key: null, reference: null })
       const [error, setError] = React.useState(null)
       const [retainNonce, setRetainNonce] = React.useState(0)
-      const retainKey = `${parentSessionId}\u0000${childSessionId}`
+      // plainSessionId：普通会话（项目主控会话）直接按 SessionId retain；
+      // 其余情况是节点子会话的 SubagentAddress（parent/child + continuable）。
+      const retainKey = typeof plainSessionId === 'string' && plainSessionId !== ''
+        ? `plain\u0000${plainSessionId}`
+        : `${parentSessionId}\u0000${childSessionId}`
 
       React.useEffect(() => {
         setHeld({ key: null, reference: null })
@@ -1741,13 +1747,14 @@ window.__ModuleLoader__.load({
         }
         let reference
         try {
-          // target 必须是 SubagentAddress：宿主刚建的子会话未必已进 client 列表/子代理目录，
-          // 裸 SessionId 会被 resolveTarget 以 `unknown session` 拒绝。
-          reference = sessionsService.retain({
-            parentSessionId,
-            childSessionId,
-            mode: 'continuable',
-          }, { source: 'orchestratorPanel' })
+          // 普通会话（项目主控）用裸 SessionId；节点子会话用 SubagentAddress + continuable。
+          reference = typeof plainSessionId === 'string' && plainSessionId !== ''
+            ? sessionsService.retain(plainSessionId, { source: 'orchestratorPanel' })
+            : sessionsService.retain({
+              parentSessionId,
+              childSessionId,
+              mode: 'continuable',
+            }, { source: 'orchestratorPanel' })
         } catch (caught) {
           const message = `retain 失败：${caught instanceof Error ? caught.message : 'unknown'}`
           setError(message)
@@ -1766,7 +1773,7 @@ window.__ModuleLoader__.load({
             /* 已释放过就忽略；卸载路径不抛 */
           }
         }
-      }, [parentSessionId, childSessionId, retainKey, sessionsService, retainNonce])
+      }, [parentSessionId, childSessionId, plainSessionId, retainKey, sessionsService, retainNonce])
 
       if (error !== null) {
         return h('div', { className: 'orch-cp-placeholder', 'data-orch-panel-state': 'error' },
@@ -2125,6 +2132,7 @@ window.__ModuleLoader__.load({
     function ChatPanel(props) {
       const {
         panel, panelHidden, selectedNode, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, inlineChat,
+        projectChatSessionId,
         target, nativeTarget, opening, error,
         sessions: sessionsService, SessionProvider, renderFactorySlot, panelRef,
         onSetTab, onCollapse, onOpenChat, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode,
@@ -2240,10 +2248,27 @@ window.__ModuleLoader__.load({
       // 「对话」tab 体：open 时始终 mounted（切到详情 tab 也保持 mounted，不 release）；
       // 头部「关闭」= collapse 时 `open` 仍为 true，因此对话体保持 mounted（只加隐藏 class）
       // ——release 只发生在换节点 / 退出主面板（unmount）。
+      const isProjectNode = selectedNode !== null && selectedNode.kind === 'project'
       let chatBody = null
       if (!noSelection && panel.open) {
         let inner
-        if (opening === panel.selectedNodeId) {
+        if (isProjectNode) {
+          // 项目节点 = 项目主控会话（普通会话，直接按 SessionId retain；不建子代理）。
+          inner = typeof projectChatSessionId === 'string' && projectChatSessionId !== ''
+            ? h(ChatBoundary, {
+              key: `plain\u0000${projectChatSessionId}`,
+              onClose: onCollapse,
+            }, h(PanelChatBody, {
+              plainSessionId: projectChatSessionId,
+              sessions: sessionsService,
+              SessionProvider,
+              renderFactorySlot,
+            }))
+            : h(PanelPlaceholder, {
+              title: '项目主控会话还没有创建',
+              detail: '点「生成计划」后，项目在主控会话里拆解任务，这里会显示该会话。',
+            })
+        } else if (opening === panel.selectedNodeId) {
           inner = h(PanelPlaceholder, {
             title: '正在打开节点会话…',
             detail: '宿主正在创建/唤醒节点会话（等首轮，最长约 90s）。',
@@ -5484,13 +5509,26 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const loading = data.phase === 'loading'
       const error = data.phase === 'error' ? data.error : null
       return h('div', { className: 'orch-hub', 'data-orch-surface': 'hub' },
-        creating ? h(NewProjectForm, {
-          workspaces: workspaceOptions,
-          busy: createBusy,
-          error: createError,
-          onSubmit: onCreate,
-          onCancel: onCancelCreate,
-        }) : null,
+        creating
+          ? h('div', {
+            className: 'orch-modal-backdrop',
+            'data-orch-modal': 'create-project',
+            // 点遮罩空白处关闭（点表单内部不关闭）；Esc 由面板级快捷键处理。
+            onClick: (event) => { if (event.target === event.currentTarget) onCancelCreate() },
+          },
+          h('div', {
+            className: 'orch-modal',
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-label': t('hub.createTitle'),
+          }, h(NewProjectForm, {
+            workspaces: workspaceOptions,
+            busy: createBusy,
+            error: createError,
+            onSubmit: onCreate,
+            onCancel: onCancelCreate,
+          })))
+          : null,
         loading
           ? h('div', { className: 'orch-hub-state', 'data-orch-hub-state': 'loading' },
             h('strong', null, t('hub.loading')),
@@ -5697,6 +5735,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const [planDraftOpen, setPlanDraftOpen] = React.useState(false)
       const [planDraftBusy, setPlanDraftBusy] = React.useState(false)
       const [planDraftError, setPlanDraftError] = React.useState(null)
+      /** 空项目是否在画布上合成/选中项目节点（生成计划后为 true；已有 plan 的项目也会在 planner 存在时显示）。 */
+      const [showProjectNode, setShowProjectNode] = React.useState(false)
       /** nodeId → { parentSessionId, childSessionId }（本页打开过的节点会话绑定）。 */
       const [targets, setTargets] = React.useState({})
       /** 正在等 session/open 的节点 id（同时只允许一个）。 */
@@ -5870,6 +5910,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         setCreateError(null)
         setPlanDraftOpen(false)
         setPlanDraftError(null)
+        setShowProjectNode(false)
         dispatchPanel({ type: 'deselect' })
         setData(previous => ({
           ...previous,
@@ -5979,12 +6020,14 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             return
           }
           setPlanDraftOpen(false)
-          const workspace = uiWorkspaceService
-          if (workspace === null || workspace === undefined || typeof workspace.openSession !== 'function') {
-            setPlanDraftError(t('plan.openFailed'))
-            return
-          }
-          workspace.openSession(driverSessionId)
+          // 不再跳转到会话：留在画布，立即绘制并选中项目节点；悬浮窗「对话」= 项目主控会话。
+          setData(previous => previous.project === null
+            ? previous
+            : { ...previous, project: { ...previous.project, plannerSessionId: driverSessionId } })
+          setShowProjectNode(true)
+          dispatchPanel({ type: 'expand' })
+          dispatchPanel({ type: 'select', nodeId: PROJECT_NODE_ID })
+          dispatchPanel({ type: 'set-tab', tab: 'chat' })
           showToast(t('plan.started'))
         } finally {
           setPlanDraftBusy(false)
@@ -5998,13 +6041,57 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         diag.projectName = data.project === null ? null : data.project.name
       }, [data])
 
+      const realNodes = Array.isArray(data.nodes) ? data.nodes : []
+      const plannerSessionId = data.project !== null && typeof data.project.plannerSessionId === 'string' && data.project.plannerSessionId !== ''
+        ? data.project.plannerSessionId
+        : null
+      // 空项目（0 节点）在以下情况绘制一个合成项目节点，让画布能显示并选中「项目」：
+      // 用户刚点过「开始规划」，或项目已有主控会话（planning 进行中/重启后回来）。
+      const syntheticProjectNode = fixture === null && data.view === 'project' && data.phase === 'ready'
+        && data.project !== null && realNodes.length === 0 && (showProjectNode === true || plannerSessionId !== null)
+        ? {
+          id: PROJECT_NODE_ID,
+          projectId: data.project.id,
+          parentId: null,
+          kind: 'project',
+          name: data.project.name,
+          status: 'ready',
+          cat: null,
+          intent: '',
+          acceptance: [],
+          scope: [],
+          readOnly: false,
+          executor: '',
+          system: false,
+        }
+        : null
+      const displayNodes = fixture !== null
+        ? fixture.nodes
+        : (syntheticProjectNode === null ? realNodes : [syntheticProjectNode])
+
       const selectedNode = panel.selectedNodeId === null
         ? null
-        : data.nodes.find(node => node.id === panel.selectedNodeId) ?? null
+        : displayNodes.find(node => node.id === panel.selectedNodeId) ?? null
       const selectedTarget = panel.selectedNodeId === null ? null : targets[panel.selectedNodeId] ?? null
       const selectedNativeTarget = panel.selectedNodeId === null
         ? null
         : nativeChatTargets.get(`${data.project === null ? '' : data.project.id}/${panel.selectedNodeId}`) ?? null
+      // 空项目：项目已有主控会话（planning 中）时自动显示合成项目节点。
+      React.useEffect(() => {
+        if (data.view !== 'project' || data.project === null) return
+        if (realNodes.length > 0) return
+        const planner = typeof data.project.plannerSessionId === 'string' && data.project.plannerSessionId !== ''
+        if (planner) setShowProjectNode(true)
+      }, [data.project, data.view, realNodes.length])
+
+      // 真实节点到达后：合成项目节点消失 → 自动改选真实根节点（kind === 'project'）。
+      React.useEffect(() => {
+        if (panel.selectedNodeId !== PROJECT_NODE_ID) return
+        if (realNodes.length === 0) return
+        const root = realNodes.find(node => node.kind === 'project') ?? null
+        dispatchPanel(root === null ? { type: 'deselect' } : { type: 'select', nodeId: root.id })
+      }, [panel.selectedNodeId, realNodes])
+
       const selectedError = panel.selectedNodeId === null ? null : chatErrors[panel.selectedNodeId] ?? null
       const selectedOpening = panel.selectedNodeId !== null && openingNodeId === panel.selectedNodeId
 
@@ -6038,6 +6125,12 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         if (node === null || node === undefined || typeof node.id !== 'string') return
         const nodeId = node.id
         dispatchPanel({ type: 'select', nodeId })
+        // 项目节点 = 项目主控会话：不创建子会话，直接在悬浮窗内嵌 planner。
+        if (node.kind === 'project' || nodeId === PROJECT_NODE_ID) {
+          dispatchPanel({ type: 'expand' })
+          dispatchPanel({ type: 'set-tab', tab: 'chat' })
+          return
+        }
         if (targets[nodeId] !== undefined) return
         if (openingRef.current !== null) return
         const project = data.project
@@ -6330,7 +6423,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       // ── 画布（Task 6b）：数据派生（host nodes/edges → 原型节点形状）/ 回调桥接 / 性能 fixture ──
       // fixture 只由显式调试开关下的 `window.orchestratorDebug.perf(count)` 设置（不入库、不落盘）。
       const canvasProject = fixture === null ? data.project : fixture.project
-      const canvasNodes = fixture === null ? data.nodes : fixture.nodes
+      const canvasNodes = displayNodes
       const canvasEdges = fixture === null ? data.edges : fixture.edges
       const canvasResetKey = `${data.project === null ? '' : data.project.id}:${String(reloadToken)}:${fixture === null ? 'live' : `perf-${String(fixture.count)}-${String(fixture.nonce)}`}`
 
@@ -6550,6 +6643,9 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       // 有节点才挂载 shadow 画布；项目加载中 / 无节点显示空态（画布骨架不挂载）。
       // fixture（显式调试开关下的 `orchestratorDebug.perf`）不依赖真实项目数据；有画布数据就挂载。
       const canvasReady = !inOverview && (data.phase === 'ready' || fixture !== null) && canvasNodes.length > 0
+      // 项目还没有计划（0 节点且无主控会话/未点生成计划）：不显示右侧悬浮窗与右下角 FAB。
+      const emptyNoPlan = !inOverview && fixture === null && data.phase === 'ready'
+        && data.project !== null && realNodes.length === 0 && syntheticProjectNode === null
       const emptyPhase = data.phase === 'ready' ? 'no-nodes' : data.phase
       const emptyTitle = data.phase === 'loading' || data.phase === 'project-loading' ? '读取编排项目…'
         : data.phase === 'error' || data.phase === 'project-error' ? '读取失败'
@@ -6634,18 +6730,22 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
               onCancel: cancelPlanDraft,
             })
             : null,
-          h(ChatFab, {
+          emptyNoPlan
+            ? null
+            : h(ChatFab, {
             visible: fabVisible,
             expanded: !panelHidden,
             buttonRef: fabRef,
             alert: Array.isArray(data.nodes) && data.nodes.some((node) => node !== null && typeof node === 'object' && node.status === 'awaiting-human'),
             onExpand: () => dispatchPanel({ type: 'expand' }),
           }),
-          h(ChatPanel, {
+          emptyNoPlan
+            ? null
+            : h(ChatPanel, {
             panel,
             panelHidden,
             selectedNode,
-            nodes,
+            projectChatSessionId: plannerSessionId,
             edges: data.edges,
             driverId: data.driverId,
             project: data.project,
@@ -7180,7 +7280,11 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-body{position:relative;flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
 .orch-body .orch-panel{top:64px;bottom:16px}
 .orch-body .orch-fab{bottom:20px}
-.orch-hub{flex:1 1 auto;min-height:0;overflow:auto;padding:22px 28px 48px;display:flex;flex-direction:column;gap:20px}
+.orch-hub{position:relative;flex:1 1 auto;min-height:0;overflow:auto;padding:22px 28px 48px;display:flex;flex-direction:column;gap:20px}
+.orch-modal-backdrop{position:absolute;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(15,23,42,.38)}
+.orch-modal{width:440px;max-width:100%;background:var(--orch-card,#fff);border:1px solid var(--orch-border,#e5e7eb);border-radius:14px;box-shadow:0 24px 60px rgba(15,23,42,.24);padding:18px 20px}
+.orch-modal .orch-create{background:transparent;border:0;box-shadow:none;padding:0}
+.orch-modal .orch-create-title{font-size:15px}
 .orch-hub::-webkit-scrollbar{width:9px}
 .orch-hub::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--orch-text) 16%,transparent);border-radius:9px}
 .orch-hub-lead{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;flex-wrap:wrap}
