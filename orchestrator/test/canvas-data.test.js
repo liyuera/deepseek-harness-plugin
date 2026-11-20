@@ -217,3 +217,16 @@ test('adaptCanvasGraph normalizes the project and tolerates empty input', () => 
   // 非对象 / 缺 id 的节点被丢弃，避免画布渲染出无 id 卡片。
   assert.deepEqual(adaptCanvasNodes({ nodes: [null, 42, { name: 'no id' }, hostNode({ id: '' })] }), [])
 })
+
+test('canvasProjectSummary：已取消节点不算未完成叶子、也不算待审批', () => {
+  const nodes = [
+    hostNode({ id: 'root', kind: 'project', status: 'done', order: 0 }),
+    hostNode({ id: 'leaf-done', parentId: 'root', status: 'done', order: 1 }),
+    hostNode({ id: 'gate-old', kind: 'gate', parentId: 'root', status: 'cancelled', order: 2 }),
+    hostNode({ id: 'gate-new', kind: 'gate', parentId: 'root', status: 'done', order: 3 }),
+  ]
+  const summary = canvasProjectSummary(adaptCanvasNodes({ nodes, edges: [] }))
+  assert.equal(summary.leaves, 2, '叶子只有 leaf-done 与 gate-new（取消的 gate-old 不计）')
+  assert.equal(summary.done, 2)
+  assert.equal(summary.gates, 0)
+})

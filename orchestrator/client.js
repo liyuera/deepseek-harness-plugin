@@ -1845,6 +1845,8 @@ window.__ModuleLoader__.load({
       let gates = 0
       for (const node of list) {
         if (node === null || typeof node !== 'object') continue
+        // 已取消节点（旧版计划门禁等）既不算未完成叶子，也不算待审批。
+        if (node.disabled === true) continue
         if (!parents.has(node.id)) {
           leaves += 1
           if (node.status === 'done') done += 1
