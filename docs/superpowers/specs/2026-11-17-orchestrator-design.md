@@ -1737,3 +1737,18 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 - 用户可见：项目卡/画布容器进度随子节点推进闭合（如 test3 根节点与阶段显示「完成 2/2」）。
 
 **测试**：`test/store-rollup.test.js` 2 例（完成闭合、blocked/stale/running/awaiting-human 优先级）。
+
+
+## P6-06 规划代理 prompt 内联计划 schema（降低规划成本）
+
+**问题（真机复验发现）**：`buildPlanDraftPrompt` 只给了「nodes 只能用 project/phase/task…」一句概述，规划代理为了对齐 validator 会去**逆向阅读插件源码**（domain.js / plan.js / kind-contract / scheduler / routes…）。2026-11-21 首次真机规划会话实测：**1 轮 40+ 步、2.6M token 仍未提交计划**，最后被人工中断；既慢又贵，而且规划结果仍可能违反 V8/V15/V4。
+
+**修正**（`src/host/plan-prompt.js`）：
+- prompt 内联**计划 schema 速查卡**：树结构（唯一根 + parentId）、kind 与父子约束、id 正则与规模上限、`task.cat` 全集、
+  写盘类 cat 必须有 `scope`（相对路径、禁 `..`/`**`/绝对路径）、容器与只读类不得有 scope、叶子必须有 `acceptance`、
+  边 `{id, from, to, type}` 与 `from 依赖 to` 方向、`consumes` 目标限制、`readOnly` 语义、任务粒度建议。
+- 显式指令：**不要读插件自身源码来猜 schema**，只看业务仓库；`orch_plan` 只提交一次，`invalid-plan` 时按 `errors[].rule`
+  一次性修正后重交（避免反复试错）。
+- 需求仍是数据块（`<<<REQUIREMENT … REQUIREMENT>>>`），禁止规划时实现代码或自行批准。
+
+**测试**：`test/plan-prompt.test.js` 3 例（schema 关键字齐全、需求块截断与隔离、缺字段降级）。
