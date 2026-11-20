@@ -1041,3 +1041,12 @@ test('P2.9：新建/删除项目弹窗主按钮组右对齐', async () => {
   const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
   assert.ok(client.includes('.orch-create-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}'), '弹窗按钮组应右对齐')
 })
+
+test('P2.10：删除项目弹窗按钮组与说明文字间距 +200%', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
+  assert.ok(client.includes('orch-create-actions orch-delete-actions'), '删除弹窗按钮组缺少专用 class')
+  assert.ok(client.includes('.orch-delete-actions{margin-top:18px}'), '删除弹窗说明与按钮间距应为 18px')
+})

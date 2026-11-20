@@ -6715,7 +6715,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             h('div', { className: 'orch-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': '删除项目' },
               h('div', { className: 'orch-modal-title' }, '删除项目？'),
               h('div', { className: 'orch-note' }, `将删除项目「${data.project.name}」及其全部节点、边、执行记录与提议，不可恢复。`),
-              h('div', { className: 'orch-create-actions' },
+              h('div', { className: 'orch-create-actions orch-delete-actions' },
                 h('button', {
                   type: 'button',
                   className: 'orch-btn orch-btn-danger',
@@ -7234,6 +7234,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-btn-danger:hover{background:color-mix(in srgb,var(--orch-red) 8%,var(--orch-card));border-color:color-mix(in srgb,var(--orch-red) 52%,var(--orch-border))}
 .orch-btn-danger:disabled{opacity:.55}
 .orch-modal-title{font-size:14px;font-weight:650;color:var(--orch-text);margin-bottom:6px}
+/* 删除弹窗：说明与按钮组之间留更大间距（原约 6px → 18px，+200%）。 */
+.orch-delete-actions{margin-top:18px}
 /* P2.7 修复：待人工/停滞提示在 **light DOM**（悬浮面板）里，必须用 overlay 的 --orch-* tokens；
    之前样式只写在画布 shadow CSS，面板里等于没样式（浏览器默认按钮）。 */
 .orch-cp-alert{display:flex;align-items:flex-start;gap:8px;margin:8px 12px 0;padding:8px 10px;border-radius:10px;
