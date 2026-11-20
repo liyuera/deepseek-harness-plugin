@@ -18,7 +18,7 @@
 | P5-02 ✅ | **驱动租约续期** | 引擎 tick/人工动作时心跳续租（30s/90s）；租约过期自动 reacquire（ensureDriver）；not-driver 覆盖所有人工动作 | P5-01 | **已实现**：`test/engine-lease-renewal.test.js` 2/2（tick 30s 窗口续租、过期后人工动作先续租、controller 层非 holder not-driver）；`npm test` 393/393 |
 | P5-03 ✅ | **多项目并行** | 每项目独立 controller/调度/通知桶；scheduler `capacity` 接入运行时上限；项目间隔离（scope/预算/租约互不影响） | P5-01 | **已实现**：`test/engine-multiproject.test.js` 2/2（双项目并行 attempt/session 隔离、暂停互不影响、预算隔离）；预算 reserve 改为 `store.mutateProject` 串行读改写（并发竞态修复）；`npm test` 395/395 |
 | P5-04 ✅ | **200 节点压测** | 存储：200 节点/边生成 + state 读取/写入耗时/attempt 保留；画布：DX perf 脚本复测（P1 已有 perf(count)） | P5-03 | **已实现（离线部分）**：`test/engine-perf.test.js` 实测 200 节点 write=487ms / list<1ms / planTick=8ms / state=143KB；画布首屏/平移为真机项（待真机环境） |
-| P5-05 | **端到端示例项目** | `quick-notes` 小插件 + 一句话需求→计划→审批→执行→done 的端到端脚本/真机清单；验收报告 | P5-04 | 全部叶子 done、证据可追溯、重载可恢复、报告落地 |
+| P5-05 🚧 | **端到端示例项目** | `examples/quick-notes/` 零依赖示例已落地（app.js 纯函数 + `node --test` 验收，2/2 通过）；待做：一句话需求→计划→审批→执行→done 真机链路与验收报告 | P5-04 | 全部叶子 done、证据可追溯、重载可恢复、报告落地 |
 
 ## 关键不变量
 
