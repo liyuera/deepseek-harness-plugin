@@ -183,6 +183,7 @@ window.__ModuleLoader__.load({
       impact: '/api/orchestrator/impact',
       proposal: '/api/orchestrator/proposal',
       gate: '/api/orchestrator/gate',
+      retry: '/api/orchestrator/retry',
     }
     /** 列表/状态读取的 client 超时；`session/open` 要等宿主首轮（≤90s），用更长的。 */
     const REQUEST_TIMEOUT_MS = 20_000
@@ -1940,7 +1941,7 @@ window.__ModuleLoader__.load({
      *   project?: object|null, plan?: object|null, approvalBusy?: boolean,
      *   onApprovePlan?: Function, onRejectPlan?: Function}} props
      */
-    function NodeDetail({ node, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, onApprovePlan, onRejectPlan, onProposalAction, onGateAction }) {
+    function NodeDetail({ node, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode }) {
       const model = buildDetailModel(node, { nodes, edges, driverId, execution })
       const nodeProposals = proposals !== null && proposals !== undefined && Array.isArray(proposals.pending)
         ? proposals.pending.filter((item) => item.nodeId === model.id)
@@ -2069,6 +2070,15 @@ window.__ModuleLoader__.load({
             h('span', { className: 'k' }, 'dayTokens'),
             h('span', { className: 'v' }, `${String(model.budget.used?.dayTokensUsed ?? 0)} / ${String(model.budget.limits?.dayTokens ?? '?')}`)))
         : null,
+      node !== null && node !== undefined && model.status === 'blocked'
+        ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'retry', 'data-orch-retry': 'blocked' },
+          h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, '受阻'),
+          h('div', { className: 'orch-note' }, node.blockedReason !== null && node.blockedReason !== undefined && typeof node.blockedReason.message === 'string'
+            ? node.blockedReason.message
+            : '节点受阻，可人工重试。'),
+          h('div', { style: { display: 'flex', gap: 6 } },
+            h('button', { type: 'button', className: 'orch-btn', 'data-orch-act': 'retry-node', onClick: () => { if (typeof onRetryNode === 'function') onRetryNode(model.id) } }, '重试')))
+        : null,
       nodeProposals.length > 0
         ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'proposals', 'data-orch-proposals': 'pending' },
           h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, `待确认变更（${nodeProposals.length}）`),
@@ -2112,7 +2122,7 @@ window.__ModuleLoader__.load({
         panel, panelHidden, selectedNode, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, inlineChat,
         target, nativeTarget, opening, error,
         sessions: sessionsService, SessionProvider, renderFactorySlot, panelRef,
-        onSetTab, onCollapse, onOpenChat, onApprovePlan, onRejectPlan, onProposalAction, onGateAction,
+        onSetTab, onCollapse, onOpenChat, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode,
       } = props
       const noSelection = panel.selectedNodeId === null
       const meta = selectedNode === null ? DEFAULT_KIND_META : kindMeta(selectedNode.kind)
@@ -2299,7 +2309,7 @@ window.__ModuleLoader__.load({
           role: 'tabpanel',
           id: 'orch-tabpanel-detail',
           'aria-labelledby': 'orch-tab-detail',
-        }, h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, onApprovePlan, onRejectPlan, onProposalAction, onGateAction }))
+        }, h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode }))
         : null
 
       return h('section', {
@@ -6221,6 +6231,19 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           : action === 'reject' ? '已驳回提议' : '已稍后处理（2h）')
       }, [data.project, data.proposals, silentRefresh, showToast])
 
+      /** P5-06：受阻节点人工重试（blocked → ready）。 */
+      const runRetryNode = React.useCallback(async (nodeId) => {
+        const project = data.project
+        if (project === null) return
+        const body = await postJson(API.retry, { projectId: project.id, nodeId })
+        if (body.ok !== true) {
+          showToast(errorText(body))
+          return
+        }
+        await silentRefresh()
+        showToast('已重试：等待引擎派发（引擎未运行请先点启动引擎）')
+      }, [data.project, silentRefresh, showToast])
+
       /** P4-05：影响门禁决策（批准 → 分支解阻并 stale 重排）。 */
       const runGateAction = React.useCallback(async (gateId, action) => {
         const project = data.project
@@ -6613,6 +6636,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             onRejectPlan: (reason) => { void runPlanAction('reject-plan', { reason }) },
             onProposalAction: (proposalId, action) => { void runProposalAction(proposalId, action) },
             onGateAction: (gateId, action) => { void runGateAction(gateId, action) },
+            onRetryNode: (nodeId) => { void runRetryNode(nodeId) },
             target: selectedTarget,
             nativeTarget: selectedNativeTarget,
             opening: selectedOpening ? panel.selectedNodeId : null,

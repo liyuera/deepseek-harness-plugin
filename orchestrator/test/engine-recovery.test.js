@@ -235,3 +235,32 @@ test('autoRetryOnLoad=true：interrupted 后自动回到 queued', async () => {
   assert.equal(result.interrupted.length, 1)
   assert.equal(store.getNode('p1', 't1').status, 'queued')
 })
+
+test('P5-06 孤儿节点：running 但无 attempt 记录 → blocked(interrupted)，不判 failed；幂等', async () => {
+  const store = await seededProject()
+  await store.putNode({
+    id: 't1', projectId: 'p1', parentId: 'root', kind: 'task', cat: 'api', name: 't1', status: 'running',
+    activeSessionId: 'session-x', lastAttemptId: 'attempt-lost',
+  })
+  const notices = []
+  const recovery = createRecovery({
+    store,
+    now: () => 5000,
+    sessionAlive: () => false,
+    notify: async (input) => { notices.push(input) },
+  })
+
+  const result = await recovery.reconcile({ projectId: 'p1' })
+  assert.equal(result.ok, true)
+  assert.equal(result.interrupted.length, 1)
+  assert.equal(result.interrupted[0].orphanNode, true)
+  const node = store.getNode('p1', 't1')
+  assert.equal(node.status, 'blocked')
+  assert.equal(node.blockedReason.code, 'interrupted')
+  assert.equal(node.status === 'failed', false)
+  assert.equal(notices[0].dedupeKey, 'blocked:t1:interrupted-orphan')
+
+  // 幂等：第二次对账不再处理（节点已 blocked）
+  const second = await recovery.reconcile({ projectId: 'p1' })
+  assert.equal(second.interrupted.length, 0)
+})

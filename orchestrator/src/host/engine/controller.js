@@ -283,6 +283,20 @@ export function createEngineController({
       }
       stopped.push(nodeId)
     }
+    // P5-06：防御性收口 —— dispatching 里没有、但持久化仍是 running/verifying 的孤儿节点
+    // （另一个进程的残留 / attempt 丢失）也按 stopped 置 blocked，避免永远“运行中”。
+    for (const node of store.listNodes(projectId)) {
+      if (node.kind !== 'task' && node.kind !== 'review') continue
+      if (node.status !== 'running' && node.status !== 'verifying') continue
+      if (stopped.includes(node.id)) continue
+      const event = node.status === 'running' ? 'block' : 'fail'
+      const blocked = await store.transition(projectId, node.id, {
+        to: 'blocked',
+        event,
+        reason: { code: 'stopped', message: '用户停止（孤儿节点收口）' },
+      })
+      if (blocked.ok === true) stopped.push(node.id)
+    }
     await store.updateProject(projectId, {
       status: 'paused',
       statusReason: { code: 'stopped', message: '用户停止', at: timestamp(), by: 'human' },

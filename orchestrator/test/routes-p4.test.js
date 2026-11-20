@@ -168,3 +168,20 @@ test('POST /gate：批准门禁 → 分支 stale、门禁 done；state 返回待
   const badAction = await handlers.gate({ body: { action: 'explode', projectId: 'p1', gateId } })
   assert.equal(badAction.status, 400)
 })
+
+
+test('POST /retry：blocked → ready；非 blocked 409；未知节点 404', async () => {
+  const { store } = await seeded()
+  const handlers = makeRouteHandlers({ store })
+  // 先把 t2 置 blocked
+  await store.transition('p1', 't2', { to: 'queued', event: 'dispatch' })
+  await store.transition('p1', 't2', { to: 'running', event: 'start' })
+  await store.transition('p1', 't2', { to: 'blocked', event: 'block', reason: { code: 'interrupted', message: 'x' } })
+  const retried = await handlers.retry({ body: { projectId: 'p1', nodeId: 't2' } })
+  assert.equal(retried.status, 200)
+  assert.equal(store.getNode('p1', 't2').status, 'ready')
+  const again = await handlers.retry({ body: { projectId: 'p1', nodeId: 't2' } })
+  assert.equal(again.status, 409)
+  const missing = await handlers.retry({ body: { projectId: 'p1', nodeId: 'nope' } })
+  assert.equal(missing.status, 404)
+})

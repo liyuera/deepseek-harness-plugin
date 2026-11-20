@@ -162,6 +162,7 @@ spec §11.16 的 `orchestrator:selection/panel/theme` CustomEvent **P1 未实现
 | `GET /api/orchestrator/impact` | `?projectId=&nodeId=&changeClass=` | 影响面预览（下游/上游/兄弟/原因/mode）+ 节点待确认提议 |
 | `POST /api/orchestrator/proposal` | `{action:'approve'|'reject'|'snooze',proposalId,expectedVersion?,reason?,until?}` | 提议决策；批准后执行传播（自动/人工门禁）；`stale-view`/`invalid-status` 409 |
 | `POST /api/orchestrator/gate` | `{action:'approve'|'reject',projectId,gateId}` | 影响门禁决策；批准后分支解阻 + stale 重排，驳回门禁取消 |
+| `POST /api/orchestrator/retry` | `{projectId,nodeId}` | 受阻节点人工重试（blocked→ready）；非 blocked 409 |
 
 ## 6. P3 接入点（P2 之后）
 

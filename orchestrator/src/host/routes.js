@@ -35,6 +35,7 @@
  *   GET  /api/orchestrator/impact?projectId=&nodeId=[&changeClass=] 影响面预览 + 待确认提议
  *   POST /api/orchestrator/proposal                body { action:'approve'|'reject'|'snooze', proposalId, ... }
  *   POST /api/orchestrator/gate                    body { action:'approve'|'reject', projectId, gateId }
+ *   POST /api/orchestrator/retry                   body { projectId, nodeId }（blocked→ready）
  *
  * `plan/draft` uses the injected `ensurePlanner` (a persisted project Session,
  * cwd=project directory, pinned workspace-write) and `promptSession`; it never
@@ -536,6 +537,31 @@ export function makeRouteHandlers({
     },
 
     /**
+     * 人工重试（P5-06）：blocked(interrupted/stopped/checks-failed) → ready，交给引擎重新派发。
+     * 不自动改项目状态；引擎未运行时由调用方提示用户先「启动引擎」。
+     *
+     * @param {{body?: object}} input
+     */
+    async retry({ body } = {}) {
+      const payload = isPlainObject(body) ? body : {}
+      const project = globalProject(payload.projectId)
+      if (project.error !== undefined) return project.error
+      if (!nonEmptyString(payload.nodeId)) return staticError(400, 'invalid-arguments', 'nodeId 必填')
+      const node = store.getNode(project.project.id, payload.nodeId)
+      if (node === undefined) return staticError(404, 'unknown-node', '节点不存在')
+      if (node.status !== 'blocked') return staticError(409, 'invalid-status', `节点状态 ${node.status} 不能重试`)
+      const transitioned = await store.transition(project.project.id, node.id, {
+        to: 'ready',
+        event: 'unblock',
+        expectedStatus: 'blocked',
+      })
+      if (transitioned.ok !== true) {
+        return staticError(409, typeof transitioned.code === 'string' ? transitioned.code : 'retry-failed', '重试失败')
+      }
+      return ok({ node: transitioned.node })
+    },
+
+    /**
      * 影响门禁决策（P4-05）：approve → 分支解阻并 stale 重排；reject → 门禁取消。
      *
      * @param {{body?: object}} input
@@ -879,6 +905,7 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
     ['/api/orchestrator/impact', ['GET'], 'impact'],
     ['/api/orchestrator/proposal', ['POST'], 'proposal'],
     ['/api/orchestrator/gate', ['POST'], 'gate'],
+    ['/api/orchestrator/retry', ['POST'], 'retry'],
   ]
   const registered = routeSpecs
     .filter(([path, methods, handlerName]) => registerRoute(path, methods, handlerName))

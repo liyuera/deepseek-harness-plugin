@@ -124,6 +124,40 @@ export function createRecovery({ store, now = Date.now, sessionAlive, notify, au
           }
         }
       }
+      // P5-06：孤儿节点对账 —— 节点停在 running/verifying，但没有任何未结束 attempt
+      // （进程在 attempt 落库前死亡、或存储写入丢失）。持久化里会永远“运行中”，
+      // 必须按 interrupted 收口，人工重试后才可恢复（不判 failed）。
+      const liveAttemptNodeIds = new Set(attempts.map((attempt) => attempt.nodeId))
+      for (const node of store.listNodes(projectId)) {
+        // 只有叶子执行节点会跑 attempt；phase/project 容器的 running 是进度态，不是孤儿。
+        if (node.kind !== 'task' && node.kind !== 'review') continue
+        if (node.status !== 'running' && node.status !== 'verifying') continue
+        if (liveAttemptNodeIds.has(node.id)) continue
+        const event = node.status === 'running' ? 'block' : 'fail'
+        const blocked = await store.transition(projectId, node.id, {
+          to: 'blocked',
+          event,
+          reason: { code: 'interrupted', message: '引擎重载/重启（无在途 attempt 记录）' },
+        })
+        result.interrupted.push({ attemptId: null, nodeId: node.id, blocked: blocked.ok === true, orphanNode: true })
+        await notifyFn({
+          projectId,
+          nodeId: node.id,
+          kind: 'blocked',
+          dedupeKey: `blocked:${node.id}:interrupted-orphan`,
+          message: `节点「${typeof node.name === 'string' ? node.name : node.id}」在引擎重启时中断（无 attempt 记录），等待人工重试`,
+        })
+        if (autoRetryOnLoad === true) {
+          const ready = await store.transition(projectId, node.id, {
+            to: 'ready', event: 'unblock', expectedStatus: 'blocked',
+          })
+          if (ready.ok) {
+            await store.transition(projectId, node.id, {
+              to: 'queued', event: 'dispatch', expectedStatus: 'ready',
+            })
+          }
+        }
+      }
       return result
     },
   }

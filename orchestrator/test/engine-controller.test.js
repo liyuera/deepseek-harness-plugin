@@ -222,3 +222,26 @@ test('snapshot：未知项目返回静态错误', async () => {
   const { controller } = harness(store)
   assert.equal(controller.snapshot({ projectId: 'nope' }).code, 'unknown-project')
 })
+
+test('stop 防御性收口：无 dispatching 记录的 running 孤儿节点也置 blocked(stopped)', async () => {
+  const store = await seeded('p1')
+  // 模拟另一个进程残留：节点 running 但引擎内存里没有 dispatching 条目
+  await store.transition('p1', 't1', { to: 'queued', event: 'dispatch' })
+  await store.transition('p1', 't1', { to: 'running', event: 'start' })
+  const controller = createEngineController({
+    store,
+    schedulerOf: () => createScheduler({ loadState: () => ({}), transition: () => ({ ok: true }) }),
+    runNode: async () => ({ ok: true }),
+    authorize: () => ({ ok: true }),
+    now: () => 1000,
+    setIntervalFn: () => ({ unref() {} }),
+    clearIntervalFn: () => {},
+  })
+  const result = await controller.stop({ projectId: 'p1', sessionId: 'd' })
+  assert.equal(result.ok, true)
+  const node = store.getNode('p1', 't1')
+  assert.equal(node.status, 'blocked')
+  assert.equal(node.blockedReason.code, 'stopped')
+  assert.equal(store.getProject('p1').status, 'paused')
+  controller.dispose()
+})
