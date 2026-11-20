@@ -228,6 +228,7 @@ export function makeRouteHandlers({
   propagationService,
   gateService,
   pubsub,
+  audit,
 } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeRouteHandlers({ store }) requires the opened project store')
@@ -359,6 +360,30 @@ export function makeRouteHandlers({
       },
     }
   }
+
+  /** P6-04：操作日志记录（永不抛出；失败不影响主流程）。 */
+  const recordAudit = (input) => {
+    if (audit === undefined || audit === null || typeof audit.record !== 'function') return
+    try { void audit.record(input) } catch { /* 日志失败不影响路由 */ }
+  }
+  const actorOf = (sessionId) => ({
+    kind: 'user',
+    ...(nonEmptyString(sessionId) ? { id: `session:${String(sessionId).slice(0, 12)}` } : {}),
+  })
+  /** 请求体摘录：只保留操作相关字段，避免把大对象/敏感值写进日志。 */
+  const summarizeBody = (body) => {
+    if (!isPlainObject(body)) return null
+    const pick = ['action', 'projectId', 'nodeId', 'gateId', 'proposalId', 'planVersion', 'requirement', 'reason', 'cwd', 'name']
+    const out = {}
+    for (const key of pick) {
+      const value = body[key]
+      if (value === undefined || value === null) continue
+      out[key] = typeof value === 'string' ? value.slice(0, 200) : value
+    }
+    if (isPlainObject(body.node)) out.node = { id: body.node.id, kind: body.node.kind, name: text20(body.node.name) }
+    return out
+  }
+  const text20 = (value) => (typeof value === 'string' && value !== '' ? value.slice(0, 80) : undefined)
 
   const api = {
     /** @param {{sessionId?: string, url: URL}} input */
@@ -863,6 +888,29 @@ export function makeRouteHandlers({
     },
   }
 
+  // P6-04：HTTP 写路由统一记录操作日志（source=http）；命令通道用下面 raw 表避免重复。
+  const AUDITED_ROUTES = ['project', 'node', 'sessionOpen', 'sessionEnsure', 'planDraft', 'action', 'engine', 'proposal', 'gate', 'retry']
+  const raw = {}
+  for (const name of AUDITED_ROUTES) {
+    if (typeof api[name] !== 'function') continue
+    raw[name] = api[name]
+    api[name] = async (input = {}) => {
+      const response = await raw[name](input)
+      let parsed
+      try { parsed = await response.clone().json() } catch { parsed = null }
+      const body = isPlainObject(input?.body) ? input.body : {}
+      recordAudit({
+        actor: actorOf(input?.sessionId),
+        source: 'http',
+        action: `${name}:${typeof body.action === 'string' ? body.action : 'invoke'}`,
+        projectId: typeof body.projectId === 'string' ? body.projectId : null,
+        detail: summarizeBody(body),
+        result: { ok: parsed?.ok === true, code: typeof parsed?.code === 'string' ? parsed.code : undefined },
+      })
+      return response
+    }
+  }
+
   /**
    * 统一命令通道（写操作）：客户端 POST `/command` 发布命令，结果通过订阅连接的
    * `command-result` 事件回传（响应只回 accepted，避免依赖请求-响应语义）。
@@ -878,20 +926,33 @@ export function makeRouteHandlers({
     if (clientId === '' || commandId === '') return staticError(400, 'invalid-arguments', 'clientId/commandId 必填')
     const type = typeof body.type === 'string' ? body.type : ''
     const dispatchTable = {
-      project: api.project,
-      node: api.node,
-      sessionOpen: api.sessionOpen,
-      sessionEnsure: api.sessionEnsure,
-      planDraft: api.planDraft,
-      action: api.action,
-      engine: api.engine,
-      proposal: api.proposal,
-      gate: api.gate,
-      retry: api.retry,
+      project: raw.project ?? api.project,
+      node: raw.node ?? api.node,
+      sessionOpen: raw.sessionOpen ?? api.sessionOpen,
+      sessionEnsure: raw.sessionEnsure ?? api.sessionEnsure,
+      planDraft: raw.planDraft ?? api.planDraft,
+      action: raw.action ?? api.action,
+      engine: raw.engine ?? api.engine,
+      proposal: raw.proposal ?? api.proposal,
+      gate: raw.gate ?? api.gate,
+      retry: raw.retry ?? api.retry,
+    }
+    const payload = isPlainObject(body.payload) ? body.payload : {}
+    // 画布人工按钮：只记日志（不改变宿主状态）。
+    if (type === 'ui-action') {
+      recordAudit({
+        actor: actorOf(sessionId),
+        source: 'ui',
+        action: `ui:${typeof payload.action === 'string' && payload.action !== '' ? payload.action : 'unknown'}`,
+        projectId: typeof payload.projectId === 'string' ? payload.projectId : null,
+        target: isPlainObject(payload.target) ? payload.target : null,
+        detail: isPlainObject(payload.detail) ? payload.detail : null,
+        result: { ok: true },
+      })
+      return ok({ commandId, recorded: true })
     }
     const handler = dispatchTable[type]
     if (typeof handler !== 'function') return staticError(400, 'invalid-command', `未知命令类型：${type}`)
-    const payload = isPlainObject(body.payload) ? body.payload : {}
     let response
     try {
       response = await handler({ sessionId, body: payload })
@@ -904,6 +965,14 @@ export function makeRouteHandlers({
     } catch {
       result = { ok: false, code: 'invalid-response', message: '命令结果不可解析' }
     }
+    recordAudit({
+      actor: actorOf(sessionId),
+      source: 'command',
+      action: `command:${type}:${typeof payload.action === 'string' ? payload.action : 'invoke'}`,
+      projectId: typeof payload.projectId === 'string' ? payload.projectId : null,
+      detail: summarizeBody(payload),
+      result: { ok: result?.ok === true, code: typeof result?.code === 'string' ? result.code : undefined },
+    })
     const delivered = pubsub.sendTo(clientId, { type: 'command-result', commandId, result })
     return ok({ commandId, delivered, ...(delivered ? {} : { result }) })
   }
@@ -1017,6 +1086,17 @@ export function makeRouteHandlers({
     })
   }
 
+  /** P6-04：读最近操作日志（项目/全局）。 */
+  api.auditRead = async ({ url } = {}) => {
+    if (audit === undefined || audit === null || typeof audit.list !== 'function') {
+      return staticError(503, 'audit-unavailable', '操作日志不可用')
+    }
+    const projectId = url?.searchParams?.get('projectId') ?? null
+    const limitParam = Number(url?.searchParams?.get('limit'))
+    const limit = Number.isInteger(limitParam) && limitParam > 0 ? Math.min(limitParam, 1000) : 200
+    return ok({ projectId, entries: audit.list(projectId, { limit }) })
+  }
+
   return api
 }
 
@@ -1082,7 +1162,7 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
       path,
       methods,
       requestBody: 'buffered',
-      fetch: (request) => dispatch(handler, request, { withBody: handlerName !== 'state' && handlerName !== 'projects' && handlerName !== 'snapshot' && handlerName !== 'impact' && handlerName !== 'subscribe' }),
+      fetch: (request) => dispatch(handler, request, { withBody: handlerName !== 'state' && handlerName !== 'projects' && handlerName !== 'snapshot' && handlerName !== 'impact' && handlerName !== 'subscribe' && handlerName !== 'auditRead' }),
     }
     try {
       disposers.push(register(route))
@@ -1110,6 +1190,7 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
     ['/api/orchestrator/retry', ['POST'], 'retry'],
     ['/api/orchestrator/subscribe', ['GET'], 'subscribe'],
     ['/api/orchestrator/command', ['POST'], 'command'],
+    ['/api/orchestrator/audit', ['GET'], 'auditRead'],
   ]
   const registered = routeSpecs
     .filter(([path, methods, handlerName]) => registerRoute(path, methods, handlerName))

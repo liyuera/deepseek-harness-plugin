@@ -1691,3 +1691,27 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 2. 调度器删除 `driver-leaf` 跳过逻辑；所有 ready 的 task 进入 worker 队列（受容量约束）。
 3. 设计/调研类任务继续由 `readOnly:true` + 空 `scope` 表达「只读、不写文件」，attempt prompt/验收按 P6-02 强制。
 4. 设计文档 §8.1/§8.2「orchestrator 叶子走驱动会话待办」标记为**被 P6-03 取代**；`orch_node complete` 仅保留给人工/外部产物提交。
+
+
+## P6-04 操作日志（审计）
+
+**目标**：所有改变插件状态的操作可追溯——自动执行、人工审核、agent 工具、画布人工按钮。
+
+### 记录点
+
+| 来源 | source | 类型文件 | 示例 action |
+| --- | --- | --- | --- |
+| 引擎自动执行（dispatch/transition/attempt/recovery） | `engine` | `engine.log` | `engine:transition`、`engine:putAttempt` |
+| 人工审核（批准/驳回计划、门禁、提议） | `command`（actor=user） | `human.log` | `command:action:approve-plan`、`command:gate:approve` |
+| agent 工具（`orch_*`）写库 | `tool` | `agent.log` | `tool:putNode` |
+| 画布人工按钮（顶栏/节点动作/筛选/小地图/布局…） | `ui` | `ui.log` | `ui:canvas:gridBtn`、`ui:canvas:node-action` |
+| 其余系统事件 | `system` | `system.log` | — |
+
+### 双写
+
+1. **存储表 `audit`**（domain v4，v1–v3 文件兼容）：每项目/全局各最多 2000 条，超出淘汰最旧；`GET /api/orchestrator/audit?projectId=&limit=` 读最近记录。`deleteProject` 级联删除该项目日志。
+2. **文件**：`<root>/<项目名安全化>-<projectId 前 12 位>/<YYYY-MM-DD>/<类型>.log`，每行一条 JSON（ts / actor / action / source / projectId / target / result / detail≤2000 字符）；无项目事件进 `_global/`。根目录默认 `~/.dsh/orchestrator/logs`，`DSH_ORCHESTRATOR_LOG_DIR` 覆盖。写入是异步旁路，失败不影响主流程（不阻塞命令响应）。
+
+### actor
+
+`{kind: 'user'|'agent'|'engine'|'system', id?, label?}`：人工操作带会话前缀（只留前 12 位）；工具调用为 agent；引擎为 engine。detail 不落凭据、完整会话 id 与大对象（有界 JSON）。

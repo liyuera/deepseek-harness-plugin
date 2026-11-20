@@ -250,6 +250,41 @@ export const PROPOSAL_TTL_MS = 24 * 60 * 60 * 1000
  * 提议记录（spec §9.5）。`pending/snoozed` 不淘汰；终态每项目有界保留。
  * patch 大小上限由工具层（P4-03）限制，这里只保证形状。
  */
+/** P6-04：操作日志（只追加；detail 由 audit.js 截断为有界 JSON）。 */
+export const AUDIT_ACTOR_KINDS = Object.freeze(['user', 'agent', 'engine', 'system'])
+export const AUDIT_SCHEMA = {
+  parse(value) {
+    if (!isObject(value)) return fail('invalid-audit', 'audit 必须是对象')
+    if (!nonEmpty(value.id)) return fail('invalid-audit', 'audit.id 必填')
+    if (!nonEmpty(value.action)) return fail('invalid-audit', 'audit.action 必填')
+    if (!nonEmpty(value.source)) return fail('invalid-audit', 'audit.source 必填')
+    const actor = isObject(value.actor) ? value.actor : null
+    if (actor === null || !AUDIT_ACTOR_KINDS.includes(actor.kind)) {
+      return fail('invalid-audit', `audit.actor.kind 必须是 ${AUDIT_ACTOR_KINDS.join('/')}`)
+    }
+    return {
+      ok: true,
+      value: {
+        id: value.id,
+        at: Number.isFinite(value.at) ? value.at : Date.now(),
+        actor: {
+          kind: actor.kind,
+          ...(nonEmpty(actor.id) ? { id: String(actor.id).slice(0, 200) } : {}),
+          ...(nonEmpty(actor.label) ? { label: String(actor.label).slice(0, 200) } : {}),
+        },
+        action: String(value.action).slice(0, 200),
+        source: String(value.source).slice(0, 100),
+        projectId: nonEmpty(value.projectId) ? value.projectId : null,
+        target: value.target === undefined ? null : value.target,
+        detail: value.detail === undefined ? null : value.detail,
+        result: isObject(value.result) && typeof value.result.ok === 'boolean'
+          ? { ok: value.result.ok, ...(nonEmpty(value.result.code) ? { code: String(value.result.code).slice(0, 100) } : {}) }
+          : { ok: true },
+      },
+    }
+  },
+}
+
 export const PROPOSAL_SCHEMA = {
   parse(value) {
     if (!isObject(value)) return fail('invalid-proposal', 'proposal 必须是对象')

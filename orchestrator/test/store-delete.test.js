@@ -46,7 +46,7 @@ test('deleteProject：级联删除本项目数据，不影响其它项目', asyn
   const store = await seeded()
   const removed = await store.deleteProject('p1')
   assert.equal(removed.ok, true)
-  assert.deepEqual(removed.removed, { nodes: 2, edges: 1, attempts: 1, notifications: 1, proposals: 1 })
+  assert.deepEqual(removed.removed, { nodes: 2, edges: 1, attempts: 1, notifications: 1, proposals: 1, audit: 0 })
   assert.equal(store.getProject('p1'), undefined)
   assert.equal(store.listNodes('p1').length, 0)
   assert.equal(store.listEdges('p1').length, 0)

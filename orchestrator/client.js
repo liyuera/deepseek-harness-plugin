@@ -186,6 +186,8 @@ window.__ModuleLoader__.load({
       proposal: '/api/orchestrator/proposal',
       gate: '/api/orchestrator/gate',
       retry: '/api/orchestrator/retry',
+      command: '/api/orchestrator/command',
+      audit: '/api/orchestrator/audit',
     }
     /** 列表/状态读取的 client 超时；`session/open` 要等宿主首轮（≤90s），用更长的。 */
     const REQUEST_TIMEOUT_MS = 20_000
@@ -374,6 +376,43 @@ window.__ModuleLoader__.load({
       }
       return resultPromise
     }
+    /**
+     * P6-04：上报一条画布人工操作（只记日志，不改变宿主状态）。
+     * 失败静默：日志不能影响 UI。
+     */
+    function reportUiAction(action, detail = null) {
+      const name = typeof action === 'string' ? action : ''
+      if (name === '') return
+      const commandId = newClientId()
+      const body = {
+        clientId: pubsubClient.clientId,
+        commandId,
+        type: 'ui-action',
+        sessionId: currentDriverSessionId() ?? undefined,
+        payload: {
+          action: name,
+          projectId: currentProjectIdForAudit(),
+          target: detail?.target ?? null,
+          detail: detail === null || detail === undefined ? null : detail,
+        },
+      }
+      try {
+        void requestJson(API.command, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify(body),
+        }, 4000).catch(() => undefined)
+      } catch {
+        /* 忽略 */
+      }
+    }
+
+    /** 由主面板注册：上报日志时带当前项目 id。 */
+    let currentProjectIdForAudit = () => null
+    function setAuditProjectId(projectId) {
+      currentProjectIdForAudit = () => (typeof projectId === 'string' && projectId !== '' ? projectId : null)
+    }
+
 
     // ───────────────────────── 节点元数据（照原型 KIND/TONE/STATUS）─────────────────────────
     // 颜色全部映射到 `--dsw-alias-*` 真 token（见 CSS 里的 --orch-* 变量）；原型字面值只作 fallback。
@@ -4241,6 +4280,12 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
        *
        * @param {string} text 用户可读提示
        */
+      /** P6-04：上报画布人工操作（opts.onUiAction → 主面板 → 宿主日志）。 */
+      function reportUiAction(action, detail) {
+        if (typeof opts.onUiAction !== 'function') return
+        try { opts.onUiAction(action, detail === undefined ? null : detail) } catch { /* 日志失败不影响 UI */ }
+      }
+
       function showOverlayNotice(text) {
         const message = String(text === null || text === undefined ? '' : text)
         if (message === '') return
@@ -4773,12 +4818,14 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         }
         const act = target.closest('[data-act]')
         if (act !== null) {
+          reportUiAction('canvas:node-action', { target: { kind: 'node', nodeId: act.dataset.id }, detail: { act: act.dataset.act } })
           select(act.dataset.id, act.dataset.act === 'chat' ? 'chat' : 'detail')
           return
         }
         const actionElement = target.closest('[data-action]')
         if (actionElement !== null) {
           const action = actionElement.dataset.action
+          reportUiAction(`canvas:${action}`, null)
           if (action === 'close-overlay') {
             if (typeof opts.onCloseOverlay === 'function') opts.onCloseOverlay()
             return
@@ -4798,6 +4845,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         }
         const button = target.closest('button')
         if (button !== null) {
+          if (button.id !== undefined && button.id !== '') reportUiAction(`canvas:${button.id}`, null)
           switch (button.id) {
             case 'gridBtn': toggleGrid(); return
             case 'depBtn': toggleDeps(); return
@@ -4818,18 +4866,23 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         }
         const minimapHit = target.closest('#minimap [data-node-id]')
         if (minimapHit !== null) {
+          reportUiAction('canvas:minimap-node', { target: { kind: 'node', nodeId: minimapHit.dataset.nodeId } })
           select(minimapHit.dataset.nodeId)
           return
         }
         const chip = target.closest('#filters [data-f]')
         if (chip !== null) {
+          reportUiAction('canvas:filter', { detail: { filter: chip.dataset.f } })
           filterMode = chip.dataset.f
           for (const entry of filterEls) entry.classList.toggle('on', entry === chip)
           applyFilter()
           return
         }
         const element = target.closest('.node')
-        if (element !== null) select(element.dataset.id)
+        if (element !== null) {
+          reportUiAction('canvas:select-node', { target: { kind: 'node', nodeId: element.dataset.id } })
+          select(element.dataset.id)
+        }
       }
 
       // 小地图：pointerdown/拖动导航（点选节点在 onRootClick 委托里）。
@@ -5309,7 +5362,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
     function PrototypeCanvasSurface(props) {
       const {
         data, selectedNodeId, panelVisible, apiRef,
-        onSelect, onOpenChat, onOpenDetail, onDeselect, onCloseOverlay, onRefresh, onNotice, onEngineAction,
+        onSelect, onOpenChat, onOpenDetail, onDeselect, onCloseOverlay, onRefresh, onNotice, onEngineAction, onUiAction,
       } = props
       const hostRef = React.useRef(null)
       const engineRef = React.useRef(null)
@@ -5335,6 +5388,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           onRefresh: () => { const callback = callbacksRef.current.onRefresh; if (typeof callback === 'function') callback() },
           // 画布内一切动作的可见反馈 → 主面板 light DOM toast（不依赖 shadow 层叠，一定可见）。
           onNotice: (text) => { const callback = callbacksRef.current.onNotice; if (typeof callback === 'function') callback(text) },
+          onUiAction: (action, detail) => { const callback = callbacksRef.current.onUiAction; if (typeof callback === 'function') callback(action, detail) },
           onEngineAction: (input) => {
             const callback = callbacksRef.current.onEngineAction
             return typeof callback === 'function' ? callback(input) : { ok: false, message: '执行引擎未装配' }
@@ -5993,6 +6047,9 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           fabRef.current?.focus?.()
         }
       }, [panelVisible])
+
+      // P6-04：画布按钮日志带上当前项目 id。
+      React.useEffect(() => { setAuditProjectId(selectedProjectId) }, [selectedProjectId])
 
       // 数据层（P6-01）：读写全部走订阅发布。
       //
@@ -6886,6 +6943,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
               onCloseOverlay: () => { exitToConversation() },
               onRefresh: refresh,
               onNotice: showToast,
+              onUiAction: (action, detail) => reportUiAction(action, detail ?? null),
               onEngineAction: runEngineAction,
             })
             : h(CanvasEmptyState, {

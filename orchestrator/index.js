@@ -35,6 +35,8 @@ import { makeRouteHandlers, registerChannelRoutes } from './src/host/routes.js'
 import { createNodeSessionService } from './src/host/sessions.js'
 import { createStore } from './src/host/store.js'
 import { createHub, withPubSub } from './src/host/pubsub.js'
+import { createAuditLog, withAuditStore } from './src/host/audit.js'
+import { createFileAudit } from './src/host/audit-files.js'
 import { createDriverEnsurer } from './src/host/driver.js'
 import { createProjectAgentService } from './src/host/project-agent.js'
 import { createHostEngine } from './src/host/engine/host-engine.js'
@@ -66,7 +68,19 @@ export function apply(ctx) {
         }
         // P6-01：写操作统一经 pub-sub 发布，客户端通过 SSE 订阅读取状态。
         const hub = createHub({ log: (message) => ctx.logger?.warn?.(message) })
-        const store = withPubSub(createStore(handle.domain), hub)
+        const rawStore = createStore(handle.domain)
+        const store = withPubSub(rawStore, hub)
+        // P6-04：操作日志（存储表 + 文件 `项目/日期/类型.log`）。
+        const fileAudit = createFileAudit({
+          ...(typeof process.env.DSH_ORCHESTRATOR_LOG_DIR === 'string' && process.env.DSH_ORCHESTRATOR_LOG_DIR !== ''
+            ? { root: process.env.DSH_ORCHESTRATOR_LOG_DIR }
+            : {}),
+          projectNameOf: (projectId) => rawStore.getProject(projectId)?.name,
+        })
+        const audit = createAuditLog({ store, fileLog: fileAudit })
+        // engine 的自动写库统一记为 engine 类型；tools 的写库记为 agent。
+        const engineStore = withAuditStore(store, audit, { actor: { kind: 'engine' }, source: 'engine' })
+        const toolStore = withAuditStore(store, audit, { actor: { kind: 'agent' }, source: 'tool' })
         const agents = readService(storageCtx, 'agents')
         // Do not cache optional services at cold-start: sessionController and
         // workspaceRegistry may become active after this plugin's fiber. Resolve
@@ -206,7 +220,7 @@ export function apply(ctx) {
           && typeof openSession === 'function'
           && typeof subagents.sendMessage === 'function') {
           try {
-            const hostEngine = createHostEngine({ store, agents, subagents, openSession, ensureDriver })
+            const hostEngine = createHostEngine({ store: engineStore, agents, subagents, openSession, ensureDriver })
             engineService = hostEngine.engineService
             disposeEngine = hostEngine.dispose
             // P5-01：插件重载/应用重启后自动恢复 running 项目（失败只 warn，不拖挂 apply）。
@@ -228,7 +242,7 @@ export function apply(ctx) {
         // P4-03：提议服务同时供工具（orch_propose）与路由（影响卡决策）使用。
         const proposalService = createProposalService({ store })
         const propagationService = createPropagationService({ store })
-        const definitions = makeToolDefinitions({ store, workspaceOf, planService, proposalService })
+        const definitions = makeToolDefinitions({ store: toolStore, workspaceOf, planService, proposalService })
         for (const definition of definitions) {
           try {
             storageCtx.tools.register(definition)
@@ -252,6 +266,7 @@ export function apply(ctx) {
           propagationService,
           gateService: propagationService,
           pubsub: hub,
+          audit,
         })
         const connection = readService(storageCtx, 'connection')
         let disposeRoutes

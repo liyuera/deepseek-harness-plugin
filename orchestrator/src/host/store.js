@@ -1,6 +1,7 @@
 /** storageDomain 适配 + 写队列 + 项目/节点/边/attempt/通知 CRUD（唯一 writer；不 import @deepseek-ai/*）。 */
 import {
   ATTEMPT_SCHEMA,
+  AUDIT_SCHEMA,
   EDGE_SCHEMA,
   NODE_SCHEMA,
   NOTIFICATION_SCHEMA,
@@ -16,6 +17,8 @@ export const ATTEMPT_FULL_KEEP = 5
 export const NOTIFICATION_LIMIT = 2000
 /** 每项目保留的终态提议条数（spec §12.1；pending/snoozed 不淘汰）。 */
 export const PROPOSAL_TERMINAL_KEEP = 500
+/** P6-04：操作日志保留条数（每项目/全局各一份上限，超出淘汰最旧）。 */
+export const AUDIT_LIMIT = 2000
 /** 摘要化后 result.summary 的最大字符数（spec §5.5：结果摘要 ≤4000 字）。 */
 export const RESULT_SUMMARY_MAX = 4000
 /** 摘要化后 result.changedFiles 的最大条数（有界保留，避免摘要仍无界）。 */
@@ -25,6 +28,7 @@ const nodeKey = (projectId, nodeId) => `${projectId}/${nodeId}`
 const edgeKey = (projectId, edgeId) => `${projectId}/${edgeId}`
 const attemptKey = (projectId, nodeId, attemptNo) => `${projectId}/${nodeId}/${attemptNo}`
 const notificationKey = (projectId, dedupeKey) => `${projectId}/${dedupeKey}`
+const auditKey = (scope, at, seq) => `${scope}/${String(at).padStart(15, '0')}-${String(seq).padStart(6, '0')}`
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const fail = (code, message) => ({ ok: false, code, message })
 const storageFailed = (error) => fail(
@@ -67,6 +71,9 @@ export function createStore(domain, options = {}) {
   const attempts = domain.table('attempts')
   const notifications = domain.table('notifications')
   const proposals = domain.table('proposals')
+  // P6-04：v4 新表；v1–v3 文件打开时 backend 初始化为空表。
+  const audit = domain.table('audit')
+  let auditSeq = 0
   // meta 表在真实 storageDomain 里可能尚未注册（table('meta') 会 throw）。
   // write:seq 只是观测用序号：meta 不可用则整体跳过，store 其余功能不受影响。
   let meta = null
@@ -252,12 +259,14 @@ export function createStore(domain, options = {}) {
       const attemptKeys = [...attempts.entries()].filter(([, value]) => value.projectId === projectId).map(([key]) => key)
       const notificationKeys = [...notifications.keys()].filter((key) => String(key).startsWith(`${projectId}/`))
       const proposalKeys = [...proposals.entries()].filter(([, value]) => value.projectId === projectId).map(([key]) => key)
+      const auditKeys = [...audit.entries()].filter(([, value]) => value.projectId === projectId).map(([key]) => key)
       try {
         for (const key of nodeKeys) await nodes.delete(key)
         for (const key of edgeKeys) await edges.delete(key)
         for (const key of attemptKeys) await attempts.delete(key)
         for (const key of notificationKeys) await notifications.delete(key)
         for (const key of proposalKeys) await proposals.delete(key)
+        for (const key of auditKeys) await audit.delete(key)
         await projects.delete(projectId)
       } catch (error) {
         return storageFailed(error)
@@ -271,6 +280,7 @@ export function createStore(domain, options = {}) {
           attempts: attemptKeys.length,
           notifications: notificationKeys.length,
           proposals: proposalKeys.length,
+          audit: auditKeys.length,
         },
       }
     })
@@ -655,6 +665,53 @@ export function createStore(domain, options = {}) {
     })
   }
 
+  const auditLimit = Number.isInteger(options?.auditLimit) && options.auditLimit > 0 ? options.auditLimit : AUDIT_LIMIT
+
+  /**
+   * P6-04 追加一条操作日志；scope = projectId 或 'global'。
+   * 读-写都在写队列里，超出上限按 key（时间序）淘汰最旧。
+   */
+  async function appendAudit(input) {
+    const record = {
+      id: typeof input?.id === 'string' && input.id !== '' ? input.id : `audit-${Date.now().toString(36)}-${(auditSeq += 1)}`,
+      at: Number.isFinite(input?.at) ? input.at : Date.now(),
+      actor: input?.actor,
+      action: input?.action,
+      source: input?.source,
+      projectId: typeof input?.projectId === 'string' && input.projectId !== '' ? input.projectId : null,
+      target: input?.target,
+      detail: input?.detail,
+      result: input?.result,
+    }
+    const parsed = AUDIT_SCHEMA.parse(record)
+    if (!parsed.ok) return parsed
+    return withWrite(async () => {
+      const scope = record.projectId === null ? 'global' : record.projectId
+      const key = auditKey(scope, record.at, auditSeq += 1)
+      try { await audit.put(key, parsed.value) } catch (error) { return storageFailed(error) }
+      const all = rows(audit).filter(([entryKey]) => String(entryKey).startsWith(`${scope}/`))
+      if (all.length > auditLimit) {
+        all.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        for (const [oldKey] of all.slice(0, all.length - auditLimit)) {
+          try { await audit.delete(oldKey) } catch (error) { return storageFailed(error) }
+        }
+      }
+      await bumpWriteSeq()
+      return { ok: true, record: parsed.value }
+    })
+  }
+
+  /** 最近操作日志（项目 + 该项目的全局事件不混入）；按时间倒序。 */
+  function listAudit(projectId, { limit = 200 } = {}) {
+    const scope = typeof projectId === 'string' && projectId !== '' ? projectId : null
+    const prefix = scope === null ? 'global/' : `${scope}/`
+    const entries = rows(audit)
+      .filter(([key, value]) => String(key).startsWith(prefix) && (scope === null ? value.projectId === null : value.projectId === scope))
+      .sort(([left], [right]) => (left < right ? 1 : left > right ? -1 : 0))
+    const size = Number.isInteger(limit) && limit > 0 ? Math.min(limit, auditLimit) : 200
+    return entries.slice(0, size).map(([, value]) => value)
+  }
+
   return {
     openProject, updateProject, mutateProject, listProjects, getProject,
     putNode, getNode, listNodes, deleteNode,
@@ -662,6 +719,7 @@ export function createStore(domain, options = {}) {
     putAttempt, getAttempt, listAttempts, getActiveAttemptBySession, setAttemptClaim,
     putNotification, getNotification, listNotifications, ackNotification,
     putProposal, getProposal, listProposals, deleteProject,
+    appendAudit, listAudit,
     transition,
     health: () => ({
       openedAt,
@@ -670,6 +728,7 @@ export function createStore(domain, options = {}) {
       attempts: rows(attempts).length,
       notifications: rows(notifications).length,
       proposals: rows(proposals).length,
+      audit: rows(audit).length,
     }),
   }
 }

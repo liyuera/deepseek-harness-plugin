@@ -210,15 +210,15 @@ const spec = buildDomainSpec({ z, defineDomain, schemas })
 
 check('domain spec: name/version/tables', () => {
   assert.equal(spec.name, 'orchestrator')
-  assert.equal(spec.version, 3)
-  assert.deepEqual(Object.keys(spec.tables).sort(), ['attempts', 'edges', 'meta', 'nodes', 'notifications', 'projects', 'proposals'])
+  assert.equal(spec.version, 4)
+  assert.deepEqual(Object.keys(spec.tables).sort(), ['attempts', 'audit', 'edges', 'meta', 'nodes', 'notifications', 'projects', 'proposals'])
   for (const name of Object.keys(spec.tables)) {
     assert.equal(typeof spec.tables[name].valueSchema?.parse, 'function', `${name}.valueSchema.parse must exist`)
   }
 })
 
-check('domain spec accepts v1/v2 files (compatibleVersions)', () => {
-  assert.deepEqual([...(spec.compatibleVersions ?? [])], [1, 2])
+check('domain spec accepts v1/v2/v3 files (compatibleVersions)', () => {
+  assert.deepEqual([...(spec.compatibleVersions ?? [])], [1, 2, 3])
 })
 
 check('defineDomain accepts the spec', () => {
