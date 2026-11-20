@@ -29,7 +29,7 @@ export const CANVAS_RUN_STATES = Object.freeze(['live', 'idle', 'paused', 'stopp
  */
 export function nextCanvasRunState(state, action) {
   const current = state === 'paused' || state === 'stopped' || state === 'idle' ? state : 'live'
-  const liveChip = { label: '运行中', tone: '', title: '执行引擎运行中（2s tick）' }
+  const liveChip = { label: '运行中', tone: 'ok', title: '执行引擎运行中（2s tick）' }
   const idleChip = { label: '待启动', tone: 'warn', title: '引擎未启动：点「启动引擎」开始派发' }
   const pausedChip = { label: '已暂停', tone: 'warn', title: '已暂停派发：已开始的 turn 会继续到结束' }
   const stoppedChip = { label: '已停止', tone: 'danger', title: '已停止：在途 turn 已中止，可恢复' }

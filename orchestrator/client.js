@@ -1656,7 +1656,7 @@ window.__ModuleLoader__.load({
      */
     function nextCanvasRunState(state, action) {
         const current = state === 'paused' || state === 'stopped' || state === 'idle' ? state : 'live'
-        const liveChip = { label: '运行中', tone: '', title: '执行引擎运行中（2s tick）' }
+        const liveChip = { label: '运行中', tone: 'ok', title: '执行引擎运行中（2s tick）' }
         const idleChip = { label: '待启动', tone: 'warn', title: '引擎未启动：点「启动引擎」开始派发' }
         const pausedChip = { label: '已暂停', tone: 'warn', title: '已暂停派发：已开始的 turn 会继续到结束' }
         const stoppedChip = { label: '已停止', tone: 'danger', title: '已停止：在途 turn 已中止，可恢复' }
@@ -2622,6 +2622,9 @@ svg{display:block;flex:none}
 .project-card .pname{font-size:13px;font-weight:650;color:var(--text)}
 .modechip{font-size:10px;padding:1px 7px;border-radius:20px;background:var(--accent-soft);color:var(--accent);font-weight:600;display:flex;align-items:center;gap:4px}
 .modechip .live{width:5px;height:5px;border-radius:50%;background:var(--accent);animation:pulse 1.8s infinite}
+/* P5-07：运行态色板与总览卡统一（运行中=green，待启动/已暂停=amber，已停止=red）。 */
+.modechip.ok{background:var(--green-soft);color:var(--green)}
+.modechip.ok .live{background:var(--green)}
 /* Task 6d：暂停/停止的可见状态（原型没有这两个状态，扩自同一套状态色板）。 */
 .modechip.warn{background:var(--amber-soft);color:var(--amber)}
 .modechip.warn .live{background:var(--amber);animation:none}
@@ -4042,6 +4045,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         dot.className = 'live'
         modeChipEl.appendChild(dot)
         modeChipEl.appendChild(document.createTextNode(chip.label))
+        modeChipEl.classList.toggle('ok', chip.tone === 'ok')
         modeChipEl.classList.toggle('warn', chip.tone === 'warn')
         modeChipEl.classList.toggle('danger', chip.tone === 'danger')
         modeChipEl.title = chip.title
@@ -5332,7 +5336,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       'awaiting-approval': { key: 'hub.status.awaitingApproval', tone: 'amber' },
       running: { key: 'hub.status.running', tone: 'green' },
       idle: { key: 'hub.status.idle', tone: 'amber' },
-      paused: { key: 'hub.status.paused', tone: 'slate' },
+      paused: { key: 'hub.status.paused', tone: 'amber' },
       stopped: { key: 'hub.status.stopped', tone: 'red' },
       done: { key: 'hub.status.done', tone: 'accent' },
     })

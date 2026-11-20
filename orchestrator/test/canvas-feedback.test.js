@@ -107,7 +107,7 @@ test('运行态：暂停 →「已暂停」+ toast，再点恢复；停止 →�
   assert.equal(baseline.state, 'live')
   assert.equal(baseline.changed, false)
   assert.equal(baseline.modechip.label, '运行中', 'P3-14 基线是引擎运行态')
-  assert.equal(baseline.modechip.tone, '')
+  assert.equal(baseline.modechip.tone, 'ok')
   assert.equal(baseline.notice, '', '未知动作不该弹提示')
 
   const paused = nextCanvasRunState('live', 'pause')
@@ -121,7 +121,7 @@ test('运行态：暂停 →「已暂停」+ toast，再点恢复；停止 →�
   const resumed = nextCanvasRunState('paused', 'pause')
   assert.deepEqual(
     { state: resumed.state, label: resumed.modechip.label, tone: resumed.modechip.tone },
-    { state: 'live', label: '运行中', tone: '' },
+    { state: 'live', label: '运行中', tone: 'ok' },
   )
   assert.match(resumed.notice, /已恢复/)
 
