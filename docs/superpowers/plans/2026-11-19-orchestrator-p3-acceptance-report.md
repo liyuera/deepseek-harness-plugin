@@ -153,3 +153,23 @@
 **已知仍未覆盖**：
 - `readonly-violation` 仅有单测；本项目的只读任务（spec/contract/review）实跑均未写文件，未触发违规。
 - attempt turn 失败（子代理崩溃）只能靠 10 分钟 claim 超时兜底，真机曾出现一次 7 分钟空转后自动重试成功。
+
+
+## 3.7 计划 v2：评审发现修复（2026-11-21 01:58–02:03，同一项目 + 真实引擎）
+
+**输入**：§3.6 的评审节点 `review-acceptance` 给出两个非阻塞发现：`index.html` 用 classic script 加载 ESM、
+新建笔记没有标签入口。主会话用 `orch_plan(merge)` 追加 **计划 v2**（1 个阶段 + 3 个节点 + 新的
+`sys:plan-approval-v2` 门禁），验证「评审发现 → 新计划 → 再审批 → 再执行」闭环。
+
+| 环节 | 结果 | 证据 |
+| --- | --- | --- |
+| `orch_plan` merge 追加计划 | ✅ | `planVersion=2`、`awaiting-approval`、门禁 `sys:plan-approval-v2`；旧门禁 v1 自动 `cancelled`；新节点初始 `draft` |
+| 人工再审批 | ✅ | 画布点门禁 v2 → 详情 → 批准计划；`approvedPlanVersion=2`，项目回 `running` |
+| 引擎续跑新任务 | ✅ | `t-module`（ESM 加载）→ `t-tag-input`（标签输入，依赖前者的 index.html 写范围）→ `review-fix` 复核，**3/3 done**；根节点再次聚合 `done` |
+| 产物 | ✅ | `index.html` 改 `type="module"` + 新增 `#note-tags`；`app.js` 增 `parseTags`、`addNote(notes, text, tags)`、`bindApp` 读标签；`app.test.mjs` 11 → **17 例** |
+| 测试 | ✅ | `node --test examples/quick-notes/app.test.mjs` → tests 17 / pass 17 / fail 0 |
+| 浏览器真机验证 | ✅ | `python3 -m http.server 8137` + 沙箱 Chrome：页面加载无 SyntaxError；输入「买牛奶」+ 标签「生活, 购物」→ 列表出现、标签下拉重建出「生活/购物」、`localStorage` 存 v2 `{title,content,tags}`；搜索「不存在」→「没有匹配的笔记」；清除筛选 → 恢复；标签筛「购物」→ 命中 |
+| 沙箱内其余验证 | ✅ | `file://` 打开会被模块 CORS 拦（已写入示例 README：用静态服务器）；review 节点复核通过、无越界 |
+
+**结论**：真实引擎的第二轮增量计划（含新门禁、依赖链、并行/串行写范围约束）全链路可用；
+评审问题由引擎自己修复——「评审 → 计划 → 审批 → 执行」闭环成立。

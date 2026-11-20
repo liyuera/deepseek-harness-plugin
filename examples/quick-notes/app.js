@@ -35,10 +35,23 @@ export function saveNotes(storage, notes) {
   storage.setItem(STORAGE_KEY, JSON.stringify(normalized))
 }
 
-export function addNote(notes, text) {
+// 标签输入解析：逗号分隔（兼容中文逗号），逐项 trim、丢弃空项、按首次出现去重。
+// 非字符串/非数组输入（undefined、数字等）降级为空数组，保证 tags 字段始终是字符串数组。
+export function parseTags(input) {
+  const parts = Array.isArray(input) ? input : typeof input === 'string' ? input.split(/[,，]/) : []
+  const tags = []
+  for (const value of parts) {
+    const tag = typeof value === 'string' ? value.trim() : ''
+    if (tag !== '' && !tags.includes(tag)) tags.push(tag)
+  }
+  return tags
+}
+
+// addNote：text 为空不新增；tags 可空，可直接传表单里的逗号分隔文本（也兼容字符串数组）。
+export function addNote(notes, text, tags = '') {
   const value = typeof text === 'string' ? text.trim() : ''
   if (value === '') return notes
-  return [...notes, { title: value, content: value, tags: [] }]
+  return [...notes, { title: value, content: value, tags: parseTags(tags) }]
 }
 
 // ---- 检索核心（纯函数）：不改入参、返回新数组/新对象，便于单测直接覆盖。----
@@ -111,6 +124,7 @@ const canListen = (value) => isElement(value) && typeof value.addEventListener =
 export function bindApp(document, storage) {
   const form = document.getElementById('note-form')
   const input = document.getElementById('note-input')
+  const tagInput = document.getElementById('note-tags')
   const list = document.getElementById('note-list')
   const searchInput = document.getElementById('search-input')
   const tagFilter = document.getElementById('tag-filter')
@@ -166,11 +180,12 @@ export function bindApp(document, storage) {
   if (canListen(form)) {
     form.addEventListener('submit', (event) => {
       if (event !== null && typeof event === 'object' && typeof event.preventDefault === 'function') event.preventDefault()
-      const next = addNote(notes, isElement(input) ? input.value : '')
+      const next = addNote(notes, isElement(input) ? input.value : '', isElement(tagInput) ? tagInput.value : '')
       if (next === notes) return
       notes = next
       saveNotes(storage, notes)
       if (isElement(input)) input.value = ''
+      if (isElement(tagInput)) tagInput.value = ''
       syncTagOptions()
       render()
     })

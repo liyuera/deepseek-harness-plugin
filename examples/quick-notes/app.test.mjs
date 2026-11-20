@@ -1,12 +1,53 @@
-// quick-notes 的最小验收：load/save/add 纯函数行为（Note v2 模型）+ 搜索/标签筛选/清除/旧数据迁移。
+// quick-notes 的最小验收：load/save/add 纯函数行为（Note v2 模型）+ 搜索/标签筛选/清除/旧数据迁移，
+// 以及“新增笔记可输入标签并写入 tags”的表单接线（假 DOM 驱动 bindApp）。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { addNote, clearFilters, collectTags, filterNotes, loadNotes, saveNotes } from './app.js'
+import { readFileSync } from 'node:fs'
+import { addNote, bindApp, clearFilters, collectTags, filterNotes, loadNotes, parseTags, saveNotes } from './app.js'
 
 const memory = () => {
   const data = new Map()
   return { getItem: (key) => (data.has(key) ? data.get(key) : null), setItem: (key, value) => data.set(key, value) }
 }
+
+// 假 DOM 元素：只实现 bindApp 用到的最小接口（value / textContent / appendChild / addEventListener），
+// textContent 置空时同步清空子节点，模拟真实 DOM 的“先清空再重建”。
+const createElement = (tagName = 'div') => {
+  const element = {
+    tagName,
+    value: '',
+    children: [],
+    className: '',
+    listeners: {},
+    _text: '',
+    addEventListener(type, handler) {
+      if (!element.listeners[type]) element.listeners[type] = []
+      element.listeners[type].push(handler)
+    },
+    appendChild(child) {
+      element.children.push(child)
+      return child
+    },
+    // 触发已注册监听器；event 由调用方按需传入（如 submit 的 preventDefault、change 的 target）。
+    fire(type, event = { target: element }) {
+      for (const handler of element.listeners[type] || []) handler(event)
+    },
+    get textContent() {
+      return element._text
+    },
+    set textContent(value) {
+      element._text = String(value)
+      if (element._text === '') element.children.length = 0
+    },
+  }
+  return element
+}
+
+// 组装 bindApp 需要的 document：按 id 取元素，createElement 用于 render/syncTagOptions 创建节点。
+const fakeDocument = (elements) => ({
+  getElementById: (id) => elements[id] ?? null,
+  createElement,
+})
 
 // Note v2 完整对象：{ title, content, tags }
 const note = (title, content = title, tags = []) => ({ title, content, tags })
@@ -22,6 +63,53 @@ test('addNote：空/空白不新增，正常文本追加为完整 Note v2 对象
   assert.deepEqual(addNote([], '  '), [])
   assert.deepEqual(addNote([], ' 买牛奶 '), [note('买牛奶')])
   assert.deepEqual(addNote([note('a')], 'b'), [note('a'), note('b')])
+})
+
+test('parseTags：逗号拆分、trim、去空、去重，非字符串输入降级为空数组', () => {
+  // 英文逗号与中文逗号都能拆
+  assert.deepEqual(parseTags('生活, 技术，学习'), ['生活', '技术', '学习'])
+  // 空项、纯空白项丢弃；重复标签按首次出现去重
+  assert.deepEqual(parseTags(' 生活 , , 生活 , 技术 '), ['生活', '技术'])
+  // 空输入 / 只有分隔符 / 非字符串、非数组输入 → []
+  assert.deepEqual(parseTags(''), [])
+  assert.deepEqual(parseTags(' , ， '), [])
+  for (const value of [undefined, null, 0, 42, {}, true]) assert.deepEqual(parseTags(value), [])
+  // 数组输入同样归一：去空白、丢非字符串与空串、去重
+  assert.deepEqual(parseTags([' 技术 ', '', '技术', 1, null, '生活']), ['技术', '生活'])
+  // 每次返回新数组，可安全修改
+  assert.notEqual(parseTags('生活'), parseTags('生活'))
+})
+
+test('addNote：tags 来自输入并按逗号拆分/trim/去空/去重，可空且不覆盖既有笔记', () => {
+  // 不传 tags / 空字符串 / 纯空白 → tags 为 []
+  assert.deepEqual(addNote([], '买牛奶'), [note('买牛奶')])
+  assert.deepEqual(addNote([], '买牛奶', ''), [note('买牛奶')])
+  assert.deepEqual(addNote([], '买牛奶', '   '), [note('买牛奶')])
+  // 逗号分隔输入（含中文逗号、两端空白、空项、重复项）
+  assert.deepEqual(addNote([], '买牛奶', ' 生活 , 技术，生活 ,, '), [note('买牛奶', '买牛奶', ['生活', '技术'])])
+  // 追加时既有笔记与其标签保持不变
+  assert.deepEqual(addNote([note('a', 'a', ['旧'])], 'b', '新'), [note('a', 'a', ['旧']), note('b', 'b', ['新'])])
+  // 文本为空时即使带了标签也不新增
+  assert.deepEqual(addNote([], '   ', '生活'), [])
+})
+
+test('带标签新增的笔记可持久化、被标签筛选命中并进入标签集合', () => {
+  const storage = memory()
+  let notes = loadNotes(storage)
+  notes = addNote(notes, '买牛奶', '生活, 采购')
+  notes = addNote(notes, 'TypeScript 笔记', '技术，学习')
+  assert.deepEqual(notes[0].tags, ['生活', '采购'])
+  assert.deepEqual(notes[1].tags, ['技术', '学习'])
+
+  // 落盘再读回：新写入的 tags 不丢失
+  saveNotes(storage, notes)
+  const reloaded = loadNotes(storage)
+  assert.deepEqual(reloaded, notes)
+  assert.deepEqual(collectTags(reloaded), ['生活', '采购', '技术', '学习'])
+
+  // 新标签立即可用于筛选，并与搜索按 AND 组合
+  assert.deepEqual(filterNotes(reloaded, { tag: '采购' }), [reloaded[0]])
+  assert.deepEqual(filterNotes(reloaded, { query: 'typescript', tag: '学习' }), [reloaded[1]])
 })
 
 test('load/save：v2 往返一致、旧格式字符串归一、坏数据降级为空', () => {
@@ -181,4 +269,74 @@ test('collectTags：按首次出现顺序去重、丢弃空白标签、非数组
   for (const tag of collectTags(notes)) {
     assert.ok(filterNotes(notes, { tag }).length >= 1)
   }
+})
+
+// ---- 表单接线：index.html 的标签输入框 → addNote → 存储 / 标签筛选 ----
+
+test('index.html：新增表单内存在可空的标签输入框', () => {
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8')
+  const form = (html.match(/<form id="note-form">[\s\S]*?<\/form>/) || [])[0] || ''
+  assert.match(form, /id="note-input"/)
+  const tagInput = form.match(/<input[^>]*id="note-tags"[^>]*>/)
+  assert.ok(tagInput, '表单内应有 id="note-tags" 的输入框')
+  // 标签不是必填项：可空
+  assert.doesNotMatch(tagInput[0], /\brequired\b/)
+})
+
+test('bindApp：提交表单时把标签输入写入 tags，并清空输入、刷新标签选项', () => {
+  const storage = memory()
+  const elements = {
+    'note-form': createElement('form'),
+    'note-input': createElement('input'),
+    'note-tags': createElement('input'),
+    'note-list': createElement('ul'),
+    'search-input': createElement('input'),
+    'tag-filter': createElement('select'),
+    'clear-filters': createElement('button'),
+  }
+  bindApp(fakeDocument(elements), storage)
+
+  // 初始空状态：只有“全部标签”一个选项
+  assert.deepEqual(loadNotes(storage), [])
+  assert.deepEqual(elements['tag-filter'].children.map((option) => option.value), [''])
+
+  elements['note-input'].value = '买牛奶'
+  elements['note-tags'].value = ' 生活 , 采购，生活 '
+  elements['note-form'].fire('submit', { preventDefault() {} })
+
+  // 标签按逗号拆分/trim/去重后写入存储
+  assert.deepEqual(loadNotes(storage), [note('买牛奶', '买牛奶', ['生活', '采购'])])
+  // 两个输入框提交后清空
+  assert.equal(elements['note-input'].value, '')
+  assert.equal(elements['note-tags'].value, '')
+  // 标签下拉跟随新笔记重建
+  assert.deepEqual(elements['tag-filter'].children.map((option) => option.value), ['', '生活', '采购'])
+  assert.deepEqual(elements['note-list'].children.map((item) => item.textContent), ['买牛奶'])
+
+  // 标签留空也能新增（可空），tags 为 []
+  elements['note-input'].value = '无标签笔记'
+  elements['note-form'].fire('submit', { preventDefault() {} })
+  assert.deepEqual(loadNotes(storage).at(-1), note('无标签笔记'))
+  assert.deepEqual(elements['note-list'].children.map((item) => item.textContent), ['买牛奶', '无标签笔记'])
+
+  // 新写入的标签可立即筛选命中（不再只命中存量数据）
+  elements['tag-filter'].value = '采购'
+  elements['tag-filter'].fire('change', { target: { value: '采购' } })
+  assert.deepEqual(elements['note-list'].children.map((item) => item.textContent), ['买牛奶'])
+})
+
+test('bindApp：页面缺少标签输入框时静默降级，仍可用空 tags 新增', () => {
+  const storage = memory()
+  const elements = {
+    'note-form': createElement('form'),
+    'note-input': createElement('input'),
+    'note-list': createElement('ul'),
+    'search-input': createElement('input'),
+    'tag-filter': createElement('select'),
+    'clear-filters': createElement('button'),
+  }
+  bindApp(fakeDocument(elements), storage)
+  elements['note-input'].value = '旧页面笔记'
+  elements['note-form'].fire('submit', { preventDefault() {} })
+  assert.deepEqual(loadNotes(storage), [note('旧页面笔记')])
 })

@@ -4,7 +4,11 @@
 <body>
   <main>
     <h1>Quick Notes</h1>
-    <form id="note-form"><input id="note-input" placeholder="写一条笔记…" autocomplete="off"><button type="submit">添加</button></form>
+    <form id="note-form">
+      <input id="note-input" placeholder="写一条笔记…" autocomplete="off">
+      <input id="note-tags" placeholder="标签，逗号分隔（可空）" autocomplete="off" aria-label="标签（逗号分隔，可空）">
+      <button type="submit">添加</button>
+    </form>
     <div class="filters" role="search" aria-label="筛选笔记">
       <label for="search-input">搜索</label>
       <input id="search-input" type="search" placeholder="搜索笔记…" autocomplete="off">
@@ -14,6 +18,6 @@
     </div>
     <ul id="note-list"></ul>
   </main>
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>
