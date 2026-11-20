@@ -2621,26 +2621,36 @@ svg{display:block;flex:none}
 .stage::before{top:0;height:108px;background:linear-gradient(var(--bg-canvas),transparent)}
 .stage::after{bottom:0;height:156px;background:linear-gradient(transparent,var(--bg-canvas))}
 .float{position:absolute;z-index:30;pointer-events:auto;-webkit-app-region:no-drag}
-/* v0.5：awaiting-human 强提醒——画布顶栏中央，role=alert，折叠子树也计入 */
+/* v0.5：awaiting-human 强提醒——画布顶栏中央，role=alert，折叠子树也计入。
+   P2.7 样式修复：横幅与面板一致用「圆点徽标 + 常规文字 + 链接式动作」，
+   不再整段红色加粗，避免和错误态混淆。 */
 .human-banner{left:50%;top:64px;transform:translateX(-50%);display:flex;align-items:center;gap:8px;
-  padding:7px 12px;border-radius:10px;border:1px solid color-mix(in srgb,var(--red) 52%,var(--border));
-  background:color-mix(in srgb,var(--red-soft) 78%,var(--card));color:var(--text);box-shadow:var(--shadow-float);
-  font-size:11.5px;font-weight:600;z-index:50;cursor:pointer;font-family:inherit;text-align:left}
+  padding:6px 12px;border-radius:999px;border:1px solid color-mix(in srgb,var(--red) 34%,var(--border));
+  background:color-mix(in srgb,var(--red-soft) 88%,var(--card));color:var(--text);box-shadow:var(--shadow-float);
+  font-size:11.5px;font-weight:500;z-index:50;cursor:pointer;font-family:inherit;text-align:left}
 .human-banner[hidden]{display:none}
-.human-banner .hb-ic{color:var(--red);font-size:13px}
-.human-banner .hb-go{margin-left:2px;font-size:10.5px;font-weight:600;color:var(--red);white-space:nowrap}
-.human-banner:hover{border-color:var(--red);box-shadow:var(--shadow-panel)}
-.orch-cp-alert{display:flex;align-items:flex-start;gap:7px;margin:7px 10px 0;padding:7px 9px;border-radius:8px;
-  font-size:11px;line-height:1.5;border:1px solid color-mix(in srgb,var(--red) 42%,var(--border));background:var(--red-soft);color:var(--text)}
+.human-banner .hb-ic{width:14px;height:14px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;
+  background:var(--red);color:#fff;font-size:9px;font-weight:800;line-height:1;flex:none}
+.human-banner .hb-go{margin-left:2px;font-size:11px;font-weight:650;color:var(--red);white-space:nowrap}
+.human-banner:hover{border-color:color-mix(in srgb,var(--red) 60%,var(--border));box-shadow:var(--shadow-panel)}
+/* 面板内待人工/停滞提示：与 .orch-note/.orch-btn 同一套 tokens（soft 底、细边框、小号按钮）。 */
+.orch-cp-alert{display:flex;align-items:flex-start;gap:8px;margin:8px 10px 0;padding:8px 10px;border-radius:10px;
+  font-size:11px;line-height:1.55;font-weight:400;border:1px solid color-mix(in srgb,var(--red) 30%,var(--border));
+  background:color-mix(in srgb,var(--red-soft) 82%,var(--card));color:var(--text-2)}
 .orch-cp-alert[hidden]{display:none}
-.orch-cp-alert[data-tone="warn"]{border-color:color-mix(in srgb,var(--amber-solid) 42%,var(--border));background:var(--amber-soft)}
-.orch-cp-alert .a-ic{flex:none;color:var(--red);font-weight:700}
-.orch-cp-alert[data-tone="warn"] .a-ic{color:var(--amber)}
-.orch-cp-alert .a-text{flex:1;min-width:0}
-.orch-cp-alert .a-text b{color:var(--red)}
-.orch-cp-alert[data-tone="warn"] .a-text b{color:var(--amber)}
-.orch-cp-alert .a-act{flex:none;align-self:flex-start;border:0;background:transparent;padding:0;font:inherit;font-size:10.5px;font-weight:650;color:var(--red);cursor:pointer;white-space:nowrap}
-.orch-cp-alert[data-tone="warn"] .a-act{color:var(--amber)}
+.orch-cp-alert[data-tone="warn"]{border-color:color-mix(in srgb,var(--amber-solid) 30%,var(--border));background:var(--amber-soft)}
+.orch-cp-alert .a-ic{width:14px;height:14px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;
+  background:var(--red);color:#fff;font-size:9px;font-weight:800;line-height:1;flex:none;margin-top:1px}
+.orch-cp-alert[data-tone="warn"] .a-ic{background:var(--amber-solid)}
+.orch-cp-alert .a-text{flex:1;min-width:0;color:var(--text-2)}
+.orch-cp-alert .a-text b{color:var(--text);font-weight:650}
+.orch-cp-alert[data-tone="warn"] .a-text b{color:var(--text)}
+.orch-cp-alert .a-act{flex:none;align-self:center;border:1px solid color-mix(in srgb,var(--red) 34%,var(--border));
+  background:var(--card);padding:2px 9px;border-radius:7px;font:inherit;font-size:10.5px;font-weight:650;
+  color:var(--red);cursor:pointer;white-space:nowrap}
+.orch-cp-alert .a-act:hover{background:var(--red-soft);border-color:color-mix(in srgb,var(--red) 52%,var(--border))}
+.orch-cp-alert[data-tone="warn"] .a-act{color:var(--amber-solid);border-color:color-mix(in srgb,var(--amber-solid) 34%,var(--border))}
+.orch-cp-alert[data-tone="warn"] .a-act:hover{background:var(--amber-soft)}
 .project-card{left:16px;top:14px;display:flex;flex-direction:column;gap:8px;padding:11px 12px;background:var(--card);
   border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-float);min-width:274px}
 .project-card .line1{display:flex;align-items:center;gap:7px}
@@ -2767,7 +2777,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
   <!-- v0.5：待人工强提醒（role=alert；折叠子树也计入） -->
   <button class="float human-banner" id="orchHumanBanner" type="button" role="alert" aria-live="assertive" hidden
     title="有待人工处理的节点；点击定位到第一个">
-    <span class="hb-ic" aria-hidden="true">⚠</span>
+    <span class="hb-ic" aria-hidden="true">!</span>
     <span id="orchHumanBannerText">有节点等待人工处理</span>
     <span class="hb-go">去处理 →</span>
   </button>
@@ -5629,7 +5639,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
     }
 
     /** 主面板顶栏：总览 ↔ 项目；项目视图提供「全部项目」返回。 */
-    function OrchestratorBar({ view, project, counts, onBack, onRefresh, onNewProject, onOpenPlanner, creating }) {
+    function OrchestratorBar({ view, project, counts, onBack, onRefresh, onNewProject, creating }) {
       const inProject = view === 'project' && project !== null && project !== undefined
       const nodeCounts = counts ?? { nodes: 0, done: 0, awaitingHuman: 0 }
       return h('header', { className: 'orch-head', 'data-orch-head': view },
@@ -5645,15 +5655,6 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           h('strong', null, inProject ? project.name : t('hub.title')),
           h('span', null, inProject ? project.cwd : t('hub.subtitle'))),
         h('div', { className: 'orch-head-actions' },
-          inProject && typeof project.plannerSessionId === 'string' && project.plannerSessionId !== ''
-            ? h('button', {
-              type: 'button',
-              className: 'orch-btn',
-              'data-orch-act': 'open-planner',
-              title: t('hub.planner'),
-              onClick: onOpenPlanner,
-            }, svgIcon('chat', 12), t('hub.planner'))
-            : null,
           inProject
             ? h('span', { className: 'orch-head-counts' },
               `${nodeCounts.nodes} ${t('hub.nodes')} · ${nodeCounts.done} ${t('hub.done')}`)
@@ -6633,7 +6634,6 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         onBack: backToProjects,
         onRefresh: refresh,
         onNewProject: startCreateProject,
-        onOpenPlanner: openPlannerSession,
       }),
       inOverview
         ? h(ProjectHub, {

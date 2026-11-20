@@ -1004,3 +1004,16 @@ test('P2.6：创建用 modal；生成计划留在画布；项目节点内嵌主�
   assert.ok(body.includes('setShowProjectNode(true)'), '开始规划后应显示项目节点')
   assert.ok(body.includes("nodeId: PROJECT_NODE_ID"), '开始规划后应选中项目节点')
 })
+
+test('P2.7：顶部不再有「主控会话」按钮；待人工提醒按插件样式（徽标+小按钮）', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
+  assert.equal(client.includes("'data-orch-act': 'open-planner'"), false, '顶部不应再有主控会话按钮')
+  // 待人工提醒：圆形徽标 + 与 .orch-btn 同语言的小号描边按钮（不是裸文本链接/原生按钮）
+  assert.ok(client.includes('.orch-cp-alert .a-ic{width:14px;height:14px;border-radius:50%'), '缺少圆形提示徽标')
+  assert.ok(client.includes('.orch-cp-alert .a-act{flex:none;align-self:center;border:1px solid'), '待人工动作应为描边小按钮')
+  assert.ok(client.includes('.orch-cp-alert .a-act:hover'), '缺少按钮 hover 态')
+  assert.ok(client.includes('.human-banner .hb-ic{width:14px;height:14px;border-radius:50%'), '画布横幅应使用同款徽标')
+})
