@@ -17,7 +17,7 @@
 | P5-01 ✅ | **重载自动恢复** | host-engine `resumeAll()`：宿主加载时为每个 `running`+已批准项目 ensure driver → heartbeat → recovery 对账 → controller.start；插件卸载 dispose；turn 端口可注入轮询参数 | P4 | **已实现**：`test/engine-resume.test.js` 2/2（自动继续/跳过 paused 与未批准/幂等/驱动不可用降级）；`npm test` 391/391 |
 | P5-02 ✅ | **驱动租约续期** | 引擎 tick/人工动作时心跳续租（30s/90s）；租约过期自动 reacquire（ensureDriver）；not-driver 覆盖所有人工动作 | P5-01 | **已实现**：`test/engine-lease-renewal.test.js` 2/2（tick 30s 窗口续租、过期后人工动作先续租、controller 层非 holder not-driver）；`npm test` 393/393 |
 | P5-03 ✅ | **多项目并行** | 每项目独立 controller/调度/通知桶；scheduler `capacity` 接入运行时上限；项目间隔离（scope/预算/租约互不影响） | P5-01 | **已实现**：`test/engine-multiproject.test.js` 2/2（双项目并行 attempt/session 隔离、暂停互不影响、预算隔离）；预算 reserve 改为 `store.mutateProject` 串行读改写（并发竞态修复）；`npm test` 395/395 |
-| P5-04 ✅ | **200 节点压测** | 存储：200 节点/边生成 + state 读取/写入耗时/attempt 保留；画布：DX perf 脚本复测（P1 已有 perf(count)） | P5-03 | **已实现（离线部分）**：`test/engine-perf.test.js` 实测 200 节点 write=487ms / list<1ms / planTick=8ms / state=143KB；画布首屏/平移为真机项（待真机环境） |
+| P5-04 ✅ | **200 节点压测** | 存储：200 节点/边生成 + state 读取/写入耗时/attempt 保留；画布：真机埋点 `ui:canvas:perf` + 真实 200 节点项目打开/适应画面 | P5-03 | **已实现（离线 + 真机）**：存储 200 节点 write=487ms / list<1ms / planTick=8ms / state=143KB；真机画布 adapt 0.3–0.5ms、首屏 set-data 119.7/122.8ms、initial-view ~1ms、fit 3.8ms（见验收报告 §3.11） |
 | P5-05 ✅ | **端到端示例项目** | `examples/quick-notes/` 零依赖示例 + 真机全链路：一句话需求 → 规划代理 15 节点计划 → 人工审批 → 引擎真实模型执行 → **15/15 done**，`node --test` 11/11 通过；报告见 `p3-acceptance-report.md` §3.6 | P5-04 | **已实现**：全部叶子 done、attempt 证据可追溯、审批/引擎/UI 审计落文件、评审节点独立发现 2 个问题 |
 
 ## 关键不变量

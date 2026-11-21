@@ -25,6 +25,7 @@
 | P6-08 ✅ | **orch_retry 工具** | `blocked → ready` 走状态机 unblock，agent 可自行重试 | `test/tools.test.js` +1 例；真机：用 `orch_retry` 解除两次误判阻塞 |
 | P6-09 ✅ | **claim 归属兜底** | claim 声明了具体文件时，未声明的越界文件记 `unclaimedChanges` 不阻断；承认越界仍阻断；空声明不能绕过 | `test/engine-attempt.test.js` +3 例；真机：主会话并行写文档不再误杀 |
 | P6-10 ✅ | **容量口径修正** | 调度容量只统计叶子，容器（P6-05 后为 running）不占 worker 名额 | `test/engine-scheduler.test.js` +1 例；真机：修复后叶子恢复派发，e2e 15/15 done |
+| P6-13 ✅ | **画布耗时埋点** | 真实数据路径记录 `ui:canvas:perf`（adapt/set-data/initial-view/fit，ms+节点数+缩放）写 `ui.log`，用于 200 节点真机量化 | 真机实测（§3.11）：首屏 119.7/122.8ms、fit 3.8ms |
 | P6-12 ✅ | **turn 失败快速检测** | turn 端口同时读子会话 agent `status`：running→idle 无 claim、或宽限期(5s)内一直 idle → `no-claim` 立即失败；attempt 映射节点失败码、retry 按 auto 分类 | 单测 +4（turn-port 3、attempt 1）；真机崩溃场景不可控，代码路径与 P5-05 的 7 分钟空转同源 |
 
 ## 关键设计

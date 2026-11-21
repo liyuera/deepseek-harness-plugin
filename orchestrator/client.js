@@ -4059,6 +4059,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       }
 
       function fitAll() {
+        const perfStarted = canvasPerfNow()
         const bounds = treeBounds()
         if (bounds.minX === 1e9) return false
         const rect = viewportRect()
@@ -4073,6 +4074,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         view.k = k
         view.x = padL + (availW - (bounds.maxX - bounds.minX) * k) / 2 - bounds.minX * k
         view.y = padT + (availH - (bounds.maxY - bounds.minY) * k) / 2 - bounds.minY * k
+        reportCanvasPerf('fit', perfStarted, { width: Math.round(rect.width), height: Math.round(rect.height) })
         applyView()
         hasFit = true
         return true
@@ -4087,6 +4089,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         if (bounds.minX === 1e9) return false
         const rect = viewportRect()
         if (rect.width < 80 || rect.height < 80) return false
+        const perfStarted = canvasPerfNow()
         const availW = rect.width - 24 - (panelVisible ? 430 : 24)
         const k = Math.min(0.85, Math.max(0.45, availW / (bounds.maxX - bounds.minX)))
         const focusId = selected !== null && pos.get(selected) !== undefined
@@ -4098,6 +4101,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         view.x = 24 - bounds.minX * k
         view.y = rect.height * 0.5 - ((point === null ? 0 : point.y) + height / 2) * k
         applyView()
+        reportCanvasPerf('initial-view', perfStarted, { width: Math.round(rect.width), height: Math.round(rect.height) })
         hasFit = true
         return true
       }
@@ -4290,6 +4294,16 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       function reportUiAction(action, detail) {
         if (typeof opts.onUiAction !== 'function') return
         try { opts.onUiAction(action, detail === undefined ? null : detail) } catch { /* 日志失败不影响 UI */ }
+      }
+
+      // P5-04：画布真实数据的耗时埋点（只写宿主审计日志 ui.log，失败静默）。
+      const canvasPerfNow = () => (typeof performance === 'object' && typeof performance.now === 'function' ? performance.now() : Date.now())
+      function reportCanvasPerf(kind, startedAt, extra) {
+        try {
+          const ms = Math.round((canvasPerfNow() - startedAt) * 10) / 10
+          const nodeCount = Array.isArray(nodes) ? nodes.length : 0
+          reportUiAction('canvas:perf', { detail: { kind, ms, nodes: nodeCount, k: Math.round(view.k * 100) / 100, ...(extra ?? {}) } })
+        } catch { /* 计时失败不影响 UI */ }
       }
 
       function showOverlayNotice(text) {
@@ -4986,6 +5000,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       // ── 对外 API ──
       function setData(next) {
         if (next === lastData) return
+        const perfStarted = canvasPerfNow()
         lastData = next
         const graph = next === null || typeof next !== 'object' ? {} : next
         project = graph.project === undefined ? null : graph.project
@@ -5012,6 +5027,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             if (!destroyed) initialView()
           })
         }
+        reportCanvasPerf('set-data', perfStarted)
       }
 
       function setSelected(id) {
@@ -6663,11 +6679,27 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const canvasEdges = fixture === null ? data.edges : fixture.edges
       const canvasResetKey = `${data.project === null ? '' : data.project.id}:${String(reloadToken)}:${fixture === null ? 'live' : `perf-${String(fixture.count)}-${String(fixture.nonce)}`}`
 
+      // P5-04：adapt 耗时埋点（真实数据路径，只写 ui.log）。React.useMemo 内不能有副作用，
+      // 计时结果先落 ref，再由 effect 上报一次。
+      const adaptPerfRef = React.useRef(null)
       // 适配是纯函数（shared `canvas-data.js` 的逐字内联副本）：换数据才重算，画布以 key 重挂载。
-      const canvasGraph = React.useMemo(
-        () => adaptCanvasGraph({ project: canvasProject, nodes: canvasNodes, edges: canvasEdges, execution: data.execution }),
-        [canvasProject, canvasNodes, canvasEdges, data.execution],
-      )
+      const canvasGraph = React.useMemo(() => {
+        const t0 = typeof performance === 'object' && typeof performance.now === 'function' ? performance.now() : Date.now()
+        const graph = adaptCanvasGraph({ project: canvasProject, nodes: canvasNodes, edges: canvasEdges, execution: data.execution })
+        const t1 = typeof performance === 'object' && typeof performance.now === 'function' ? performance.now() : Date.now()
+        adaptPerfRef.current = {
+          ms: Math.round((t1 - t0) * 10) / 10,
+          nodes: graph.nodes.length,
+          edges: Array.isArray(canvasEdges) ? canvasEdges.length : 0,
+        }
+        return graph
+      }, [canvasProject, canvasNodes, canvasEdges, data.execution])
+      React.useEffect(() => {
+        const entry = adaptPerfRef.current
+        if (entry === null) return
+        adaptPerfRef.current = null
+        reportUiAction('canvas:perf', { detail: { kind: 'adapt', ...entry } })
+      }, [canvasGraph])
 
       /** 画布「对话」/双击：按 id 找到 host 节点，走 Task 5 的 openNodeChat（会话复用/打开）。 */
       const openNodeChatById = React.useCallback((nodeId) => {
