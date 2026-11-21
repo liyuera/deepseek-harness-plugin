@@ -1944,3 +1944,16 @@ tool 审计里（source=tool）；gate 审批 attempts 进 engine 审计（同�
 **测试**：`test/plan-approver.test.js` 8 例；`test/engine-scheduler.test.js`（approver 派发）；`test/engine-attempt.test.js` 3 例（审批 prompt/驳回/默认码）；
 `test/engine-claim-tool.test.js` 2 例（gate/human 可 claim、system 拒绝 + handler→turn-port 集成）；
 `test/tools.test.js` / `test/plan-prompt.test.js`。**真机**：验收报告 §3.14。
+
+**审计与可见性（P6-17 补充）**：
+- **结果落地**：计划审批 → `project.planApprovals[]`（`by:'agent'`，note 以 `agent-approver:` 开头，含理由）；
+  节点门禁 → `attempt.claim`（status/summary）与节点终态，驳回时 `blockedReason.code='gate-rejected'`。
+- **审批员对话可见**：计划审批员会话绑定到 `sys:plan-approval-vN` 节点的 `chatSessionId`
+  （`chatParentSessionId=driver`、`chatSandboxPinned=true`），不 dispose——UI 选中该门禁 → 对话即可看到
+  审批员的完整思考过程并追问；普通 gate/human 节点本来就复用节点会话（`openForNode` 写 chat 绑定），
+  同样可见。
+- **审计文件**：`agent.log` 新增
+  - `approval:plan:approve` / `approval:plan:reject` / `approval:plan:fallback`（含 rejected 理由、planVersion、gateNodeId）
+  - `approval:node:approve` / `approval:node:reject`（含 attemptId、sessionId、summary、code）
+  - actor `{kind:'agent', id:<审批员会话 id>, label:'计划审批员'|'审批员'}`，target `{kind:'node', nodeId}`；
+  审批员不可用/输出无法解析时记 `approval:plan:fallback`（code=approval-unavailable/unparsed），保留人工审批。

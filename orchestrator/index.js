@@ -221,7 +221,7 @@ export function apply(ctx) {
           && typeof openSession === 'function'
           && typeof subagents.sendMessage === 'function') {
           try {
-            const hostEngine = createHostEngine({ store: engineStore, agents, subagents, openSession, ensureDriver })
+            const hostEngine = createHostEngine({ store: engineStore, agents, subagents, openSession, ensureDriver, audit })
             engineService = hostEngine.engineService
             disposeEngine = hostEngine.dispose
             // P5-01：插件重载/应用重启后自动恢复 running 项目（失败只 warn，不拖挂 apply）。
@@ -243,7 +243,7 @@ export function apply(ctx) {
         // P6-17：计划审批员（子代理审计划，通过/驳回+理由）；不可用时保留人工审批。
         const planApprover = agents !== undefined && subagents !== undefined
           && typeof subagents.startActivation === 'function'
-          ? createPlanApprover({ planService, store: engineStore, agents, subagents, ensureDriver })
+          ? createPlanApprover({ planService, store: engineStore, agents, subagents, ensureDriver, audit })
           : undefined
         // P4-03：提议服务同时供工具（orch_propose）与路由（影响卡决策）使用。
         const proposalService = createProposalService({ store })

@@ -774,3 +774,39 @@ test('P6-17：审批员未给 code 的驳回默认落 gate-rejected', async () =
   assert.equal(result.code, 'gate-rejected')
   assert.equal(store.getNode('p1', 'g1').blockedReason.code, 'gate-rejected')
 })
+
+test('P6-17：审批通过/驳回写审计（含审批员会话 id）', async () => {
+  const audits = []
+  const audit = { async record(entry) { audits.push(entry) } }
+
+  const { store: approveStore, cwd: approveCwd } = await gateSeeded()
+  const approverFor = executorFor(approveStore, {
+    audit,
+    sendTurn: async () => ({ claim: { status: 'done', summary: '通过：产物齐全' }, turnStart: 1, turnEnd: 2 }),
+  })
+  const approved = await approverFor.executor.run({ project: projectOf(approveCwd), nodeId: 'g1', driverSessionId: 'driver-1' })
+  assert.equal(approved.ok, true)
+  const approveEntry = audits.find((entry) => entry.action === 'approval:node:approve')
+  assert.ok(approveEntry !== undefined)
+  assert.equal(approveEntry.actor.id, 'session-node-1')
+  assert.equal(approveEntry.target.nodeId, 'g1')
+  assert.equal(approveEntry.result.ok, true)
+  assert.match(approveEntry.detail.summary, /产物齐全/)
+
+  const rejectStore = (await gateSeeded()).store
+  const rejectCwd = await workspace()
+  const rejectApprover = executorFor(rejectStore, {
+    audit,
+    sendTurn: async () => ({ claim: { status: 'blocked', code: 'gate-rejected', summary: '缺少证据' }, turnStart: 1, turnEnd: 2 }),
+  })
+  // 用同一 cwd 的 project 对象即可（gateSeeded 已建 store/cwd；此处直接复用）
+  const rejected = await rejectApprover.executor.run({
+    project: { id: 'p1', name: '演示', cwd: rejectCwd, status: 'running', planVersion: 1, approvedPlanVersion: 1, settings: {} },
+    nodeId: 'g1', driverSessionId: 'driver-1',
+  })
+  assert.equal(rejected.code, 'gate-rejected')
+  const rejectEntry = audits.find((entry) => entry.action === 'approval:node:reject')
+  assert.ok(rejectEntry !== undefined)
+  assert.equal(rejectEntry.result.ok, false)
+  assert.equal(rejectEntry.detail.code, 'gate-rejected')
+})

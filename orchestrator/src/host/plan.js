@@ -261,7 +261,7 @@ export function createPlanService({ store } = {}) {
     }
   }
 
-  async function approvePlan({ projectId, expectedVersion, note } = {}) {
+  async function approvePlan({ projectId, expectedVersion, note, by } = {}) {
     const project = store.getProject(projectId)
     if (project === undefined) return fail('unknown-project', '项目不存在')
     if (project.status !== 'awaiting-approval') return fail('not-awaiting-approval', '项目不在等待审批状态')
@@ -282,7 +282,8 @@ export function createPlanService({ store } = {}) {
     const gateDone = await store.putNode({ ...gate, status: 'done', waitFor: '', updatedAt: Date.now() })
     if (!gateDone.ok) return fail('storage-failed', '审批门禁落库失败')
     const approvals = Array.isArray(project.planApprovals) ? project.planApprovals.slice(-19) : []
-    approvals.push({ version: project.planVersion, at: Date.now(), by: 'user', note: typeof note === 'string' ? note.slice(0, 500) : '' })
+    const approvedBy = by === 'agent' ? 'agent' : 'user'
+    approvals.push({ version: project.planVersion, at: Date.now(), by: approvedBy, note: typeof note === 'string' ? note.slice(0, 500) : '' })
     let updated
     try {
       updated = await touchProject(projectId, {

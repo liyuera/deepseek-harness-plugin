@@ -50,6 +50,8 @@ function parseDecision(text) {
  *   没有 live driver 时用它创建（新项目首次出计划时 driver 还没起来）。
  * @param {{get: Function}} deps.agents agents 服务（找 live driver）
  * @param {{startActivation: Function}} deps.subagents subagents 服务
+ * @param {{record: Function}} [deps.audit] 审计日志（审批结论与审批员会话 id；可选）
+ * @param {{attempts?: number, intervalMs?: number}} [deps.childWait] 等审批员会话 live 的参数（测试用）
  * @param {() => number} [deps.now]
  * @param {number} [deps.timeoutMs] 审批超时（默认 180s）
  * @param {string} [deps.provider]
@@ -64,6 +66,8 @@ export function createPlanApprover({
   agents,
   subagents,
   ensureDriver,
+  audit,
+  childWait,
   now = Date.now,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   provider = PLAN_APPROVER_PROVIDER,
@@ -84,6 +88,10 @@ export function createPlanApprover({
     throw new TypeError('createPlanApprover({ subagents }) requires startActivation')
   }
   const limit = Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS
+  const wait = {
+    attempts: Number.isInteger(childWait?.attempts) && childWait.attempts > 0 ? childWait.attempts : 10,
+    intervalMs: Number.isFinite(childWait?.intervalMs) && childWait.intervalMs >= 0 ? childWait.intervalMs : 100,
+  }
 
   function agentOf(sessionId) {
     if (typeof sessionId !== 'string' || sessionId === '') return undefined
@@ -110,6 +118,28 @@ export function createPlanApprover({
     }
   }
 
+  /** 等子会话进入 live registry（P0-4 的短窗口），最多 ~1s。 */
+  async function waitLiveAgent(childId) {
+    for (let attempt = 0; attempt < wait.attempts; attempt += 1) {
+      const agent = agentOf(childId)
+      if (agent !== undefined && agent.session !== null && agent.session !== undefined) return agent
+      await new Promise((resolve) => setTimeout(resolve, wait.intervalMs))
+    }
+    return undefined
+  }
+
+  /** 给审批员会话 pin `workspace-write`（与节点会话同款），返回是否成功。 */
+  function pinSandbox(agent) {
+    const append = agent?.session?.append
+    if (typeof append !== 'function') return false
+    try {
+      append.call(agent.session, 'sandbox/mode', { mode: 'workspace-write' })
+      return true
+    } catch {
+      return false
+    }
+  }
+
   /** 一次审批运行：startActivation → await result → 解析结论 → 落审批决定。 */
   async function reviewPlan({ projectId } = {}) {
     if (typeof projectId !== 'string' || projectId === '') return fail('invalid-arguments', 'projectId 必填')
@@ -131,12 +161,31 @@ export function createPlanApprover({
       }
     }
     const nodes = typeof store.listNodes === 'function' ? store.listNodes(projectId) : []
+    const gateNodeId = `sys:plan-approval-v${String(Number.isInteger(project.planVersion) ? project.planVersion : 1)}`
+    /** 写一条审批审计（agent.log：谁批的/结论/理由/会话 id）。 */
+    const recordAudit = async ({ action, projectId: pid, gateNodeId: gid, result: verdict, detail }) => {
+      if (audit === null || audit === undefined || typeof audit.record !== 'function') return
+      try {
+        await audit.record({
+          source: 'agent',
+          actor: { kind: 'agent', id: detail?.sessionId ?? undefined, label: '计划审批员' },
+          action,
+          projectId: pid,
+          target: gid === '' ? null : { kind: 'node', nodeId: gid },
+          result: verdict,
+          detail: { ...detail, gateNodeId: gid, planVersion: project.planVersion },
+        })
+      } catch {
+        // 审计失败不影响审批
+      }
+    }
     const { text } = buildPrompt({ project, summary, nodes, now })
     const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
       ? AbortSignal.timeout(limit)
       : undefined
 
     let activation
+    let childSessionId = ''
     try {
       activation = await subagents.startActivation({
         provider,
@@ -154,16 +203,26 @@ export function createPlanApprover({
     if (activation === null || typeof activation !== 'object' || typeof activation.result === 'undefined') {
       return fail('approval-unavailable', '审批员未返回执行结果')
     }
+    const resultPromise = activation.result
+    // 先挂兜底 catch：下面等 live agent/pin 沙箱的这段时间里 result 可能已经 reject，
+    // 晚 attach 会变成 unhandledRejection（真实运行时也不会因此中断审批）。
+    resultPromise.catch(() => undefined)
+    childSessionId = typeof activation.childId === 'string' ? activation.childId : ''
+    let sandboxPinned = false
+    if (childSessionId !== '') {
+      const childAgent = await waitLiveAgent(childSessionId)
+      sandboxPinned = childAgent === undefined ? false : pinSandbox(childAgent)
+    }
 
     let result = null
     try {
-      result = await activation.result
+      result = await resultPromise
     } catch (error) {
-      return fail('approval-unavailable', `审批员执行失败：${error instanceof Error ? error.message : String(error)}`)
-    } finally {
       if (typeof activation.dispose === 'function') {
-        try { await activation.dispose() } catch { /* 释放失败不影响审批结论 */ }
+        try { await activation.dispose() } catch { /* ignore */ }
       }
+      await recordAudit({ action: 'approval:plan:fallback', projectId, gateNodeId, result: { ok: false, code: 'approval-unavailable' }, detail: { reason: error instanceof Error ? error.message : String(error), sessionId: null } })
+      return fail('approval-unavailable', `审批员执行失败：${error instanceof Error ? error.message : String(error)}`)
     }
 
     let decision = isRecord(result) && isRecord(result.structured) ? result.structured : null
@@ -174,14 +233,38 @@ export function createPlanApprover({
       decision = parseDecision(output)
     }
     if (decision === null || typeof decision.approved !== 'boolean') {
+      if (typeof activation.dispose === 'function') {
+        try { await activation.dispose() } catch { /* ignore */ }
+      }
+      await recordAudit({ action: 'approval:plan:fallback', projectId, gateNodeId, result: { ok: false, code: 'approval-unparsed' }, detail: { reason: '审批员输出无法解析', sessionId: childSessionId } })
       return fail('approval-unparsed', '审批员输出无法解析为 {approved, reason}，保留人工审批')
     }
     const reason = nonEmpty(decision.reason) ? decision.reason.trim().slice(0, 2000) : ''
     const expectedVersion = project.planVersion
+    // 把审批员会话绑到计划门禁节点：UI 打开该节点「对话」即可看到完整审批思考过程；
+    // 绑定后不 dispose（会话成为节点的可追问对话），绑不上才释放。
+    let chatBound = false
+    if (gateNodeId !== '' && typeof store.setNodeChat === 'function') {
+      try {
+        const bound = await store.setNodeChat(projectId, gateNodeId, {
+          chatSessionId: childSessionId,
+          chatParentSessionId: driver.id,
+          chatSandboxPinned: sandboxPinned,
+        })
+        chatBound = bound !== null && typeof bound === 'object' && bound.ok === true
+      } catch {
+        chatBound = false
+      }
+    }
+    if (!chatBound && typeof activation.dispose === 'function') {
+      try { await activation.dispose() } catch { /* ignore */ }
+    }
     const decisionInput = {
       projectId,
       expectedVersion,
-      ...(decision.approved ? { note: `agent-approver: ${reason}`.slice(0, 2000) } : { reason: reason === '' ? '审批员驳回（未给出理由）' : reason }),
+      ...(decision.approved
+        ? { note: `agent-approver: ${reason}`.slice(0, 2000), by: 'agent' }
+        : { reason: reason === '' ? '审批员驳回（未给出理由）' : reason }),
     }
     let applied
     try {
@@ -189,15 +272,24 @@ export function createPlanApprover({
         ? await planService.approvePlan(decisionInput)
         : await planService.rejectPlan(decisionInput)
     } catch (error) {
+      await recordAudit({ action: decision.approved ? 'approval:plan:approve' : 'approval:plan:reject', projectId, gateNodeId, result: { ok: false, code: 'approval-apply-failed' }, detail: { reason, sessionId: childSessionId, decisionApplied: false } })
       return fail('approval-apply-failed', `写入审批决定失败：${error instanceof Error ? error.message : String(error)}`, { approved: decision.approved, reason })
     }
     if (applied === null || typeof applied !== 'object' || applied.ok !== true) {
+      await recordAudit({ action: decision.approved ? 'approval:plan:approve' : 'approval:plan:reject', projectId, gateNodeId, result: { ok: false, code: isRecord(applied) && typeof applied.code === 'string' ? applied.code : 'approval-apply-failed' }, detail: { reason, sessionId: childSessionId, decisionApplied: false } })
       return fail(
         isRecord(applied) && typeof applied.code === 'string' ? applied.code : 'approval-apply-failed',
         isRecord(applied) && typeof applied.message === 'string' ? applied.message : '写入审批决定失败',
         { approved: decision.approved, reason },
       )
     }
+    await recordAudit({
+      action: decision.approved ? 'approval:plan:approve' : 'approval:plan:reject',
+      projectId,
+      gateNodeId,
+      result: { ok: true },
+      detail: { reason, sessionId: childSessionId, decisionApplied: true, chatBound },
+    })
     return {
       ok: true,
       approved: decision.approved,
@@ -205,6 +297,8 @@ export function createPlanApprover({
       applied: true,
       project: applied.project ?? store.getProject(projectId),
       planVersion: expectedVersion,
+      sessionId: childSessionId,
+      chatBound,
     }
   }
 

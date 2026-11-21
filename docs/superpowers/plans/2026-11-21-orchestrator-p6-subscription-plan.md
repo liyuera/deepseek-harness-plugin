@@ -25,7 +25,7 @@
 | P6-08 ✅ | **orch_retry 工具** | `blocked → ready` 走状态机 unblock，agent 可自行重试 | `test/tools.test.js` +1 例；真机：用 `orch_retry` 解除两次误判阻塞 |
 | P6-09 ✅ | **claim 归属兜底** | claim 声明了具体文件时，未声明的越界文件记 `unclaimedChanges` 不阻断；承认越界仍阻断；空声明不能绕过 | `test/engine-attempt.test.js` +3 例；真机：主会话并行写文档不再误杀 |
 | P6-10 ✅ | **容量口径修正** | 调度容量只统计叶子，容器（P6-05 后为 running）不占 worker 名额 | `test/engine-scheduler.test.js` +1 例；真机：修复后叶子恢复派发，e2e 15/15 done |
-| P6-17 ✅ | **人工门禁改审批员** | 计划审批门禁与普通 gate/human 节点都交给审批员子代理：读计划摘要/节点信息/checks/上游证据，返回通过或驳回+理由；计划被驳回回传规划代理重改；审批员不可用时保留人工审批。`orch_submit_result` 放行非 system 的 gate/human；驳回落 `blocked(gate-rejected)` | 单测 +14（plan-approver 8 / scheduler 1 / attempt 3 / claim 2）；真机 §3.14：自动批准+审批链路 done，含一次真实驳回计划 |
+| P6-17 ✅ | **人工门禁改审批员** | 计划审批门禁与普通 gate/human 节点都交给审批员子代理：读计划摘要/节点信息/checks/上游证据，返回通过或驳回+理由；计划被驳回回传规划代理重改；审批员不可用时保留人工审批；**审批员会话绑定到门禁节点（对话可见思考过程）**、结论与 sessionId 写 `agent.log`（approval:plan/node + actor.id） | 单测 +17；真机 §3.14：自动批准+审批链路 done、审批员对话可见、审计含 sessionId |
 | P6-16 ✅ | **隔离工作区** | `settings.isolateWorktrees`：可写节点在 `.orchestrator/iso/<node>-<attempt>` 副本执行（复制源码、链接 node_modules、跳过 .git/.orchestrator），验收通过后按 scope 回写主工作区（逐文件 hash 冲突检测 → `merge-conflict`），失败/中止清理副本；一次性隔离会话不污染人工对话 | 单测 10 例（isolation 4 / attempt 3 / sessions 2 / tools 1）；真机 §3.13：隔离执行 + apply + 清理全流程 |
 | P6-14 ✅ | **受阻通知** | 节点落到 blocked/failed 时写 `node-blocked` 通知（按节点去重），消息带真实失败码/尝试次数/动作提示，走既有通知限流唤醒驱动 | 单测 1 例；真机 §3.12：NOTIFY_PROBE 受阻 → 通知入库并 delivered |
 | P6-15 ✅ | **orch_project delete** | agent 可删项目：工作区校验 + 级联删除 + `engine.forgetProject` 运行时收口 | 单测 1 例；真机 §3.12：删除探针项目、`removed` 统计、孤儿行 0 |

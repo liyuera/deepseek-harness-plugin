@@ -304,3 +304,12 @@ P6-01 要求「不再 2s 轮询」。UI 行为无法区分「推送」与「断�
 
 **结论**：人工门禁已改为「子代理审批员」审批——有通过/驳回+理由、有审计、失败时回退人工；
 计划审批与节点门禁两条链路都在真机上跑通（含一次审批员驳回计划并让规划代理改计划的真实回合）。
+
+**P6-17 审批审计与可见性补充（2026-11-21 15:47–15:50，真实引擎 + Computer Use）**
+
+| 检查 | 结果 | 证据 |
+| --- | --- | --- |
+| 审批结果记录 | ✅ | 计划：`planApprovals[0]`（note=`agent-approver: …`）；节点：`attempt.claim`（通过理由）+ 节点 done；驳回时 `blocked(gate-rejected)` |
+| 审批员思考过程在节点对话可见 | ✅ | 计划门禁 `sys:plan-approval-v1` 绑定审批员会话（`chatSessionId=be6bba7e…`），点「打开节点会话」看到完整探索过程（13 步）；`门禁：审计产物检查` 对话显示审批员读文件/跑 check/提交的 4 步过程 |
+| 日志记录结果 + 会话 ID | ✅ | `agent.log`：`approval:plan:approve`（actor.id=审批员会话、detail.sessionId、reason）、`approval:node:approve`×2（actor.id=会话、attemptId、summary、result.ok） |
+| 端到端 | ✅ | 项目「审批审计验证」5/5 节点 done：task → gate（审批）→ human（审批），全程无人工点批准 |

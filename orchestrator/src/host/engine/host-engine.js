@@ -35,6 +35,7 @@ const inertSignal = () => new AbortController().signal
  * @param {number} [deps.tickMs]
  * @param {number} [deps.capacity] 运行时 maxActiveSubagents（传给 scheduler 做容量上限）
  * @param {object} [deps.isolation] 隔离工作区服务（默认 `createWorkspaceIsolation()`；测试可注入）
+ * @param {{record: Function}} [deps.audit] 审计日志（审批结论等，可选）
  * @param {object} [deps.turnPortOptions] 传给 createSessionTurnPort（pollIntervalMs/timeoutMs，测试用）
  * @returns {{engineService: object, controller: object, resumeAll: Function, dispose: () => void}}
  */
@@ -48,6 +49,7 @@ export function createHostEngine({
   tickMs,
   capacity,
   isolation = createWorkspaceIsolation(),
+  audit,
   turnPortOptions,
 } = {}) {
   if (store === null || typeof store !== 'object' || typeof store.getProject !== 'function') {
@@ -97,6 +99,7 @@ export function createHostEngine({
   const executor = createAttemptExecutor({
     store,
     isolation,
+    audit,
     ensureSession: async ({ projectId, nodeId, driverSessionId, forceNewSession, cwd }) => {
       if (forceNewSession === true && typeof store.setNodeChat === 'function') {
         await store.setNodeChat(projectId, nodeId, {

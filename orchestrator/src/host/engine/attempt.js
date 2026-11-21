@@ -47,6 +47,7 @@ const fail = (code, message, extra) => ({ ok: false, code, message, ...extra })
  * @param {Function} [deps.checks] 默认 `runChecks`
  * @param {Function} [deps.baselineSnapshot] 默认 `baseline`
  * @param {Function} [deps.compareSnapshot] 默认 `compare`
+ * @param {{record: Function}} [deps.audit] 审计日志（审批结论写 agent.log；可选）
  * @param {{prepare: Function, apply: Function, discard: Function}} [deps.isolation]
  *   隔离工作区服务（P6-16）：项目 `settings.isolateWorktrees === true` 时，可写节点在
  *   `<项目>/.orchestrator/iso/...` 副本里执行，验收通过后按 scope 回写主工作区。
@@ -63,6 +64,7 @@ export function createAttemptExecutor({
   baselineSnapshot = baseline,
   compareSnapshot = compare,
   isolation: isolationService,
+  audit,
   now = Date.now,
   createAttemptId = () => `attempt-${randomUUID()}`,
   checkTimeoutMs,
@@ -222,12 +224,37 @@ export function createAttemptExecutor({
       })
     }
     const claim = verdict.claim
+    // P6-17：审批节点的结论写审计（agent.log，含审批员会话 id），便于回查「谁批的/理由」。
+    const recordApproval = async (decided) => {
+      if (!isApproval || audit === null || audit === undefined || typeof audit.record !== 'function') return
+      try {
+        await audit.record({
+          source: 'agent',
+          actor: { kind: 'agent', id: session.sessionId, label: '审批员' },
+          action: decided.status === 'done' ? 'approval:node:approve' : 'approval:node:reject',
+          projectId: project.id,
+          target: { kind: 'node', nodeId },
+          result: { ok: decided.status === 'done' },
+          detail: {
+            attemptId,
+            attemptNo,
+            sessionId: session.sessionId,
+            status: decided.status,
+            code: decided.code ?? null,
+            summary: typeof decided.summary === 'string' ? decided.summary.slice(0, 800) : '',
+          },
+        })
+      } catch {
+        // 审计失败不影响审批
+      }
+    }
     if (claim.status === 'blocked') {
       // P6-17：审批员驳回统一落 gate-rejected（validateClaim 会把缺省 code 归一成 'blocked'，
       // 审批节点上把它提升成 gate-rejected，便于 UI/通知区分「审批驳回」与普通受阻）。
       const code = isApproval
         ? (claim.code === 'blocked' || claim.code === null || claim.code === undefined ? 'gate-rejected' : claim.code)
         : (claim.code ?? 'blocked')
+      await recordApproval({ status: 'blocked', code, summary: claim.summary })
       return finishBlocked({
         project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
         code, stopReason: 'completed',
@@ -332,6 +359,7 @@ export function createAttemptExecutor({
       const turnStart = attemptTurnStart
 
       if (passed) {
+        if (isApproval) await recordApproval({ status: 'done', code: null, summary: currentClaim.summary })
         // P6-16：把隔离副本里 scope 内的改动回写主工作区（冲突 → merge-conflict）。
         if (isolation !== null && typeof isolationService.apply === 'function') {
           const merged = await isolationService.apply({

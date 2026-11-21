@@ -18,7 +18,9 @@ function fakeStore({ status = 'awaiting-approval', version = 3 } = {}) {
   }
   return {
     project,
+    chats: [],
     getProject: () => project,
+    async setNodeChat(projectId, nodeId, chat) { this.chats.push({ projectId, nodeId, chat }); return { ok: true } },
     listNodes: () => [{ id: 't1', projectId: 'p1', kind: 'task', name: '任务', scope: ['src/**'], acceptance: ['ok'] }],
     setProject(next) { Object.assign(project, next) },
   }
@@ -65,11 +67,12 @@ function makeApprover({ store, planService, subagents, agents, ...rest } = {}) {
     planService: planService ?? fakePlanService(),
     subagents: subagents ?? fakeSubagents(),
     agents: agents ?? { get: (id) => (id === 'driver-1' ? DRIVER : undefined) },
+    childWait: { attempts: 1, intervalMs: 0 },
     ...rest,
   })
 }
 
-test('通过：结构化 approved=true → approvePlan(expectedVersion)，审批员会话释放', async () => {
+test('通过：结构化 approved=true → approvePlan(expectedVersion)，审批员会话绑定到门禁节点', async () => {
   const store = fakeStore()
   const planService = fakePlanService()
   const subagents = fakeSubagents({ structured: { approved: true, reason: ' 计划完整、依赖清晰 ' } })
@@ -83,7 +86,10 @@ test('通过：结构化 approved=true → approvePlan(expectedVersion)，审批
   assert.equal(planService.calls.approve[0].expectedVersion, 3)
   assert.match(planService.calls.approve[0].note, /agent-approver: 计划完整/)
   assert.equal(planService.calls.reject.length, 0)
-  assert.equal(subagents.disposed.length, 1)
+  // P6-17：会话绑定到计划门禁节点（用户可查看思考过程），因此不释放
+  assert.equal(subagents.disposed.length, 0)
+  assert.equal(store.chats.length, 1)
+  assert.equal(store.chats[0].nodeId, 'sys:plan-approval-v3')
   // 审批员拿到的是独立会话（parent=driver、cwd=项目目录、结构化输出 schema）
   assert.equal(subagents.created[0].parent, DRIVER)
   assert.equal(subagents.created[0].cwd, '/tmp/p1')
@@ -190,4 +196,55 @@ test('ensureDriver 失败 → driver-unavailable，保留人工审批', async ()
     ensureDriver: async () => ({ ok: false, code: 'driver-unavailable' }),
   })
   assert.equal((await approver.reviewPlan({ projectId: 'p1' })).code, 'driver-unavailable')
+})
+
+test('审批员会话绑定到计划门禁节点（UI 可看到思考过程），并写审计（含 sessionId）', async () => {
+  const store = fakeStore()
+  const planService = fakePlanService()
+  const audits = []
+  const audited = createPlanApprover({
+    store,
+    planService,
+    subagents: fakeSubagents({ structured: { approved: true, reason: '计划完整' } }),
+    agents: (() => {
+      const child = { id: 'child-1', session: { append() {} } }
+      return { get: (id) => (id === 'driver-1' ? DRIVER : id === 'child-1' ? child : undefined) }
+    })(),
+    audit: { async record(entry) { audits.push(entry) } },
+    childWait: { attempts: 2, intervalMs: 0 },
+  })
+  const result = await audited.reviewPlan({ projectId: 'p1' })
+  assert.equal(result.ok, true)
+  assert.equal(result.sessionId, 'child-1')
+  assert.equal(result.chatBound, true)
+  assert.equal(store.chats.length, 1)
+  assert.equal(store.chats[0].nodeId, `sys:plan-approval-v${store.project.planVersion}`)
+  assert.equal(store.chats[0].chat.chatSessionId, 'child-1')
+  assert.equal(store.chats[0].chat.chatParentSessionId, 'driver-1')
+  // 审计：批准结论 + 会话 id + 理由
+  const approveAudit = audits.find((entry) => entry.action === 'approval:plan:approve')
+  assert.ok(approveAudit !== undefined, '必须有 approval:plan:approve 审计')
+  assert.equal(approveAudit.actor.id, 'child-1')
+  assert.equal(approveAudit.projectId, 'p1')
+  assert.equal(approveAudit.target.nodeId, `sys:plan-approval-v${store.project.planVersion}`)
+  assert.match(approveAudit.detail.reason, /计划完整/)
+  assert.equal(approveAudit.detail.sessionId, 'child-1')
+})
+
+test('解析失败 → 释放会话 + 写 fallback 审计', async () => {
+  const store = fakeStore()
+  const audits = []
+  const subagents = fakeSubagents({ output: [{ type: 'text', text: '看着还行' }] })
+  const approver = createPlanApprover({
+    store,
+    planService: fakePlanService(),
+    subagents,
+    agents: { get: (id) => (id === 'driver-1' ? DRIVER : undefined) },
+    audit: { async record(entry) { audits.push(entry) } },
+    childWait: { attempts: 1, intervalMs: 0 },
+  })
+  const result = await approver.reviewPlan({ projectId: 'p1' })
+  assert.equal(result.code, 'approval-unparsed')
+  assert.equal(subagents.disposed.length, 1)
+  assert.equal(audits.at(-1).action, 'approval:plan:fallback')
 })
