@@ -322,3 +322,31 @@ test('P6-15 orch_project delete：级联删除项目（节点/边/执行记录�
   const missing = await handlers.project({ action: 'delete' }, workspace)
   assert.equal(missing.code, 'invalid-arguments')
 })
+
+test('P6-16 orch_project update：白名单设置 isolateWorktrees/maxWorkers，未知项/非法值拒绝', async () => {
+  const store = createStore(fakeDomain())
+  const workspace = { cwd: '/tmp/settings-demo' }
+  const handlers = makeToolHandlers({ store })
+  const created = await handlers.project({ action: 'create', name: '设置项目' }, workspace)
+  const projectId = created.data.project.id
+
+  const updated = await handlers.project({ action: 'update', projectId, settings: { isolateWorktrees: true, maxWorkers: 2 } }, workspace)
+  assert.equal(updated.ok, true)
+  assert.deepEqual(updated.data.project.settings, { isolateWorktrees: true, maxWorkers: 2 })
+
+  const unknown = await handlers.project({ action: 'update', projectId, settings: { sandbox: 'copy' } }, workspace)
+  assert.equal(unknown.code, 'invalid-arguments')
+  assert.match(unknown.message, /未知设置项/)
+
+  const badBool = await handlers.project({ action: 'update', projectId, settings: { isolateWorktrees: 'yes' } }, workspace)
+  assert.equal(badBool.code, 'invalid-arguments')
+  const badWorkers = await handlers.project({ action: 'update', projectId, settings: { maxWorkers: 9 } }, workspace)
+  assert.equal(badWorkers.code, 'invalid-arguments')
+  const noSettings = await handlers.project({ action: 'update', projectId }, workspace)
+  assert.equal(noSettings.code, 'invalid-arguments')
+
+  // 只改一个字段时其它设置保留（合并而非覆盖）
+  const partial = await handlers.project({ action: 'update', projectId, settings: { maxWorkers: 1 } }, workspace)
+  assert.equal(partial.ok, true)
+  assert.deepEqual(partial.data.project.settings, { isolateWorktrees: true, maxWorkers: 1 })
+})

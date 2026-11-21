@@ -235,6 +235,54 @@ export function createNodeSessionService({
   }
 
   /**
+   * P6-16：为一次隔离 attempt 建**一次性**子会话（cwd=隔离副本），不写 node.chat* 绑定。
+   * 理由：chatSessionId 是「人工对话」的稳定会话（cwd=项目目录）；隔离副本每个 attempt
+   * 重建，不能覆盖人工对话的会话记录，否则面板会打开一个指向已删除目录的会话。
+   *
+   * @param {object} driver live driver agent
+   * @param {{projectId: string, nodeId: string, cwd: string}} input
+   */
+  async function createIsolatedForNode(driver, { projectId, nodeId, cwd }) {
+    let activation
+    try {
+      activation = await subagents.startActivation({
+        provider: SUBAGENT_PROVIDER,
+        label: SUBAGENT_LABEL,
+        parent: driver,
+        cwd,
+        prompt: READY_PROMPT.map((block) => ({ ...block })),
+        delivery: 'caller',
+        signal: inertSignal(),
+      })
+    } catch (error) {
+      return mapActivationError(error)
+    }
+    const childId = activation?.childId
+    if (typeof childId !== 'string' || childId === '') {
+      await disposeQuietly(activation)
+      return fail('activation-failed', '创建隔离节点会话失败（startActivation 未返回 childId）')
+    }
+    const childAgent = await waitForLiveAgent(childId, createWait)
+    const sandboxPinned = childAgent === undefined ? false : pinSandbox(childAgent)
+    try {
+      await activation.result
+    } catch (error) {
+      await disposeQuietly(activation)
+      return mapActivationError(error)
+    }
+    return {
+      ok: true,
+      data: {
+        parentSessionId: driver.id,
+        childSessionId: childId,
+        mode: 'isolated',
+        created: true,
+        sandboxPinned,
+      },
+    }
+  }
+
+  /**
    * 复用已有 child。记录里 `chatSandboxPinned === true` 才直接返回 true；
    * `false`/`null` 先短轮询现有 child 补 pin，成功则回写 true。
    * 补 pin 失败：原记录 false → 回 false；原记录 null → 回 null（未知）。
@@ -277,7 +325,7 @@ export function createNodeSessionService({
   /**
    * 无并发保护的核心实现（校验 → 复用 / 创建）。
    */
-  async function openForNodeUnlocked({ driverSessionId, projectId, nodeId } = {}) {
+  async function openForNodeUnlocked({ driverSessionId, projectId, nodeId, cwd } = {}) {
     if (typeof driverSessionId !== 'string' || driverSessionId === '') {
       return fail('not-authorized', '驱动会话未认证')
     }
@@ -298,6 +346,11 @@ export function createNodeSessionService({
       return fail('unknown-node', '节点不存在')
     }
 
+    // P6-16：带 cwd 的一次性隔离会话（不复用、不写 chat 绑定）。
+    if (typeof cwd === 'string' && cwd !== '') {
+      return createIsolatedForNode(driver, { projectId, nodeId, cwd })
+    }
+
     // 复用判据照 spec：同一 driver 创建的会话才能复用；换了 driver 就新建，
     // 避免把另一个驱动会话的子会话交给当前调用方。
     if (typeof node.chatSessionId === 'string' && node.chatSessionId !== '' && node.chatParentSessionId === driverSessionId) {
@@ -312,10 +365,11 @@ export function createNodeSessionService({
      * 打开（必要时创建）一个节点的 continuable 会话。
      * 同一 projectId/nodeId 的并发调用共享一个 in-flight promise。
      *
-     * @param {{driverSessionId?: string, projectId?: string, nodeId?: string}} input
+     * @param {{driverSessionId?: string, projectId?: string, nodeId?: string, cwd?: string}} input
+     *   `cwd` 存在时为一次性隔离会话（P6-16）：在该目录新建子会话，且不改 chat 绑定。
      */
     async openForNode(input = {}) {
-      const { driverSessionId, projectId, nodeId } = input
+      const { driverSessionId, projectId, nodeId, cwd } = input
       // 参数不完整时不进入互斥 map（交给核心实现返回 invalid-arguments）。
       if (typeof driverSessionId !== 'string' || driverSessionId === ''
         || typeof projectId !== 'string' || projectId === ''
@@ -324,7 +378,7 @@ export function createNodeSessionService({
       }
       // key 带 driver：不同 driver 各自建会话（复用判据就是 parent === driver），
       // 不能让 B 并发时拿到 A 的 child。
-      const key = `${driverSessionId}:${projectId}/${nodeId}`
+      const key = `${driverSessionId}:${projectId}/${nodeId}${typeof cwd === 'string' && cwd !== '' ? `@${cwd}` : ''}`
       const running = inflight.get(key)
       if (running !== undefined) return running
 

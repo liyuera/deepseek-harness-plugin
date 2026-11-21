@@ -1874,3 +1874,32 @@ claim 同一步到达不误杀）；`test/engine-attempt.test.js` +1 例（no-cl
   引擎不可用时静默降级（行已删除）。
 
 **测试**：`test/tools.test.js` +1 例（级联删除、forgetProject 回调、跨工作区/缺参拒绝）。
+
+
+## P6-16 隔离工作区（per-attempt 副本 + 回写）
+
+**问题**：所有 worker 共用主工作区，基线证据天然分不清「谁改的」——P6-07/P6-09 只能做事后归属推断；
+并发 worker 还可能互相覆盖文件；`readonly-violation` 也无法在真机上被安全地触发/观察。
+
+**实现**（`src/host/engine/isolation.js` + attempt/sessions/host-engine 接线）：
+- 项目设置 `settings.isolateWorktrees === true` 时，可写节点（task/review，且 `readOnly !== true`）在
+  `<项目>/.orchestrator/iso/<node>-<attempt>` 副本里执行：
+  `prepare` 逐项复制源码（跳过 `.git`/`node_modules`/`.orchestrator`，`node_modules` 以符号链接挂入），
+  并记录主工作区 attempt 前 hash 清单；`apply` 按节点 scope 校验后逐文件回写（**回写前重新 hash 主工作区**
+  ——被并发改动 → `blocked(merge-conflict)`，绝不覆盖）；`discard` 清理副本（失败/中止也清理）。
+- 子代理会话用一次性隔离会话（`openForNode({cwd})` → `mode:'isolated'`，不改 `chatSessionId`），
+  避免污染人工对话绑定；baseline/checks 全部在副本里跑。
+- 证据里记 `evidence.isolation = {isolated:true, dir}` 与 `evidence.applied = {files, deleted}`；
+  回写失败记 `evidence.applyFailure`。
+- 准备失败降级为共享工作区（`evidence.isolationFallback`），不阻塞任务。
+- 基线遍历跳过 `.orchestrator`，仓库 `.gitignore` 忽略 `.orchestrator/iso/`。
+
+**为什么是副本而非 `git worktree`**：非 git 工作区也要能隔离；副本无需 branch/ref 记账，回写规则与
+现有证据模型（baseline diff + scope）完全一致。代价是复制源码（不含依赖），属一次性 IO。
+
+**配置**：`orch_project action=update settings:{isolateWorktrees:true}`。
+
+**测试**：`test/isolation.test.js` 4 例（复制/跳过/链接、回写新增+修改+删除、冲突检测、scope/越界拒绝）；
+`test/engine-attempt.test.js` +3 例（隔离执行+回写+清理、冲突→merge-conflict、未开启不复制）；
+`test/sessions.test.js` +2 例（cwd 透传/不写 chat 绑定、隔离与人工会话不共享 in-flight）；
+`test/tools.test.js` +1 例（settings 白名单）。**真机**：验收报告 §3.13。

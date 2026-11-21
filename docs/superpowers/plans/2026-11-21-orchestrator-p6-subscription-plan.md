@@ -25,6 +25,7 @@
 | P6-08 ✅ | **orch_retry 工具** | `blocked → ready` 走状态机 unblock，agent 可自行重试 | `test/tools.test.js` +1 例；真机：用 `orch_retry` 解除两次误判阻塞 |
 | P6-09 ✅ | **claim 归属兜底** | claim 声明了具体文件时，未声明的越界文件记 `unclaimedChanges` 不阻断；承认越界仍阻断；空声明不能绕过 | `test/engine-attempt.test.js` +3 例；真机：主会话并行写文档不再误杀 |
 | P6-10 ✅ | **容量口径修正** | 调度容量只统计叶子，容器（P6-05 后为 running）不占 worker 名额 | `test/engine-scheduler.test.js` +1 例；真机：修复后叶子恢复派发，e2e 15/15 done |
+| P6-16 ✅ | **隔离工作区** | `settings.isolateWorktrees`：可写节点在 `.orchestrator/iso/<node>-<attempt>` 副本执行（复制源码、链接 node_modules、跳过 .git/.orchestrator），验收通过后按 scope 回写主工作区（逐文件 hash 冲突检测 → `merge-conflict`），失败/中止清理副本；一次性隔离会话不污染人工对话 | 单测 10 例（isolation 4 / attempt 3 / sessions 2 / tools 1）；真机 §3.13：隔离执行 + apply + 清理全流程 |
 | P6-14 ✅ | **受阻通知** | 节点落到 blocked/failed 时写 `node-blocked` 通知（按节点去重），消息带真实失败码/尝试次数/动作提示，走既有通知限流唤醒驱动 | 单测 1 例；真机 §3.12：NOTIFY_PROBE 受阻 → 通知入库并 delivered |
 | P6-15 ✅ | **orch_project delete** | agent 可删项目：工作区校验 + 级联删除 + `engine.forgetProject` 运行时收口 | 单测 1 例；真机 §3.12：删除探针项目、`removed` 统计、孤儿行 0 |
 | P6-13 ✅ | **画布耗时埋点** | 真实数据路径记录 `ui:canvas:perf`（adapt/set-data/initial-view/fit，ms+节点数+缩放）写 `ui.log`，用于 200 节点真机量化 | 真机实测（§3.11）：首屏 119.7/122.8ms、fit 3.8ms |

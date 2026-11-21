@@ -265,3 +265,22 @@ P6-01 要求「不再 2s 轮询」。UI 行为无法区分「推送」与「断�
 | 容器聚合 | ✅ | 任务 `blocked`（`blockedReason.code=NOTIFY_PROBE`）→ 阶段/根均 `blocked` |
 | `orch_project delete` | ✅ | 返回 `{deleted:true, removed:{nodes:4, edges:0, attempts:1, notifications:1, proposals:0}}`；项目从存储/总览消失，孤儿行 0；引擎运行时 `forgetProject` 同步收口 |
 | 收尾 | ✅ | 探针项目已删除，总览回到 11 个真实项目 |
+
+
+## 3.13 隔离工作区真机验收（2026-11-21 14:36–14:40，速记增强 计划 v3）
+
+**做法**：对 `速记增强` 执行 `orch_project update settings:{isolateWorktrees:true}` → `orch_plan` 追加计划 v3
+（1 个 doc 任务，scope=`examples/quick-notes/ISOLATION-PROOF.md`，含一条文件内容 check）→ 画布审批 →
+引擎真实执行 → 检查 attempt 证据与工作区。
+
+| 检查 | 结果 | 证据 |
+| --- | --- | --- |
+| 在隔离副本执行 | ✅ | `attempt.evidence.isolation = {isolated:true, dir:".orchestrator/iso/t-iso-proof-attempt-230ec5d4-…"}`；会话 cwd 指向副本 |
+| 证据只含本节点改动 | ✅ | `evidence.files=["examples/quick-notes/ISOLATION-PROOF.md"]`、`outOfScope=[]`、`violations=[]`（主工作区里其它 worker/会话的改动不再混入） |
+| checks 在副本里跑 | ✅ | `proof-exists` check 在副本执行：exit 0 / 24ms（读取 `ISOLATION-PROOF.md` 内容含 `isolated-workspace`） |
+| 回写主工作区 | ✅ | `evidence.applied={files:["examples/quick-notes/ISOLATION-PROOF.md"], deleted:[]}`；主工作区文件出现（274B，内容含 `isolated-workspace` 与 `2026-11-21`） |
+| 副本清理 | ✅ | `.orchestrator/iso/` 空目录只剩父级（attempt 目录已删）；项目 `done`、门禁 v3 `done` |
+| 校验 | ✅ | 事后手动 `cat` 文件符合验收；`.orchestrator/iso/` 已加入 `.gitignore`（崩溃残留不入库）；验收产物已删除（证据留在 attempt/report） |
+
+**意义**：这是「并发写入归属」问题的根治——worker 只在自己的副本里写，主工作区只在验收通过后按 scope 回写，
+且回写前做 hash 冲突检测；`readonly-violation` 的观测也变成可控（只读节点不隔离、但仍可对比主工作区）。

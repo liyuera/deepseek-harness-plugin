@@ -359,3 +359,57 @@ test('different drivers opening the same node concurrently do not share a child'
   assert.equal(a.data.childSessionId, 'child-1')
   assert.equal(b.data.childSessionId, 'child-2')
 })
+
+test('P6-16：带 cwd 打开 → 一次性隔离会话（cwd 透传、不写 chat 绑定、mode=isolated）', async () => {
+  const events = []
+  const subagents = fakeSubagents()
+  const child = fakeChild('child-1', events)
+  const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-1' ? child : undefined) }
+  const store = fakeStore([NODE])
+  const service = makeService({ store, subagents, agents })
+  const isoCwd = '/Users/liyu/Documents/www/.orchestrator/iso/node1-attempt-1'
+
+  const pending = service.openForNode({
+    driverSessionId: 'driver-1',
+    projectId: 'p1',
+    nodeId: 'node1',
+    cwd: isoCwd,
+  })
+  await tick()
+  assert.deepEqual(events, [{ at: 'append', type: 'sandbox/mode', value: { mode: 'workspace-write' } }])
+  subagents.settle()
+  const result = await pending
+  assert.equal(result.ok, true)
+  assert.equal(result.data.mode, 'isolated')
+  assert.equal(result.data.childSessionId, 'child-1')
+  assert.equal(result.data.sandboxPinned, true)
+  // cwd 透传给 startActivation
+  assert.equal(subagents.created[0].cwd, isoCwd)
+  // 不写人工对话绑定：chatSessionId 仍为空
+  const node = store.getNode('p1', 'node1')
+  assert.equal(node.chatSessionId, null)
+  assert.equal(node.chatParentSessionId, null)
+  assert.equal(node.chatSandboxPinned, null)
+})
+
+test('P6-16：带 cwd 的隔离会话不与人工会话共享 in-flight（各自建 child）', async () => {
+  const subagents = fakeSubagents()
+  const child1 = fakeChild('child-1', [])
+  const child2 = fakeChild('child-2', [])
+  const agents = {
+    get: (id) => (id === 'driver-1' ? driver : id === 'child-1' ? child1 : id === 'child-2' ? child2 : undefined),
+  }
+  const store = fakeStore([NODE])
+  const service = makeService({ store, subagents, agents })
+  const shared = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  const isolated = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1', cwd: '/tmp/iso/node1' })
+  await tick()
+  assert.equal(subagents.created.length, 2)
+  subagents.settle()
+  const [a, b] = await Promise.all([shared, isolated])
+  assert.equal(a.ok, true)
+  assert.equal(b.ok, true)
+  assert.equal(a.data.mode, 'continuable')
+  assert.equal(b.data.mode, 'isolated')
+  assert.equal(store.getNode('p1', 'node1').chatSessionId, 'child-1')
+})

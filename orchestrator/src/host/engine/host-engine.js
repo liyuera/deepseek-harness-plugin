@@ -11,6 +11,7 @@
  * 路由层：由 index.js 决定是否装配（未装配时路由返回 503 engine-unavailable）。
  */
 import { createAttemptExecutor } from './attempt.js'
+import { createWorkspaceIsolation } from './isolation.js'
 import { createEngineController } from './controller.js'
 import { createGovernor } from './governance.js'
 import { createNotificationService } from './notifications.js'
@@ -33,6 +34,7 @@ const inertSignal = () => new AbortController().signal
  * @param {() => number} [deps.now]
  * @param {number} [deps.tickMs]
  * @param {number} [deps.capacity] 运行时 maxActiveSubagents（传给 scheduler 做容量上限）
+ * @param {object} [deps.isolation] 隔离工作区服务（默认 `createWorkspaceIsolation()`；测试可注入）
  * @param {object} [deps.turnPortOptions] 传给 createSessionTurnPort（pollIntervalMs/timeoutMs，测试用）
  * @returns {{engineService: object, controller: object, resumeAll: Function, dispose: () => void}}
  */
@@ -45,6 +47,7 @@ export function createHostEngine({
   now = Date.now,
   tickMs,
   capacity,
+  isolation = createWorkspaceIsolation(),
   turnPortOptions,
 } = {}) {
   if (store === null || typeof store !== 'object' || typeof store.getProject !== 'function') {
@@ -93,7 +96,8 @@ export function createHostEngine({
 
   const executor = createAttemptExecutor({
     store,
-    ensureSession: async ({ projectId, nodeId, driverSessionId, forceNewSession }) => {
+    isolation,
+    ensureSession: async ({ projectId, nodeId, driverSessionId, forceNewSession, cwd }) => {
       if (forceNewSession === true && typeof store.setNodeChat === 'function') {
         await store.setNodeChat(projectId, nodeId, {
           chatSessionId: null,
@@ -101,7 +105,7 @@ export function createHostEngine({
           chatSandboxPinned: null,
         })
       }
-      const result = await openSession({ driverSessionId, projectId, nodeId })
+      const result = await openSession({ driverSessionId, projectId, nodeId, ...(typeof cwd === 'string' && cwd !== '' ? { cwd } : {}) })
       if (result === null || result === undefined || result.ok !== true) return result ?? { ok: false, code: 'session-unavailable' }
       return { ok: true, sessionId: result.data.childSessionId, created: result.data.created === true }
     },

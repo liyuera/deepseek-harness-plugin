@@ -11,3 +11,6 @@ code-review/patch-dev.yml
 
 orchestrator/.tmp/
 orchestrator/node_modules/
+
+# P6-16 隔离工作区副本（attempt 结束会清理；崩溃残留不进版本库）
+.orchestrator/iso/

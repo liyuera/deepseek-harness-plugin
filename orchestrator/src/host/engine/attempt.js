@@ -47,6 +47,9 @@ const fail = (code, message, extra) => ({ ok: false, code, message, ...extra })
  * @param {Function} [deps.checks] 默认 `runChecks`
  * @param {Function} [deps.baselineSnapshot] 默认 `baseline`
  * @param {Function} [deps.compareSnapshot] 默认 `compare`
+ * @param {{prepare: Function, apply: Function, discard: Function}} [deps.isolation]
+ *   隔离工作区服务（P6-16）：项目 `settings.isolateWorktrees === true` 时，可写节点在
+ *   `<项目>/.orchestrator/iso/...` 副本里执行，验收通过后按 scope 回写主工作区。
  * @param {() => number} [deps.now]
  * @param {() => string} [deps.createAttemptId]
  * @param {number} [deps.checkTimeoutMs] 传给 checks 的默认超时
@@ -59,6 +62,7 @@ export function createAttemptExecutor({
   checks = runChecks,
   baselineSnapshot = baseline,
   compareSnapshot = compare,
+  isolation: isolationService,
   now = Date.now,
   createAttemptId = () => `attempt-${randomUUID()}`,
   checkTimeoutMs,
@@ -89,6 +93,32 @@ export function createAttemptExecutor({
     const attemptId = createAttemptId()
     const startedAt = now()
 
+    // P6-16：可写节点在隔离副本里执行（settings.isolateWorktrees）。准备失败则降级为
+    // 共享工作区执行（记录 isolationFallback 证据），不阻塞主流程。
+    const settings = isRecord(project.settings) ? project.settings : {}
+    const wantsIsolation = isRecord(isolationService) && typeof isolationService.prepare === 'function'
+      && settings.isolateWorktrees === true
+      && node.readOnly !== true
+      && (node.kind === 'task' || node.kind === 'review')
+    let isolation = null
+    let isolationFallback = null
+    if (wantsIsolation) {
+      const prepared = await isolationService.prepare({
+        projectId: project.id,
+        nodeId,
+        attemptId,
+        root: project.cwd,
+      })
+      if (prepared.ok === true) isolation = prepared
+      else isolationFallback = { code: prepared.code ?? 'isolation-failed', message: prepared.message ?? '' }
+    }
+    const workspaceCwd = isolation !== null ? isolation.dir : project.cwd
+    const isolationEvidence = () => ({
+      ...(isolation !== null ? { isolation: { isolated: true, dir: isolation.rel } } : {}),
+      ...(isolationFallback !== null ? { isolationFallback } : {}),
+    })
+
+    try {
     const started = await store.transition(project.id, nodeId, {
       to: 'running',
       event: 'start',
@@ -107,6 +137,7 @@ export function createAttemptExecutor({
         nodeId,
         driverSessionId,
         forceNewSession: trigger === 'retry-new-session',
+        ...(isolation !== null ? { cwd: isolation.dir } : {}),
       })
     } catch (error) {
       session = { ok: false, code: 'session-error', message: errorMessage(error) }
@@ -126,7 +157,7 @@ export function createAttemptExecutor({
     // 2. 基线（attempt 前快照；失败不阻断执行，证据记为 null baseline）
     let snapshot = null
     try {
-      snapshot = await baselineSnapshot({ cwd: project.cwd })
+      snapshot = await baselineSnapshot({ cwd: workspaceCwd })
     } catch {
       snapshot = null
     }
@@ -144,6 +175,7 @@ export function createAttemptExecutor({
       turnEnd: null,
       startedAt,
       cost: { tokensIn: 0, tokensOut: 0, ms: 0 },
+      evidence: isolationEvidence(),
     }
     await store.putAttempt(attempt)
 
@@ -212,7 +244,8 @@ export function createAttemptExecutor({
     const attemptTurnStart = turnValues(turn).turnStart
 
     while (true) {
-      const evidence = await collectEvidence({ project, node, snapshot, compareSnapshot })
+      const evidence = await collectEvidence({ cwd: workspaceCwd, project, node, snapshot, compareSnapshot })
+      Object.assign(evidence, isolationEvidence())
       // 归属：别的在途节点 scope 内的改动算 foreignChange（只提示）；其余越界 = violation
       // （明确归属本节点 → blocked(scope-violation)，立即停派发，不进入 continuation）。
       // P6-07：归属窗口不只看「现在还在途的节点」，还看**与本 attempt 时间窗重叠的**其它
@@ -278,7 +311,7 @@ export function createAttemptExecutor({
         })
       }
       const checkResult = await runNodeChecks(checkList, {
-        cwd: project.cwd,
+        cwd: workspaceCwd,
         changedFiles: evidence.files,
         timeoutMs: checkTimeoutMs,
       })
@@ -290,6 +323,26 @@ export function createAttemptExecutor({
       const turnStart = attemptTurnStart
 
       if (passed) {
+        // P6-16：把隔离副本里 scope 内的改动回写主工作区（冲突 → merge-conflict）。
+        if (isolation !== null && typeof isolationService.apply === 'function') {
+          const merged = await isolationService.apply({
+            prepared: isolation,
+            scope: Array.isArray(node.scope) ? node.scope : [],
+            changedFiles: evidence.files,
+            deletedFiles: evidence.deleted,
+          })
+          if (merged.ok !== true) {
+            evidence.applyFailure = { code: merged.code ?? 'merge-conflict', files: merged.files ?? [] }
+            return finishBlocked({
+              project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
+              code: merged.code === 'scope-violation' ? 'scope-violation' : 'merge-conflict',
+              stopReason: 'completed',
+              reason: { code: merged.code ?? 'merge-conflict', message: merged.message ?? '隔离副本回写失败' },
+              turn: currentTurn, result: currentClaim, evidence, event: 'fail',
+            })
+          }
+          evidence.applied = { files: merged.files, deleted: merged.deleted }
+        }
         const done = await store.transition(project.id, nodeId, {
           to: 'done',
           event: 'pass',
@@ -414,6 +467,12 @@ export function createAttemptExecutor({
         })
       }
       currentTurn = nextTurn
+    }
+    } finally {
+      // 隔离副本无论成功/失败/中止都清理（回写已在 pass 分支完成）。
+      if (isolation !== null && typeof isolationService.discard === 'function') {
+        await isolationService.discard({ prepared: isolation }).catch(() => undefined)
+      }
     }
   }
 
@@ -651,7 +710,7 @@ function attributeOutOfScope({ store, project, nodeId, outOfScope, attemptStart 
   return { violations, foreign, foreignFrom: [...concurrentIds].sort() }
 }
 
-async function collectEvidence({ project, node, snapshot, compareSnapshot }) {
+async function collectEvidence({ cwd, project, node, snapshot, compareSnapshot }) {
   const base = {
     baselineId: snapshot !== null ? snapshot.baselineId : null,
     files: [],
@@ -663,7 +722,7 @@ async function collectEvidence({ project, node, snapshot, compareSnapshot }) {
   if (snapshot === null) return base
   try {
     const diff = await compareSnapshot({
-      cwd: project.cwd,
+      cwd: cwd ?? project.cwd,
       baseline: snapshot,
       scope: Array.isArray(node.scope) ? node.scope : [],
     })

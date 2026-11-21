@@ -70,10 +70,13 @@ async function listDirBounded(dir, out = [], limit = MAX_DIR_ENTRIES, base = dir
 /**
  * 工作区遍历：跳过 `.git`（单独做元数据 hash），默认跳过 `node_modules`
  * （`includeIgnoredDirs: true` 时纳入，用于排查「写进 ignored 目录」的绕过）。
+ * P6-16：`.orchestrator`（含隔离副本）永远跳过——否则每个 attempt 的隔离目录都会
+ * 出现在别的 attempt 证据里。
  */
 async function walk(dir, options, base = dir, out = []) {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     if (entry.name === '.git') continue
+    if (entry.name === '.orchestrator') continue
     if (entry.name === 'node_modules' && options.includeIgnoredDirs !== true) continue
     const path = join(dir, entry.name)
     const rel = posix(relative(base, path))

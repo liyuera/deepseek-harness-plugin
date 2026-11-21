@@ -1,10 +1,11 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { lstat, mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createStore } from '../src/host/store.js'
 import { createAttemptExecutor } from '../src/host/engine/attempt.js'
+import { createWorkspaceIsolation } from '../src/host/engine/isolation.js'
 import { buildAttemptPrompt } from '../src/host/engine/prompt.js'
 import { validateClaim } from '../src/host/engine/claim.js'
 
@@ -617,4 +618,102 @@ test('P6-12：turn 子代理崩溃（no-claim）→ blocked(no-claim)，attempt 
   assert.equal(result.code, 'no-claim')
   assert.equal(store.getNode('p1', 't1').blockedReason.code, 'no-claim')
   assert.equal(store.getAttempt('p1', 't1', 1).stopReason, 'error')
+})
+
+async function isolationWorkspace() {
+  const cwd = await workspace()
+  await mkdir(join(cwd, 'src'), { recursive: true })
+  await writeFile(join(cwd, 'src', 'app.js'), 'export const v = 1\n')
+  return cwd
+}
+
+test('P6-16：开启 isolateWorktrees → 在隔离副本执行，验收通过后回写主工作区并清理副本', async () => {
+  const cwd = await isolationWorkspace()
+  const { store } = await seeded({ cwd, scope: ['src/**'] })
+  await store.updateProject('p1', { settings: { isolateWorktrees: true } })
+  const seen = {}
+  const { executor } = executorFor(store, {
+    isolation: createWorkspaceIsolation(),
+    ensureSession: async ({ cwd: sessionCwd }) => {
+      seen.sessionCwd = sessionCwd
+      return { ok: true, sessionId: 's-iso', created: true }
+    },
+    sendTurn: async () => {
+      // 子代理在隔离副本里工作：改一个、加一个
+      assert.match(seen.sessionCwd, /\.orchestrator\/iso\//)
+      await writeFile(join(seen.sessionCwd, 'src', 'app.js'), 'export const v = 2\n')
+      await writeFile(join(seen.sessionCwd, 'src', 'extra.js'), 'export const extra = true\n')
+      return {
+        claim: { status: 'done', summary: '完成', changedFiles: ['src/app.js', 'src/extra.js'] },
+        turnStart: 1,
+        turnEnd: 2,
+      }
+    },
+  })
+  const result = await executor.run({ project: store.getProject('p1'), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, true, JSON.stringify(result).slice(0, 300))
+  // 主工作区拿到回写
+  assert.equal(await readFile(join(cwd, 'src', 'app.js'), 'utf8'), 'export const v = 2\n')
+  assert.equal(await readFile(join(cwd, 'src', 'extra.js'), 'utf8'), 'export const extra = true\n')
+  // 隔离副本已清理（父目录 .orchestrator/iso 允许保留，但不应再有 attempt 目录），证据可追溯
+  const isoEntries = await readdir(join(cwd, '.orchestrator', 'iso')).catch(() => [])
+  assert.deepEqual(isoEntries, [])
+  const attempt = store.getAttempt('p1', 't1', 1)
+  assert.equal(attempt.evidence.isolation.isolated, true)
+  assert.deepEqual(attempt.evidence.applied.files.sort(), ['src/app.js', 'src/extra.js'])
+})
+
+test('P6-16：回写冲突（主工作区被并发改动）→ blocked(merge-conflict)，不覆盖主工作区', async () => {
+  const cwd = await isolationWorkspace()
+  const { store } = await seeded({ cwd, scope: ['src/**'] })
+  await store.updateProject('p1', { settings: { isolateWorktrees: true } })
+  const seen = {}
+  const { executor } = executorFor(store, {
+    isolation: createWorkspaceIsolation(),
+    ensureSession: async ({ cwd: sessionCwd }) => {
+      seen.sessionCwd = sessionCwd
+      return { ok: true, sessionId: 's-iso', created: true }
+    },
+    sendTurn: async () => {
+      await writeFile(join(seen.sessionCwd, 'src', 'app.js'), 'export const v = 2\n')
+      // attempt 期间主工作区被人工编辑
+      await writeFile(join(cwd, 'src', 'app.js'), 'export const v = 99 // human\n')
+      return { claim: { status: 'done', summary: '完成', changedFiles: ['src/app.js'] }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  const result = await executor.run({ project: store.getProject('p1'), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'merge-conflict')
+  assert.equal(store.getNode('p1', 't1').status, 'blocked')
+  assert.equal(store.getNode('p1', 't1').blockedReason.code, 'merge-conflict')
+  assert.equal(await readFile(join(cwd, 'src', 'app.js'), 'utf8'), 'export const v = 99 // human\n')
+  const attempt = store.getAttempt('p1', 't1', 1)
+  assert.deepEqual(attempt.evidence.applyFailure.files, ['src/app.js'])
+})
+
+test('P6-16：未开启 isolateWorktrees → 不建隔离副本（走共享工作区）', async () => {
+  const cwd = await isolationWorkspace()
+  const { store } = await seeded({ cwd, scope: ['src/**'] })
+  let preparedCalls = 0
+  const fakeIsolation = {
+    async prepare() { preparedCalls += 1; return { ok: false, code: 'should-not-call' } },
+    async apply() { throw new Error('should-not-call') },
+    async discard() {},
+  }
+  const seen = {}
+  const { executor } = executorFor(store, {
+    isolation: fakeIsolation,
+    ensureSession: async ({ cwd: sessionCwd }) => {
+      seen.sessionCwd = sessionCwd
+      return { ok: true, sessionId: 's-shared', created: true }
+    },
+    sendTurn: async () => {
+      await writeFile(join(cwd, 'src', 'app.js'), 'export const v = 2\n')
+      return { claim: { status: 'done', summary: '完成', changedFiles: ['src/app.js'] }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, true)
+  assert.equal(preparedCalls, 0)
+  assert.equal(seen.sessionCwd, undefined, '共享工作区不传 cwd')
 })

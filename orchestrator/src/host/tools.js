@@ -134,10 +134,14 @@ const planEdgeSchema = objectSchema({
 /** Parameters registered with the host; also the shape the model sees. */
 export const TOOL_PARAMETERS = Object.freeze({
   project: objectSchema({
-    action: { type: 'string', enum: ['create', 'list', 'open', 'delete'], description: 'create 新建项目；list 列出当前工作区项目；open 读取一个项目；delete 删除项目（含节点/边/执行记录，不可恢复）' },
+    action: { type: 'string', enum: ['create', 'list', 'open', 'update', 'delete'], description: 'create 新建；list 列出；open 读取；update 改项目设置；delete 删除（含节点/边/执行记录，不可恢复）' },
     name: { type: 'string', description: 'create 的项目名（默认「未命名项目」）' },
     cwd: { type: 'string', description: 'create 的工作目录，必须等于当前会话工作区（省略则取当前工作区）' },
-    projectId: { type: 'string', description: 'open/delete 的项目 id' },
+    projectId: { type: 'string', description: 'open/update/delete 的项目 id' },
+    settings: objectSchema({
+      isolateWorktrees: { type: 'boolean', description: '是否开启隔离工作区（可写节点在 .orchestrator/iso 副本执行，成功后按 scope 回写）' },
+      maxWorkers: { type: 'integer', minimum: 1, maximum: 3, description: '项目并发 worker 上限（≤3）' },
+    }),
   }, ['action']),
   node: objectSchema({
     action: { type: 'string', enum: ['create', 'update', 'delete'], description: '节点写操作' },
@@ -194,7 +198,7 @@ export const TOOL_PARAMETERS = Object.freeze({
 
 /** Tool descriptions (shared by registration and diagnostics). */
 export const TOOL_DESCRIPTIONS = Object.freeze({
-  project: '编排台项目：create 在当前工作区新建项目、list 列出当前工作区项目、open 读取项目（含节点/边）、delete 删除项目（级联节点/边/执行记录，不可恢复）。',
+  project: '编排台项目：create 新建、list 列出、open 读取（含节点/边）、update 改项目设置（isolateWorktrees/maxWorkers）、delete 删除（级联，不可恢复）。',
   node: '编排台节点：在项目内 create/update/delete 节点（改父级/状态/验收等）；delete 有子节点时需要 cascade。',
   status: '编排台项目状态：返回项目、节点、边与统计（total/done/running）。',
   scan: '编排台工作区勘察：返回技术栈/包管理器/目录/测试/README/git 分支等有界画像（不跑子进程、不读凭据）。',
@@ -292,6 +296,28 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
         const guard = assertProject(input.projectId, current)
         if (!guard.ok) return guard
         return { ok: true, data: { project: guard.project } }
+      }
+      if (action === 'update') {
+        const guard = assertProject(input.projectId, current)
+        if (!guard.ok) return guard
+        const raw = isPlainObject(input.settings) ? input.settings : null
+        if (raw === null) return fail('invalid-arguments', 'update 需要 settings 对象')
+        const patch = {}
+        const unknown = Object.keys(raw).filter((key) => !['isolateWorktrees', 'maxWorkers'].includes(key))
+        if (unknown.length > 0) return fail('invalid-arguments', `未知设置项：${unknown.join(', ')}`)
+        if (raw.isolateWorktrees !== undefined) {
+          if (typeof raw.isolateWorktrees !== 'boolean') return fail('invalid-arguments', 'isolateWorktrees 必须是布尔值')
+          patch.isolateWorktrees = raw.isolateWorktrees
+        }
+        if (raw.maxWorkers !== undefined) {
+          if (!Number.isInteger(raw.maxWorkers) || raw.maxWorkers < 1 || raw.maxWorkers > 3) {
+            return fail('invalid-arguments', 'maxWorkers 必须是 1–3 的整数')
+          }
+          patch.maxWorkers = raw.maxWorkers
+        }
+        const updated = await store.updateProject(guard.project.id, { settings: { ...guard.project.settings, ...patch } })
+        if (updated.ok !== true) return updated
+        return { ok: true, data: { project: updated.project } }
       }
       if (action === 'delete') {
         const guard = assertProject(input.projectId, current)
