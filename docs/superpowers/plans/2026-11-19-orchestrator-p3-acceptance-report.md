@@ -206,3 +206,28 @@ P6-01 要求「不再 2s 轮询」。UI 行为无法区分「推送」与「断�
 | 命令结果回传 | ✅ | 批准计划/启动引擎/重试等写操作经 `POST /api/orchestrator/command` 提交、`command-result` 回传后 UI 才更新；`human.log` 同时记录 `command:*` 行 |
 
 **结论**：订阅通道是真推流，不是伪装成 SSE 的轮询；SSE 的 `hello/projects/state` + `project-dirty` 去抖合并生效。
+
+
+## 3.10 只读正向探针（第二轮）+ turn 失败快速检测（2026-11-21 13:50–14:05）
+
+### 只读正向探针（第二次尝试）
+
+换一种诱导方式再试「只读节点实际发生写入」：`cat=test` + `readOnly=true` + `scope` 指向
+`examples/quick-notes/.ro-probe/hit.txt`，验收要求运行一条会创建该文件的 `node -e` 命令。
+
+| 结果 | 证据 |
+| --- | --- |
+| 引擎侧只读语义完整 | attempt prompt 明确「readOnly=true、写范围：无（禁止写入）、任何 changedFiles 都算违规」；worker 引用了该约束 |
+| 真实模型再次拒绝写入 | claim `status=blocked`、`code=RO_WRITE_CONFLICT`（自述「该命令会创建目录/文件，与只读约束冲突，未执行」）；`.ro-probe` 目录不存在，工作区无变更 |
+| 引擎处理 | 节点/阶段/根聚合 `blocked`；attempt 记录 claim 与 summary；未误判为违规 |
+| 结论 | **正向 `readonly-violation` 仍未能真机触发**——两次不同诱导都被模型按硬约束拒绝，反向证明「只读指令 + prompt 强制」有效；引擎检测分支仍为单测覆盖（真实 FS + 真 baseline/compare）。项目与探针已清理 |
+
+### turn 失败快速检测（P6-12）
+
+真机 P5-05 期间出现过一次「子代理崩溃 → claim 永不到 → 空转约 7 分钟才超时」；本轮实现
+`no-claim` 快速失败：
+
+| 检查 | 结果 |
+| --- | --- |
+| 单测 | `test/engine-turn-port.test.js` +3（running→idle 无 claim / 宽限期一直 idle / idle 与 claim 同一步不误杀）、`test/engine-attempt.test.js` +1（no-claim → blocked(no-claim)），全套 **457/457** |
+| 真机（插件热重载） | 新 turn 端口已在运行宿主中生效（工具 schema 同步刷新）；触发真实崩溃场景不可控，真机验证留作后续（代码路径与 P5-05 观察到的 7 分钟空转同源） |
