@@ -5,6 +5,11 @@
  * 一轮 turn 的完成信号 = 该 attempt 的 `claimedAt` 在投递后前进（模型调用
  * `orch_submit_result` 落库）；没有会话事件可用时这是最小可靠闭环。
  * 超时/中止都折成带 code 的异常，由 attempt 执行器归类。
+ *
+ * P6-12：子代理 turn 失败（异常退出/空转）时 claim 永远不会来；只靠 10 分钟超时会让
+ * 节点空转很久（真机 P5-05 实测一次 7 分钟）。这里同时读子会话 agent 的 `status`
+ * （`idle` | `running`）：投递后见过 `running` 又回到 `idle`、且 claim 未前进，判
+ * `no-claim` 立即失败；投递后 grace 期内从未 running（消息没被消费）同样判 `no-claim`。
  */
 const pollDefault = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 const codedError = (code, message = code) => {
@@ -27,6 +32,7 @@ const isRecord = (value) => value !== null && typeof value === 'object' && !Arra
  * @param {() => number} [deps.now]
  * @param {number} [deps.pollIntervalMs]
  * @param {number} [deps.timeoutMs]
+ * @param {number} [deps.idleGraceMs] 投递后允许子会话保持 idle 的宽限期（默认 5000ms）
  * @param {(ms: number) => Promise<void>} [deps.sleep]
  * @returns {{sendTurn: Function, abort: Function}}
  */
@@ -37,6 +43,7 @@ export function createSessionTurnPort({
   now = Date.now,
   pollIntervalMs = 500,
   timeoutMs = 10 * 60 * 1000,
+  idleGraceMs = 5000,
   sleep = pollDefault,
 } = {}) {
   if (store === null || typeof store !== 'object' || typeof store.getActiveAttemptBySession !== 'function') {
@@ -50,7 +57,20 @@ export function createSessionTurnPort({
   }
   const interval = Number.isInteger(pollIntervalMs) && pollIntervalMs >= 0 ? pollIntervalMs : 500
   const limit = Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 10 * 60 * 1000
+  const idleGrace = Number.isInteger(idleGraceMs) && idleGraceMs >= 0 ? idleGraceMs : 5000
   const timestamp = () => (Number.isFinite(now()) ? now() : Date.now())
+
+  /** 子会话 agent 的实时状态；拿不到（会话已销毁/字段缺失）返回 undefined。 */
+  const sessionStatusOf = (sessionId) => {
+    try {
+      const agent = agents.get(sessionId)
+      return agent !== null && typeof agent === 'object' && (agent.status === 'idle' || agent.status === 'running')
+        ? agent.status
+        : undefined
+    } catch {
+      return undefined
+    }
+  }
 
   /** 投递一轮并等待 claim（模型调用 orch_submit_result 后 claimedAt 前进）。 */
   async function sendTurn({ sessionId, driverSessionId, content, signal, attempt } = {}) {
@@ -68,11 +88,37 @@ export function createSessionTurnPort({
 
     await subagents.sendMessage(driver, sessionId, content, { signal })
     const turnStart = timestamp()
+    let sawRunning = false
+    let idleSince = null
+    /** claim 是否已前进（no-claim 判定前再确认一次，避开「claim 刚写入」的竞态）。 */
+    const claimed = () => {
+      const row = store.getAttempt(active.projectId, active.nodeId, active.attemptNo)
+      return isRecord(row) && isRecord(row.claim)
+        && (Number.isFinite(row.claimedAt) ? row.claimedAt : 0) > baselineClaimedAt
+        ? row
+        : null
+    }
     for (;;) {
       if (signal?.aborted === true) throw abortError()
-      const row = store.getAttempt(active.projectId, active.nodeId, active.attemptNo)
-      if (isRecord(row) && isRecord(row.claim) && (Number.isFinite(row.claimedAt) ? row.claimedAt : 0) > baselineClaimedAt) {
-        return { claim: row.claim, turnStart, turnEnd: timestamp() }
+      const row = claimed()
+      if (row !== null) return { claim: row.claim, turnStart, turnEnd: timestamp() }
+      const status = sessionStatusOf(sessionId)
+      if (status === 'running') {
+        sawRunning = true
+        idleSince = null
+      } else if (status === 'idle') {
+        if (idleSince === null) idleSince = timestamp()
+        if (sawRunning || timestamp() - idleSince >= idleGrace) {
+          // 给 claim 落库最后一小段时间，然后按「turn 结束未 claim」快速失败。
+          await sleep(interval)
+          const late = claimed()
+          if (late !== null) return { claim: late.claim, turnStart, turnEnd: timestamp() }
+          throw codedError('no-claim', sawRunning
+            ? '子代理 turn 已结束但未提交 claim（可能失败/空转）'
+            : `子代理 ${String(idleGrace)}ms 内仍未开始 turn（消息未被消费）`)
+        }
+      } else {
+        idleSince = null
       }
       if (timestamp() - turnStart >= limit) throw codedError('timeout', `turn 超时（${limit}ms）未收到 claim`)
       await sleep(interval)

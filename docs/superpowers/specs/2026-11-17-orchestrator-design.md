@@ -1829,3 +1829,21 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 
 **测试**：`test/canvas-data.test.js` 1 例（取消节点不计叶子/不计数；client-drift 保持两副本一致）。
 **真机**：热重载后同项目卡片变为「13/13 完成 · 0 待人工 · 0 待审批」。
+
+
+## P6-12 turn 失败快速检测（no-claim）
+
+**问题（P5-05 真机实测）**：子代理 turn 异常结束（模型崩溃/空转、消息未被消费）时不会调用
+`orch_submit_result`，claim 永远不到；turn 端口只认 claim，只能等 **10 分钟超时**才失败。
+真机出现过一次约 7 分钟空转（随后自动重试才恢复），期间节点一直 `running`。
+
+**修正**（`src/host/engine/turn-port.js`）：
+- 投递后除轮询 claim，还读子会话 agent 的实时 `status`（`idle` | `running`，dsh-agent 公开字段）；
+- 见过 `running` 后又回到 `idle`、且 claim 未前进 → 立即 `no-claim`（再给一个 poll 间隔让 claim
+  落库，避免与「claim 刚写入」竞态）；
+- 投递后 `idleGraceMs`（默认 5000ms）内始终 `idle`（消息没被消费）→ 同样 `no-claim`；
+- 超时仍保留为最后兜底；`no-claim` 在 `attempt.js` 归一为节点失败码，`retry.js` 按 `auto`
+  分类（最多 4 次尝试），不再等 10 分钟。
+
+**测试**：`test/engine-turn-port.test.js` +3 例（running→idle 无 claim、宽限期一直 idle、idle 与
+claim 同一步到达不误杀）；`test/engine-attempt.test.js` +1 例（no-claim → blocked(no-claim)）。

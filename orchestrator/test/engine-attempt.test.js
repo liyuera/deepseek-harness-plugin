@@ -603,3 +603,18 @@ test('P6-09：claim 没声明任何文件（changedFiles=[]）→ 越界仍阻�
   assert.equal(result.ok, false)
   assert.equal(result.code, 'scope-violation')
 })
+
+test('P6-12：turn 子代理崩溃（no-claim）→ blocked(no-claim)，attempt stopReason=error', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd })
+  const error = new Error('子代理 turn 已结束但未提交 claim')
+  error.code = 'no-claim'
+  const { executor } = executorFor(store, {
+    sendTurn: async () => { throw error },
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'no-claim')
+  assert.equal(store.getNode('p1', 't1').blockedReason.code, 'no-claim')
+  assert.equal(store.getAttempt('p1', 't1', 1).stopReason, 'error')
+})

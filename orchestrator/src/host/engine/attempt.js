@@ -167,7 +167,7 @@ export function createAttemptExecutor({
       })
     } catch (error) {
       const aborted = signal?.aborted === true || error?.name === 'AbortError'
-      const code = aborted ? 'user-abort' : (error?.code === 'timeout' || error?.code === 'ETIMEDOUT' ? 'timeout' : 'session-error')
+      const code = aborted ? 'user-abort' : classifyTurnError(error)
       const stopReason = aborted ? 'user-abort' : (code === 'timeout' ? 'timeout' : 'error')
       return finishBlocked({
         project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
@@ -387,7 +387,7 @@ export function createAttemptExecutor({
         })
       } catch (error) {
         const aborted = signal?.aborted === true || error?.name === 'AbortError'
-        const code = aborted ? 'user-abort' : (error?.code === 'timeout' || error?.code === 'ETIMEDOUT' ? 'timeout' : 'session-error')
+        const code = aborted ? 'user-abort' : classifyTurnError(error)
         const stopReason = aborted ? 'user-abort' : (code === 'timeout' ? 'timeout' : 'error')
         return finishBlocked({
           project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
@@ -584,6 +584,14 @@ function normalizeChecks(node, project) {
   if (nodeChecks.length > 0) return nodeChecks
   const settings = isRecord(project.settings) ? project.settings : {}
   return Array.isArray(settings.checks) ? settings.checks.filter((check) => isRecord(check)) : []
+}
+
+/** P6-12：turn 错误码归一到节点失败码（no-claim = 子代理 turn 结束但没有 claim）。 */
+function classifyTurnError(error) {
+  const code = isRecord(error) || error instanceof Error ? error?.code : undefined
+  if (code === 'timeout' || code === 'ETIMEDOUT') return 'timeout'
+  if (code === 'no-claim') return 'no-claim'
+  return 'session-error'
 }
 
 /**

@@ -49,15 +49,20 @@ async function seeded({ sessionId = 's-1' } = {}) {
 const driverAgent = { id: 'driver-1' }
 const content = [{ type: 'text', text: '做一个登录' }]
 
-function harness(store, { sleep, nowRef } = {}) {
+function harness(store, { sleep, nowRef, childStatus = null, idleGraceMs } = {}) {
   const sent = []
   const interrupted = []
   let clock = 1000
   const now = nowRef ?? (() => clock)
+  const child = childStatus === null ? undefined : { id: 's-1', status: childStatus }
   const port = createSessionTurnPort({
     store,
     agents: {
-      get: (sessionId) => (sessionId === 'driver-1' ? driverAgent : undefined),
+      get: (sessionId) => {
+        if (sessionId === 'driver-1') return driverAgent
+        if (child !== undefined && sessionId === 's-1') return child
+        return undefined
+      },
     },
     subagents: {
       async sendMessage(sender, target, body, options) {
@@ -70,9 +75,10 @@ function harness(store, { sleep, nowRef } = {}) {
     now,
     pollIntervalMs: 50,
     timeoutMs: 100,
+    ...(Number.isInteger(idleGraceMs) ? { idleGraceMs } : {}),
     sleep: sleep ?? (async (ms) => { clock += ms }),
   })
-  return { port, sent, interrupted, advance: (ms) => { clock += ms } }
+  return { port, sent, interrupted, child, advance: (ms) => { clock += ms } }
 }
 
 test('sendTurn：投递后轮询 claim，claimedAt 前进即返回', async () => {
@@ -145,4 +151,53 @@ test('abort：走 subagents.interrupt（ancestor 授权）', async () => {
   assert.equal(interrupted[0].target, 's-1')
   assert.equal(interrupted[0].options.kind, 'ancestor')
   assert.equal(interrupted[0].options.agent, driverAgent)
+})
+
+test('P6-12：子会话 running→idle 且未 claim → 立即 no-claim（不再等 10 分钟超时）', async () => {
+  const store = await seeded()
+  const { port, child } = harness(store, {
+    childStatus: 'running',
+    timeoutMs: 60_000,
+    sleep: async () => {
+      // 第一次轮询：子代理正常运行；第二次：turn 结束但没有 claim（模拟子代理崩溃）。
+      child.status = 'idle'
+    },
+  })
+  await assert.rejects(
+    port.sendTurn({ sessionId: 's-1', driverSessionId: 'driver-1', content, attempt: { attemptId: 'attempt-1' } }),
+    (error) => {
+      assert.equal(error.code, 'no-claim')
+      assert.match(error.message, /未提交 claim/)
+      return true
+    },
+  )
+})
+
+test('P6-12：投递后宽限期内子会话一直 idle → no-claim（消息未被消费）', async () => {
+  const store = await seeded()
+  const { port } = harness(store, { childStatus: 'idle', idleGraceMs: 60, timeoutMs: 60_000 })
+  await assert.rejects(
+    port.sendTurn({ sessionId: 's-1', driverSessionId: 'driver-1', content, attempt: { attemptId: 'attempt-1' } }),
+    (error) => {
+      assert.equal(error.code, 'no-claim')
+      assert.match(error.message, /仍未开始 turn/)
+      return true
+    },
+  )
+})
+
+test('P6-12：子会话转 idle 的同一步 claim 已写入 → 仍按成功返回（不误杀）', async () => {
+  const store = await seeded()
+  const { port, child } = harness(store, {
+    childStatus: 'running',
+    timeoutMs: 60_000,
+    sleep: async () => {
+      child.status = 'idle'
+      await store.setAttemptClaim('p1', 't1', 1, { status: 'done', summary: '完成' })
+    },
+  })
+  const result = await port.sendTurn({
+    sessionId: 's-1', driverSessionId: 'driver-1', content, attempt: { attemptId: 'attempt-1', attemptNo: 1 },
+  })
+  assert.equal(result.claim.summary, '完成')
 })

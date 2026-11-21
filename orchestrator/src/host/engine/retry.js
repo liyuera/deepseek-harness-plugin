@@ -2,7 +2,7 @@
  * 失败分类与重试决策（P3-09，spec §8.5 / §8.10.4）。
  *
  * 三层语义：
- *   - `auto`：可自动重试（timeout / bad-output / session-error / crash；checks-failed
+ *   - `auto`：可自动重试（timeout / no-claim / bad-output / session-error / crash；checks-failed
  *     由 continuation 承载，但按「计重试」口径分类）；
  *   - `manual`：不自动重试，等人工处理（user-abort / interrupted / 会话不可用 / 容量 /
  *     驱动离线 / continuation 耗尽）；
@@ -25,6 +25,8 @@ const policy = (kind, consumesAttempt, backoffMs = 0) => Object.freeze({ kind, c
 /** 失败码 → 重试策略。 */
 export const FAILURE_POLICIES = Object.freeze({
   timeout: policy('auto', true),
+  // P6-12：子代理 turn 结束但没有 claim（崩溃/空转）——和 timeout 一样可自动重试。
+  'no-claim': policy('auto', true),
   'bad-output': policy('auto', true),
   'session-error': policy('auto', true),
   crash: policy('auto', true),
