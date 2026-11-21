@@ -1903,3 +1903,13 @@ claim 同一步到达不误杀）；`test/engine-attempt.test.js` +1 例（no-cl
 `test/engine-attempt.test.js` +3 例（隔离执行+回写+清理、冲突→merge-conflict、未开启不复制）；
 `test/sessions.test.js` +2 例（cwd 透传/不写 chat 绑定、隔离与人工会话不共享 in-flight）；
 `test/tools.test.js` +1 例（settings 白名单）。**真机**：验收报告 §3.13。
+
+**边界与后续（P6-16 已知限制）**：
+1. 这是**软隔离**：子会话 cwd 指向副本，但 DSH 的 `workspace-write` 沙箱根仍是项目工作区
+   （宿主 API 暂无「per-session 沙箱根」），worker 理论上可写到主工作区其它路径；拦不住的部分
+   由「回写 scope 校验 + 基线 diff 证据 + 主工作区 hash 冲突检测」兜底。硬隔离需要宿主提供
+   按会话的 sandbox root（或真正 git worktree + 独立 worktree root）。
+2. 副本复制的是源码（不含 `.git`/`node_modules`），大仓库每次 attempt 有一次性 IO；后续可加
+   「文件数/体积上限 + 超限自动降级共享工作区」。
+3. 调度器仍按「scope 冲突即串行」保守派发；隔离落地后可以放宽（不同 scope 并行写各自的副本），
+   下一轮再评估。
