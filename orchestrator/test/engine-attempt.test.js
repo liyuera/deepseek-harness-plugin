@@ -717,3 +717,60 @@ test('P6-16：未开启 isolateWorktrees → 不建隔离副本（走共享工�
   assert.equal(preparedCalls, 0)
   assert.equal(seen.sessionCwd, undefined, '共享工作区不传 cwd')
 })
+
+async function gateSeeded({ status = 'queued' } = {}) {
+  const cwd = await workspace()
+  const store = createStore(fakeDomain())
+  await store.openProject({ id: 'p1', name: '演示', cwd, status: 'running', planVersion: 1, approvedPlanVersion: 1, settings: {} })
+  await store.putNode({ id: 'root', projectId: 'p1', parentId: null, kind: 'project', name: '演示' })
+  await store.putNode({
+    id: 'g1', projectId: 'p1', parentId: 'root', kind: 'gate', name: '验收门禁',
+    status, acceptance: ['产物齐全'], scope: [], intent: '检查验收文档',
+  })
+  return { store, cwd }
+}
+
+test('P6-17：gate 节点走审批 prompt；claim done → done（不写文件）', async () => {
+  const { store, cwd } = await gateSeeded()
+  const prompts = []
+  const { executor } = executorFor(store, {
+    sendTurn: async ({ content }) => {
+      prompts.push(content.map((block) => block.text).join('\n'))
+      return { claim: { status: 'done', summary: '通过：验收文档齐全' }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 'g1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, true)
+  assert.equal(store.getNode('p1', 'g1').status, 'done')
+  assert.match(prompts[0], /审批员/)
+  assert.match(prompts[0], /orch_submit_result/)
+  assert.match(prompts[0], /通过.*驳回|驳回.*理由/s)
+})
+
+test('P6-17：审批员驳回 → blocked(gate-rejected)，不做 continuation、不重试', async () => {
+  const { store, cwd } = await gateSeeded()
+  let turns = 0
+  const { executor } = executorFor(store, {
+    sendTurn: async () => {
+      turns += 1
+      return { claim: { status: 'blocked', code: 'gate-rejected', summary: '验收文档缺少证据链接' }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 'g1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'gate-rejected')
+  assert.equal(turns, 1, '驳回是终态决定，不继续 correction 轮')
+  assert.equal(store.getNode('p1', 'g1').status, 'blocked')
+  assert.equal(store.getNode('p1', 'g1').blockedReason.code, 'gate-rejected')
+  assert.match(store.getNode('p1', 'g1').blockedReason.message, /缺少证据链接/)
+})
+
+test('P6-17：审批员未给 code 的驳回默认落 gate-rejected', async () => {
+  const { store, cwd } = await gateSeeded()
+  const { executor } = executorFor(store, {
+    sendTurn: async () => ({ claim: { status: 'blocked', summary: '不通过' }, turnStart: 1, turnEnd: 2 }),
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 'g1', driverSessionId: 'driver-1' })
+  assert.equal(result.code, 'gate-rejected')
+  assert.equal(store.getNode('p1', 'g1').blockedReason.code, 'gate-rejected')
+})

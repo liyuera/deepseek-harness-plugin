@@ -350,3 +350,50 @@ test('P6-16 orch_project update：白名单设置 isolateWorktrees/maxWorkers，
   assert.equal(partial.ok, true)
   assert.deepEqual(partial.data.project.settings, { isolateWorktrees: true, maxWorkers: 1 })
 })
+
+test('P6-17 orch_plan：提交后调用计划审批员，结果合并进响应；审批员缺席时保持原样', async () => {
+  const store = createStore(fakeDomain())
+  const workspace = { cwd: '/tmp/plan-approver-demo' }
+  const project = await store.openProject({ id: 'p1', name: '演示', cwd: workspace.cwd, status: 'planning', planVersion: 0, settings: {} })
+  assert.equal(project.ok, true)
+  const planService = {
+    async submitPlan({ projectId }) {
+      return {
+        ok: true,
+        planVersion: 1,
+        status: 'awaiting-approval',
+        gateNodeId: 'sys:plan-approval-v1',
+        summary: { planVersion: 1, nodeCount: 1, planNodeCount: 1 },
+        next: '等待人工审批',
+        project: store.getProject(projectId),
+      }
+    },
+  }
+  const calls = []
+  const planApprover = {
+    async reviewPlan({ projectId }) {
+      calls.push(projectId)
+      return { ok: true, approved: false, reason: '缺少测试任务', applied: true, planVersion: 1 }
+    },
+  }
+  const handlers = makeToolHandlers({ store, planService, planApprover })
+  const result = await handlers.plan({ projectId: 'p1', nodes: [{ id: 'root', kind: 'project', title: '演示' }] }, workspace)
+  assert.equal(result.ok, true)
+  assert.deepEqual(calls, ['p1'])
+  assert.equal(result.data.approval.approved, false)
+  assert.match(result.data.next, /审批员已驳回/)
+
+  // 审批员不可用：返回 approval 错误 + 保留人工审批提示
+  const failingApprover = { async reviewPlan() { return { ok: false, code: 'driver-unavailable', message: '无驱动' } } }
+  const fallback = makeToolHandlers({ store, planService, planApprover: failingApprover })
+  const fallbackResult = await fallback.plan({ projectId: 'p1', nodes: [] }, workspace)
+  assert.equal(fallbackResult.ok, true)
+  assert.equal(fallbackResult.data.approval.code, 'driver-unavailable')
+  assert.match(fallbackResult.data.next, /审批员不可用/)
+
+  // 不传 approver：行为与旧版一致（无 approval 字段）
+  const legacy = makeToolHandlers({ store, planService })
+  const legacyResult = await legacy.plan({ projectId: 'p1', nodes: [] }, workspace)
+  assert.equal(legacyResult.ok, true)
+  assert.equal('approval' in legacyResult.data, false)
+})

@@ -36,11 +36,13 @@ const asArray = (value) => (Array.isArray(value) ? value : [])
  * 节点的执行者类别：worker / verifier / system / driver(orchestrator 叶子) / human / none。
  *
  * @param {object|null|undefined} node
- * @returns {'worker'|'verifier'|'system'|'human'|'none'}
+ * @returns {'worker'|'verifier'|'system'|'approver'|'human'|'none'}
  */
 export function executorOf(node) {
   if (!isRecord(node)) return 'none'
-  if (node.kind === 'gate' || node.kind === 'human') return 'human'
+  // P6-17：普通 gate/human 节点由**审批员子代理**审批（approver）；系统门禁
+  // （sys:plan-approval-v* 等 system=true）仍由计划审批服务/人工处理，不进派发队列。
+  if (node.kind === 'gate' || node.kind === 'human') return node.system === true ? 'human' : 'approver'
   if (node.kind === 'review') return 'verifier'
   if (node.kind !== 'task') return 'none'
   // P6-03：所有 task 都必须被执行（设计/调研/契约类也一样）；

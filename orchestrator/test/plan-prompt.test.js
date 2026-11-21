@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildPlanDraftPrompt } from '../src/host/plan-prompt.js'
+import { buildPlanApprovalPrompt, buildPlanDraftPrompt } from '../src/host/plan-prompt.js'
 
 const project = { id: 'proj-abc', name: '速记增强', cwd: '/tmp/workspace' }
 
@@ -40,4 +40,24 @@ test('plan prompt：缺失 project 字段时降级而不抛错', () => {
   assert.ok(prompt.includes('工作区：'))
   const empty = buildPlanDraftPrompt(null, null)
   assert.ok(empty.includes('REQUIREMENT>>>'), '空需求也要有闭合数据块')
+})
+
+test('buildPlanApprovalPrompt：包含审批关注点、计划摘要数据块与 JSON 输出要求', () => {
+  const { text } = buildPlanApprovalPrompt({
+    project: { id: 'p1', name: '演示', cwd: '/tmp/p1', brief: '做一个功能' },
+    summary: { planVersion: 2, nodeCount: 3, planNodeCount: 3, checks: [{ name: 'c', command: 'node -e ""' }], scopeUnion: ['src/a.js'], firstWave: [{ id: 't1', title: '任务' }], risks: ['宽范围'] },
+    nodes: [{ id: 't1', kind: 'task', name: '任务', scope: ['src/a.js'], acceptance: ['ok'] }],
+  })
+  for (const needle of ['计划审批员', '需求覆盖', '写范围', '验收', '风险', '"approved"', 'JSON']) {
+    assert.ok(text.includes(needle), `缺少提示：${needle}`)
+  }
+  assert.ok(text.includes('"scopeUnion"'), '计划摘要应作为数据块')
+  assert.ok(text.includes('演示'))
+})
+
+test('buildPlanApprovalPrompt：缺字段/空计划时降级不抛错', () => {
+  const { text } = buildPlanApprovalPrompt({ project: null, summary: null, nodes: null })
+  assert.ok(text.includes('规则') || text.includes('审批关注点'))
+  assert.ok(text.includes('-BEGIN'))
+  assert.ok(text.includes('-END'))
 })

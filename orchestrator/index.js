@@ -42,6 +42,7 @@ import { createProjectAgentService } from './src/host/project-agent.js'
 import { createHostEngine } from './src/host/engine/host-engine.js'
 import { createProposalService } from './src/host/engine/proposals.js'
 import { createPropagationService } from './src/host/engine/propagation.js'
+import { createPlanApprover } from './src/host/plan-approver.js'
 import { makeToolDefinitions } from './src/host/tools.js'
 
 export const name = 'orchestrator'
@@ -239,6 +240,11 @@ export function apply(ctx) {
         }
 
         const planService = createPlanService({ store })
+        // P6-17：计划审批员（子代理审计划，通过/驳回+理由）；不可用时保留人工审批。
+        const planApprover = agents !== undefined && subagents !== undefined
+          && typeof subagents.startActivation === 'function'
+          ? createPlanApprover({ planService, store: engineStore, agents, subagents, ensureDriver })
+          : undefined
         // P4-03：提议服务同时供工具（orch_propose）与路由（影响卡决策）使用。
         const proposalService = createProposalService({ store })
         const propagationService = createPropagationService({ store })
@@ -248,6 +254,7 @@ export function apply(ctx) {
           planService,
           proposalService,
           forgetProject: (projectId) => engineService?.forgetProject?.({ projectId }),
+          ...(planApprover !== undefined ? { planApprover } : {}),
         })
         for (const definition of definitions) {
           try {

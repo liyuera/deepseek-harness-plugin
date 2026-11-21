@@ -33,6 +33,7 @@ const isRecord = (value) => value !== null && typeof value === 'object' && !Arra
  * @param {number} [deps.pollIntervalMs]
  * @param {number} [deps.timeoutMs]
  * @param {number} [deps.idleGraceMs] 投递后允许子会话保持 idle 的宽限期（默认 5000ms）
+ * @param {number} [deps.idleConfirmMs] `whenIdle()` 兑现后等待 claim 的确认窗口（默认 1500ms）
  * @param {(ms: number) => Promise<void>} [deps.sleep]
  * @returns {{sendTurn: Function, abort: Function}}
  */
@@ -44,6 +45,7 @@ export function createSessionTurnPort({
   pollIntervalMs = 500,
   timeoutMs = 10 * 60 * 1000,
   idleGraceMs = 5000,
+  idleConfirmMs = 1500,
   sleep = pollDefault,
 } = {}) {
   if (store === null || typeof store !== 'object' || typeof store.getActiveAttemptBySession !== 'function') {
@@ -58,7 +60,18 @@ export function createSessionTurnPort({
   const interval = Number.isInteger(pollIntervalMs) && pollIntervalMs >= 0 ? pollIntervalMs : 500
   const limit = Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 10 * 60 * 1000
   const idleGrace = Number.isInteger(idleGraceMs) && idleGraceMs >= 0 ? idleGraceMs : 5000
+  const idleConfirm = Number.isInteger(idleConfirmMs) && idleConfirmMs >= 0 ? idleConfirmMs : 1500
   const timestamp = () => (Number.isFinite(now()) ? now() : Date.now())
+
+  /** 取子会话 agent 对象（拿不到返回 undefined）。 */
+  const childAgentOf = (sessionId) => {
+    try {
+      const agent = agents.get(sessionId)
+      return agent !== null && typeof agent === 'object' ? agent : undefined
+    } catch {
+      return undefined
+    }
+  }
 
   /** 子会话 agent 的实时状态；拿不到（会话已销毁/字段缺失）返回 undefined。 */
   const sessionStatusOf = (sessionId) => {
@@ -90,6 +103,20 @@ export function createSessionTurnPort({
     const turnStart = timestamp()
     let sawRunning = false
     let idleSince = null
+    // P6-12 补充：有些运行时拿不到 `agent.status`，`whenIdle()` 仍能告诉我们「子会话整个
+    // 停稳了」。投递后等一拍再挂监听，避免把「投递前就已经 idle」误判成 turn 结束。
+    let idleResolvedAt = null
+    const childAgent = childAgentOf(sessionId)
+    if (childAgent !== undefined && typeof childAgent.whenIdle === 'function') {
+      await sleep(Math.min(interval, 200))
+      const statusAfterSend = sessionStatusOf(sessionId)
+      if (statusAfterSend !== 'running') {
+        Promise.resolve()
+          .then(() => childAgent.whenIdle())
+          .then(() => { idleResolvedAt = timestamp() })
+          .catch(() => undefined)
+      }
+    }
     /** claim 是否已前进（no-claim 判定前再确认一次，避开「claim 刚写入」的竞态）。 */
     const claimed = () => {
       const row = store.getAttempt(active.projectId, active.nodeId, active.attemptNo)
@@ -119,6 +146,11 @@ export function createSessionTurnPort({
         }
       } else {
         idleSince = null
+      }
+      if (idleResolvedAt !== null && timestamp() - idleResolvedAt >= idleConfirm) {
+        const late = claimed()
+        if (late !== null) return { claim: late.claim, turnStart, turnEnd: timestamp() }
+        throw codedError('no-claim', '子代理已停稳但未提交 claim（可能失败/空转）')
       }
       if (timestamp() - turnStart >= limit) throw codedError('timeout', `turn 超时（${limit}ms）未收到 claim`)
       await sleep(interval)

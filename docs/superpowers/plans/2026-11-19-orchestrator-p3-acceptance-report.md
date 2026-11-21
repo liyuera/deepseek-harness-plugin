@@ -284,3 +284,23 @@ P6-01 要求「不再 2s 轮询」。UI 行为无法区分「推送」与「断�
 
 **意义**：这是「并发写入归属」问题的根治——worker 只在自己的副本里写，主工作区只在验收通过后按 scope 回写，
 且回写前做 hash 冲突检测；`readonly-violation` 的观测也变成可控（只读节点不隔离、但仍可对比主工作区）。
+
+
+## 3.14 人工门禁改审批员子代理（P6-17）真机验收（2026-11-21 15:18–15:31）
+
+**做法**：新建项目「审批员验证」（5 节点：task → gate → human）→ `orch_plan` 提交计划（**不点任何批准**）→
+引擎启动后观察 gate/human 节点的审批员子代理执行 → 全链路 done。
+
+| 环节 | 结果 | 证据 |
+| --- | --- | --- |
+| 计划自动审批（不落人工） | ✅ | `orch_plan` 返回 `approval:{approved:true, reason:…}`；`planApprovals[0].note` = `agent-approver: 可批准：…依赖 task→gate→human 方向正确、无环，首波仅含任务…`；项目直接 `running`、`approvedPlanVersion=1` |
+| 新项目无 driver 也能审 | ✅ | 项目 `driverLease=null`，审批员通过 `ensureDriver(cwd)` 现建驱动后完成审查 |
+| 计划被驳回时会回传理由 | ✅ | 另一项目「速记增强」v4/v5 计划两次被审批员驳回（例如「缺依赖边，质量门禁会先于实现执行」「空容器永不派发」），`next` 带完整驳回理由，项目回 `planning`，approvePlan 未写 |
+| 普通 gate 节点由审批员审批 | ✅ | `ap-gate` 派发为 attempt（approver prompt）；真实审批员只读核验产物 + 复跑 check，`orch_submit_result` accepted，节点 `done` |
+| 普通 human 节点由审批员审批 | ✅ | `ap-human` 在门禁 done 后被派发，审批员确认「前置门禁 done、产物符合」，claim accepted，节点 `done` |
+| 审批链路不写文件 | ✅ | gate/human 节点 `readOnly=true`、scope 空；attempt 证据 `files=[]`、`outOfScope=[]`（只读审批） |
+| 项目收口 | ✅ | 5/5 节点 done、根/阶段聚合 `done`；计划审批门禁 `sys:plan-approval-v1=done`（agent 审批） |
+| 发现并修复的集成缺口 | ✅ | 首轮 gate 审批员调用 `orch_submit_result` 被拒（`not-claimable-node`，工具只放行 task/review）→ 门禁按 `interrupted`（引擎重载）收口；修复：非 system 的 gate/human 允许 claim（system 计划门禁仍拒），并补 handler→turn-port 集成测试；重试后闭环成功 |
+
+**结论**：人工门禁已改为「子代理审批员」审批——有通过/驳回+理由、有审计、失败时回退人工；
+计划审批与节点门禁两条链路都在真机上跑通（含一次审批员驳回计划并让规划代理改计划的真实回合）。

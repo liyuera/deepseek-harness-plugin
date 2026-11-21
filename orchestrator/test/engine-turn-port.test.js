@@ -201,3 +201,29 @@ test('P6-12：子会话转 idle 的同一步 claim 已写入 → 仍按成功返
   })
   assert.equal(result.claim.summary, '完成')
 })
+
+test('P6-12b：拿不到 agent.status 时用 whenIdle() 判定 turn 结束（no-claim）', async () => {
+  const store = await seeded()
+  let idleResolve
+  const idlePromise = new Promise((resolve) => { idleResolve = resolve })
+  const child = { id: 's-1', whenIdle: () => idlePromise } // 没有 status 字段
+  const port = createSessionTurnPort({
+    store,
+    agents: { get: (id) => (id === 'driver-1' ? driverAgent : id === 's-1' ? child : undefined) },
+    subagents: { async sendMessage() { /* 永不 claim */ } },
+    pollIntervalMs: 5,
+    timeoutMs: 60_000,
+    idleConfirmMs: 10,
+    sleep: async (ms) => { await new Promise((resolve) => setTimeout(resolve, ms)) },
+  })
+  const pending = port.sendTurn({
+    sessionId: 's-1', driverSessionId: 'driver-1', content, attempt: { attemptId: 'attempt-1' },
+  })
+  // 投递后一拍挂上 whenIdle，再让它兑现（模拟 turn 结束）
+  setTimeout(() => { idleResolve() }, 30)
+  await assert.rejects(pending, (error) => {
+    assert.equal(error.code, 'no-claim')
+    assert.match(error.message, /已停稳/)
+    return true
+  })
+})

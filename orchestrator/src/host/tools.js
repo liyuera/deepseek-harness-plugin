@@ -205,7 +205,7 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   plan: '编排台计划提交：v0.5 计划校验（V1–V21 子集）→ merge 落库 → planVersion+1 → 生成 sys:plan-approval-vN 人工审批门禁；校验失败不写任何节点。',
   impact: '编排台影响面预演（只读）：给出变更类别、受影响节点（下游/上游/兄弟+原因）、首跳计数与自动/人工传播判定；不落库。',
   propose: '编排台变更提议：把既有节点的 spec/contract/structure/scope 变更写入 proposals（同 node+类别合并）、返回影响面；人工批准后由宿主执行传播，不直接改节点。',
-  submitResult: '编排台节点执行结果：在 task/review 节点会话里提交 claim（status/summary/changedFiles…）。claim 只触达验收流程，不直接写 done；终态由引擎写。',
+  submitResult: '编排台节点执行结果：在 task/review 或普通审批节点（gate/human，非系统门禁）会话里提交 claim（status/summary/changedFiles…）。claim 只触达验收流程，不直接写 done；终态由引擎写。',
   retry: '编排台重试：把 blocked 节点解除阻塞回 ready（引擎会重新派发）；非 blocked 节点拒绝。与画布「重试」按钮同义。',
 })
 
@@ -215,7 +215,7 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
  * @param {{store: object}} deps the Task 2 store (`createStore(domain)`)
  * @returns {{project: Function, node: Function, status: Function}}
  */
-export function makeToolHandlers({ store, planService: providedPlanService, proposalService, forgetProject } = {}) {
+export function makeToolHandlers({ store, planService: providedPlanService, proposalService, forgetProject, planApprover } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeToolHandlers({ store }) requires the opened project store')
   }
@@ -486,8 +486,10 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
     },
 
     /**
-     * 提交节点 claim（P3-07）：只在「有进行中 attempt 的 task/review 节点会话」里可用。
-     * 只写 attempt.claim；节点状态由引擎在 turn 结束后验收推进。
+     * 提交节点 claim（P3-07）：在「有进行中 attempt 的 task/review 节点会话」或
+     * **普通审批节点**（P6-17：gate/human 且非系统门禁）会话里可用。只写 attempt.claim；
+     * 节点状态由引擎在 turn 结束后验收推进。系统门禁（sys:plan-approval-v*）由
+     * plan-approver/人工处理，不走 claim。
      *
      * @param {{status?: string, summary?: string, changedFiles?: string[], deviations?: string[], failedChecks?: string[], evidence?: object, code?: string}} args
      * @param {{cwd: string, sessionId?: string}} workspace
@@ -501,8 +503,9 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
       if (active === undefined) return fail('no-active-attempt', '当前会话没有进行中的 attempt')
       const node = store.getNode(active.projectId, active.nodeId)
       if (node === undefined) return fail('unknown-node', `节点不存在：${active.nodeId}`)
-      if (node.kind !== 'task' && node.kind !== 'review') {
-        return fail('not-claimable-node', '只有 task/review 节点会话可以提交结果')
+      const approvalNode = (node.kind === 'gate' || node.kind === 'human') && node.system !== true
+      if (node.kind !== 'task' && node.kind !== 'review' && !approvalNode) {
+        return fail('not-claimable-node', '只有 task/review 或普通审批节点会话可以提交结果')
       }
 
       const verdict = validateClaim(isPlainObject(args) ? args : {})
@@ -607,7 +610,32 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
       const guard = assertProject(input.projectId, current)
       if (!guard.ok) return guard
       const result = await planService.submitPlan({ projectId: guard.project.id, input })
-      return result.ok ? { ok: true, data: result } : result
+      if (result.ok !== true) return result
+      // P6-17：计划提交后交给审批员子代理审（通过/驳回+理由）；审批员不可用/解析失败时
+      // 保留人工审批（项目停在 awaiting-approval，UI 卡片仍可批）。
+      let approval = null
+      if (planApprover !== null && planApprover !== undefined && typeof planApprover.reviewPlan === 'function') {
+        try {
+          approval = await planApprover.reviewPlan({ projectId: guard.project.id })
+        } catch (error) {
+          approval = fail('approval-failed', `审批员调用失败：${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      const project = store.getProject(guard.project.id) ?? result.project
+      const summary = approval !== null && approval.ok === true && approval.applied === true
+        ? `${approval.approved ? '审批员已批准' : '审批员已驳回'}计划 v${String(result.planVersion)}：${approval.reason}`
+        : (result.next ?? '')
+      return {
+        ok: true,
+        data: {
+          ...result,
+          project,
+          ...(approval !== null ? { approval } : {}),
+          next: approval !== null && approval.ok === true && approval.applied === true
+            ? summary
+            : `${String(result.next ?? '')}${approval !== null && approval.ok !== true ? `（审批员不可用：${approval.code}）` : ''}`,
+        },
+      }
     },
   }
 }
@@ -635,11 +663,11 @@ const unknownArgument = (parameters, args) => {
  *   (`exec.agent.session.header.cwd` / `exec.agent.id`); `index.js` supplies it.
  * @returns {object[]} three tool definitions
  */
-export function makeToolDefinitions({ store, workspaceOf, planService, proposalService, forgetProject } = {}) {
+export function makeToolDefinitions({ store, workspaceOf, planService, proposalService, forgetProject, planApprover } = {}) {
   if (typeof workspaceOf !== 'function') {
     throw new TypeError('makeToolDefinitions({ workspaceOf }) requires a workspace resolver')
   }
-  const handlers = makeToolHandlers({ store, planService, proposalService, forgetProject })
+  const handlers = makeToolHandlers({ store, planService, proposalService, forgetProject, planApprover })
 
   const define = (name, description, parameters, invoke) => ({
     name,

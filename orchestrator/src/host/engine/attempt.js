@@ -29,7 +29,7 @@ import { baseline, compare } from './baseline.js'
 import { compileScope } from './glob.js'
 import { runChecks } from './checks.js'
 import { validateClaim } from './claim.js'
-import { buildAttemptPrompt, buildContinuationPrompt } from './prompt.js'
+import { buildApprovalPrompt, buildAttemptPrompt, buildContinuationPrompt } from './prompt.js'
 import { MAX_ATTEMPTS, decideRetry } from './retry.js'
 
 /** spec §8.10.2：单节点验收 continuation 轮次上限（每轮 = 一个 continuation turn）。 */
@@ -187,7 +187,11 @@ export function createAttemptExecutor({
     }
 
     // 4. prompt + turn
-    const prompt = buildAttemptPrompt({ project, node, upstream, previousFailure })
+    // P6-17：gate/human 节点走审批 prompt（审批员不写文件，通过/驳回由 claim 回传）。
+    const isApproval = node.kind === 'gate' || node.kind === 'human'
+    const prompt = isApproval
+      ? buildApprovalPrompt({ project, node, upstream })
+      : buildAttemptPrompt({ project, node, upstream, previousFailure })
     let turn
     try {
       turn = await sendTurn({
@@ -219,10 +223,15 @@ export function createAttemptExecutor({
     }
     const claim = verdict.claim
     if (claim.status === 'blocked') {
+      // P6-17：审批员驳回统一落 gate-rejected（validateClaim 会把缺省 code 归一成 'blocked'，
+      // 审批节点上把它提升成 gate-rejected，便于 UI/通知区分「审批驳回」与普通受阻）。
+      const code = isApproval
+        ? (claim.code === 'blocked' || claim.code === null || claim.code === undefined ? 'gate-rejected' : claim.code)
+        : (claim.code ?? 'blocked')
       return finishBlocked({
         project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
-        code: claim.code ?? 'blocked', stopReason: 'completed',
-        reason: { code: claim.code ?? 'blocked', message: claim.summary },
+        code, stopReason: 'completed',
+        reason: { code, message: claim.summary },
         turn, result: claim,
       })
     }
@@ -381,7 +390,8 @@ export function createAttemptExecutor({
         ? mismatch
         : { code: 'checks-failed', message: acceptanceMessage(acceptance) }
 
-      if (correctionRounds >= maxCorrectionRounds) {
+      // 审批节点：驳回 = 终态决定，不做 continuation（人工可在 UI 重新发起）。
+      if (correctionRounds >= (isApproval ? 0 : maxCorrectionRounds)) {
         // 耗尽：等人工（不自动 failed），attempt 记 failure，写通知。
         await store.putAttempt({
           ...attempt,

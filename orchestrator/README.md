@@ -92,6 +92,7 @@ orchestrator/
 - **容器状态聚合（P6-05）**：写入任何节点后按 spec §306 聚合父容器（blocked > stale > running > awaiting-human > 全 done→done；全 draft→draft；全 ready→ready；混合→running），规划中（未批准）容器保持 draft。
 - **任务执行语义（P6-02/P6-03）**：`readOnly:true` 仅表示「不得修改文件」，任务仍会被派发执行；**所有 task（含 spec/decision/contract 等设计/调研类）都进入调度队列**，只有 gate/human 不派发。只读节点出现任何文件改动会以 `readonly-violation` 失败。
 - **操作日志（P6-04）**：所有写操作与人工操作都记审计——自动执行（engine tick/attempt/transition）、人工审核（批准/驳回计划、门禁、提议）、agent 工具调用、画布按钮点击。**只写文件，不写存储表**：`~/.dsh/orchestrator/logs/<项目名-projectId>/<YYYY-MM-DD>/<类型>.log`（每行一条 JSON），类型 = `engine`（自动执行）/`human`（人工审核）/`ui`（画布按钮）/`agent`（agent 工具）/`system`；无项目事件进 `_global/`；根目录可用 `DSH_ORCHESTRATOR_LOG_DIR` 覆盖；写入是异步旁路，失败不影响主流程。
+- **人工门禁改审批员（P6-17）**：计划审批门禁与普通 gate/human 节点都不再等人工点批准，而是派一个**审批员子代理**读计划摘要/节点信息/checks/上游证据后返回「通过 / 驳回+理由」；计划被驳回时理由回传规划代理重改；审批员不可用（无驱动/超时/输出无法解析）时回退人工审批，UI 审批卡仍可用。gate/human 驳回落 `blocked(gate-rejected)`。
 - **规划成本（P6-06）**：规划代理 prompt 内联计划 schema 速查（结构/kind/cat/scope/acceptance/边方向/readOnly）并禁止读插件源码猜 schema；实测同一需求从 2.6M token 未出计划降到 176k token 出 15 节点计划。
 - **越界归属（P6-07/P6-09）**：基线 diff 的越界文件按三层归属——并发 attempt 时间窗重叠的节点 scope、以及 claim 里声明过的文件；未归属的记 `evidence.unclaimedChanges`（只提示），claim 承认的越界或没有自述变化才 `blocked(scope-violation)`。并行 worker/主会话同时改仓库不再误杀。
 - **重试工具（P6-08）**：`orch_retry({projectId,nodeId,reason?})` 把 `blocked` 节点解除阻塞回 `ready`（与画布「重试」同义），agent 可自行修复后继续，不必等人工点 UI。

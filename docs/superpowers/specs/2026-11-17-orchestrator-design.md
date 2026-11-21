@@ -1913,3 +1913,34 @@ claim 同一步到达不误杀）；`test/engine-attempt.test.js` +1 例（no-cl
    「文件数/体积上限 + 超限自动降级共享工作区」。
 3. 调度器仍按「scope 冲突即串行」保守派发；隔离落地后可以放宽（不同 scope 并行写各自的副本），
    下一轮再评估。
+
+
+## P6-17 人工门禁改为「审批员子代理」审批（不是自动通过）
+
+**需求**：所有 human/gate 门禁不再要求人工点批准，而是**调用一个子代理审批员**，由它根据节点信息
+（intent/acceptance/checks/上游证据/计划摘要）判断「通过 / 驳回+驳回理由」。
+
+**两条链路**：
+
+1. **计划审批门禁（`sys:plan-approval-v*`）**：`orch_plan` 提交成功后，`plan-approver` 服务直接
+   `subagents.startActivation` 一个一次性审批员子会话（cwd=项目目录、`delivery:'caller'`、
+   `outputSchema:{approved:boolean, reason:string}`），读计划摘要（checks/scopeUnion/firstWave/risks）
+   与节点清单后给结论：
+   - 通过 → `planService.approvePlan`（写 `planApprovals.by=user, note='agent-approver: …'`，项目 `running`）；
+   - 驳回 → `planService.rejectPlan(reason)`，项目回 `planning`，理由随 `orch_plan` 响应回传给规划代理修改计划；
+   - 审批员不可用（无驱动且 ensureDriver 失败/超时/输出无法解析）→ **保留人工审批**，项目停在
+     `awaiting-approval`，UI 审批卡仍可点。
+   - 新项目首次出计划时 driver 可能还没起来：用注入的 `ensureDriver(cwd)` 现场建一个。
+2. **计划内的普通 gate/human 节点**：调度器 `executorOf` 返回 `approver`（不再跳过），引擎按普通
+   attempt 派发：prompt 用 `buildApprovalPrompt`（审批员角色、不写文件、输出
+   `{status:'done'|'blocked', code?, summary}`）；claim 通过 → `done`；claim 驳回（默认码
+   `gate-rejected`）→ `blocked(gate-rejected)`，且**不做 continuation**（驳回是终态决定）；
+   `orch_submit_result` 对非 system 的 gate/human 节点放行（系统计划门禁仍拒绝）。
+   gate/human 节点的 checks 照常由引擎执行；未经 claim 的 turn 结束由 turn-port 快速判 `no-claim`。
+
+**审计**：`human.log` 仍记录人工审批（fallback）；agent 审批员的计划决定写在 `planApprovals` 与
+tool 审计里（source=tool）；gate 审批 attempts 进 engine 审计（同普通 attempt）。
+
+**测试**：`test/plan-approver.test.js` 8 例；`test/engine-scheduler.test.js`（approver 派发）；`test/engine-attempt.test.js` 3 例（审批 prompt/驳回/默认码）；
+`test/engine-claim-tool.test.js` 2 例（gate/human 可 claim、system 拒绝 + handler→turn-port 集成）；
+`test/tools.test.js` / `test/plan-prompt.test.js`。**真机**：验收报告 §3.14。

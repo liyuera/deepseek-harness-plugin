@@ -52,7 +52,7 @@ const inputOf = (over = {}) => ({
   ...over,
 })
 
-test('executorOf：所有 task 都按 cat 派发（含 readOnly/设计类），review→verifier，门禁→human', () => {
+test('executorOf：所有 task 都按 cat 派发（含 readOnly/设计类），review→verifier，门禁→审批员', () => {
   assert.equal(executorOf(task('a')), 'worker')
   assert.equal(executorOf(task('a', { cat: 'test' })), 'system')
   assert.equal(executorOf(task('a', { kind: 'review' })), 'verifier')
@@ -63,8 +63,10 @@ test('executorOf：所有 task 都按 cat 派发（含 readOnly/设计类），r
   // readOnly 只限制写文件，不改变执行者：仍要派发（P6-02 修正）
   assert.equal(executorOf(task('a', { readOnly: true })), 'worker')
   assert.equal(executorOf(task('a', { readOnly: true, cat: 'test' })), 'system')
-  assert.equal(executorOf(task('a', { kind: 'gate' })), 'human')
-  assert.equal(executorOf(task('a', { kind: 'human' })), 'human')
+  // P6-17：普通门禁/人工节点交给审批员子代理；系统门禁（system=true）例外
+  assert.equal(executorOf(task('a', { kind: 'gate' })), 'approver')
+  assert.equal(executorOf(task('a', { kind: 'human' })), 'approver')
+  assert.equal(executorOf(task('a', { kind: 'gate', system: true })), 'human')
   assert.equal(executorOf(task('a', { kind: 'phase' })), 'none')
   assert.equal(executorOf(null), 'none')
 })
@@ -213,7 +215,7 @@ test('项目门禁：非 running / 未审批计划不派发', () => {
   assert.equal(unapproved.reason, 'plan-not-approved')
 })
 
-test('P6-03：设计类 task 也进入派发队列；只有门禁/人工节点不派发', () => {
+test('P6-03/P6-17：所有 task 进派发队列；普通门禁/人工节点由审批员审批（system 门禁不派发）', () => {
   // 设计/决策/契约类 task 逐个都能进入派发（容量默认 3，按单节点验证）
   for (const cat of ['spec', 'decision', 'contract']) {
     const plan = planTick(inputOf({
@@ -226,9 +228,13 @@ test('P6-03：设计类 task 也进入派发队列；只有门禁/人工节点�
   const gatePlan = planTick(inputOf({
     nodes: [task('gate', { kind: 'gate', scope: [] }), task('human', { kind: 'human', scope: [] })],
   }))
-  const reasons = Object.fromEntries(gatePlan.skipped.map((item) => [item.nodeId, item.reason]))
-  assert.equal(reasons.gate, 'human-gate')
-  assert.equal(reasons.human, 'human-gate')
+  const queuedIds = gatePlan.queued.map((item) => item.nodeId)
+  assert.deepEqual(queuedIds, ['gate', 'human'])
+  assert.equal(gatePlan.queued.every((item) => item.executor === 'approver'), true)
+
+  // 系统门禁（计划审批 v*）由计划审批员/人工处理，不进调度队列
+  const systemGate = planTick(inputOf({ nodes: [task('sys:gate', { kind: 'gate', scope: [], system: true })] }))
+  assert.equal(systemGate.queued.length, 0)
 })
 
 test('祖先链：祖先 draft/cancelled 或 gate 未决时不就绪', () => {
@@ -364,4 +370,30 @@ test('P6-10：容器被聚合成 running 不占 worker 名额（叶子仍可派�
   assert.equal(plan.summary.free, 3)
   assert.deepEqual(plan.queued.map((item) => item.nodeId).sort(), ['t1', 't2'])
   assert.equal(plan.skipped.some((item) => item.reason === 'capacity'), false)
+})
+
+test('P6-17：普通 gate/human 交给审批员（executor=approver）并进入派发队列；系统门禁仍跳过', () => {
+  const nodes = [
+    { id: 'root', projectId: 'p1', parentId: null, kind: 'project', name: '根', status: 'ready' },
+    { id: 'ph', projectId: 'p1', parentId: 'root', kind: 'phase', name: '阶段', status: 'ready' },
+    { id: 'gate1', projectId: 'p1', parentId: 'ph', kind: 'gate', name: '验收门禁', status: 'ready', acceptance: ['通过'] },
+    { id: 'human1', projectId: 'p1', parentId: 'ph', kind: 'human', name: '人工确认', status: 'ready', acceptance: ['确认'] },
+    { id: 'sys:plan-approval-v1', projectId: 'p1', parentId: 'root', kind: 'gate', name: '计划审批 v1', status: 'awaiting-human', system: true, acceptance: ['批'] },
+  ]
+  assert.equal(executorOf(nodes.find((node) => node.id === 'gate1')), 'approver')
+  assert.equal(executorOf(nodes.find((node) => node.id === 'human1')), 'approver')
+  assert.equal(executorOf(nodes.find((node) => node.id === 'sys:plan-approval-v1')), 'human')
+  const plan = planTick({
+    project: { id: 'p1', status: 'running', approvedPlanVersion: 1 },
+    nodes,
+    edges: [],
+    driver: { sessionId: 'd1', live: true, expiresAt: Date.now() + 60_000 },
+    now: Date.now(),
+  })
+  assert.equal(plan.ok, true)
+  const queued = plan.queued.map((item) => item.nodeId).sort()
+  assert.deepEqual(queued, ['gate1', 'human1'])
+  assert.equal(plan.queued.find((item) => item.nodeId === 'gate1').executor, 'approver')
+  // 系统计划门禁不在待办里（awaiting-human），不派发
+  assert.equal(plan.queued.some((item) => item.nodeId === 'sys:plan-approval-v1'), false)
 })

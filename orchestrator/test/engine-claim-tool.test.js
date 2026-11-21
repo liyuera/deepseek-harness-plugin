@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { makeToolDefinitions, makeToolHandlers } from '../src/host/tools.js'
+import { createSessionTurnPort } from '../src/host/engine/turn-port.js'
 import { createStore } from '../src/host/store.js'
 
 // ---------------------------------------------------------------------------
@@ -135,15 +136,32 @@ test('非法 claim（缺 summary/未知 status）被拒为 bad-output，不落�
   assert.equal(store.getAttempt('p1', 't1', 1).claim, undefined)
 })
 
-test('只有 task/review 节点会话可以 claim；gate 会话被拒', async () => {
+test('P6-17：普通 gate/human 审批会话可以 claim；系统门禁仍拒绝', async () => {
   const { store, handlers } = await seeded()
   await store.putNode({
     id: 'g1', projectId: 'p1', parentId: 'root', kind: 'gate', name: '门禁', status: 'ready',
   })
   await startAttempt(store, { nodeId: 'g1', sessionId: 'child-g' })
-  const result = await handlers.submitResult({ status: 'done', summary: '完成' }, workspaceOf('child-g'))
-  assert.equal(result.ok, false)
-  assert.equal(result.code, 'not-claimable-node')
+  const gate = await handlers.submitResult({ status: 'done', summary: '审批通过' }, workspaceOf('child-g'))
+  assert.equal(gate.ok, true)
+  assert.equal(store.getAttempt('p1', 'g1', 1).claim.summary, '审批通过')
+
+  await store.putNode({
+    id: 'h1', projectId: 'p1', parentId: 'root', kind: 'human', name: '确认', status: 'ready',
+  })
+  await startAttempt(store, { nodeId: 'h1', sessionId: 'child-h', attemptNo: 1 })
+  const human = await handlers.submitResult({ status: 'blocked', code: 'gate-rejected', summary: '不通过' }, workspaceOf('child-h'))
+  assert.equal(human.ok, true)
+  assert.equal(store.getAttempt('p1', 'h1', 1).claim.code, 'gate-rejected')
+
+  // 系统门禁（sys:plan-approval-v*）不走 claim：由 plan-approver/人工处理
+  await store.putNode({
+    id: 'sys:gate', projectId: 'p1', parentId: 'root', kind: 'gate', name: '计划审批', status: 'ready', system: true,
+  })
+  await startAttempt(store, { nodeId: 'sys:gate', sessionId: 'child-sys' })
+  const system = await handlers.submitResult({ status: 'done', summary: '完成' }, workspaceOf('child-sys'))
+  assert.equal(system.ok, false)
+  assert.equal(system.code, 'not-claimable-node')
 })
 
 test('review 节点会话可以 claim（verifier 产物）', async () => {
@@ -197,4 +215,34 @@ test('orch_submit_result 注册进工具定义且参数拒绝未知字段', asyn
   const bad = await submit.execute({ status: 'done', summary: 'x', extra: 1 }, {})
   assert.equal(bad.ok, false)
   assert.equal(bad.code, 'invalid-arguments')
+})
+
+
+test('P6-17 集成：审批 claim 经真实 handler 落库 → turn 端口放行（不再卡 no-claim）', async () => {
+  const { store, handlers } = await seeded()
+  await store.putNode({
+    id: 'g2', projectId: 'p1', parentId: 'root', kind: 'gate', name: '验收门禁', status: 'ready',
+  })
+  await startAttempt(store, { nodeId: 'g2', sessionId: 'child-g2' })
+  const driver = { id: 'driver-1' }
+  const port = createSessionTurnPort({
+    store,
+    agents: { get: (id) => (id === 'driver-1' ? driver : undefined) },
+    subagents: {
+      async sendMessage() {
+        // 审批员走真实工具提交 claim
+        const submitted = await handlers.submitResult({ status: 'done', summary: '通过：产物齐全' }, workspaceOf('child-g2'))
+        assert.equal(submitted.ok, true)
+      },
+    },
+    pollIntervalMs: 1,
+    timeoutMs: 1000,
+  })
+  const result = await port.sendTurn({
+    sessionId: 'child-g2',
+    driverSessionId: 'driver-1',
+    content: [{ type: 'text', text: '审批' }],
+    attempt: { attemptId: 'attempt-1', attemptNo: 1 },
+  })
+  assert.equal(result.claim.summary, '通过：产物齐全')
 })
