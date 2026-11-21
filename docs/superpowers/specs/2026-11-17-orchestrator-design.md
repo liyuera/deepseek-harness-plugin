@@ -1847,3 +1847,30 @@ tick（2s 或状态变更，单飞租约；上一次未结束则跳过）：
 
 **测试**：`test/engine-turn-port.test.js` +3 例（running→idle 无 claim、宽限期一直 idle、idle 与
 claim 同一步到达不误杀）；`test/engine-attempt.test.js` +1 例（no-claim → blocked(no-claim)）。
+
+
+## P6-14 节点受阻通知（避免「红点没人看见」）
+
+**问题**：节点因 `timeout` / `no-claim` / `scope-violation` / `checks-failed` 等受阻后，引擎只改状态；
+用户不在画布旁就完全不知道（P5-05 真机就出现过「引擎运行中但没人发现节点已 blocked」）。
+
+**修正**（`host-engine.js#runNode`）：节点最终落到 `blocked`/`failed` 时写一条 outbox 通知：
+- `kind: 'node-blocked'`、`dedupeKey: blocked:<nodeId>`（同节点反复失败只更新不刷屏）；
+- 消息带节点名、**真实失败码**（重试耗尽的聚合码 `crash` 会回溯成最后一次 `attempt.failure.code`，如 `timeout`）、
+  已尝试次数、原因摘要，以及「重试（画布/`orch_retry`）」或「停止收口」的动作提示；
+- 走既有 `notifications.flush` 限流（每项目每分钟 2 条）唤醒驱动/规划代理。
+
+**测试**：`test/engine-resume.test.js` +1 例（turn 超时 4 次重试 → failed + 通知，消息含 `timeout` 与「已尝试 4 次」）。
+
+
+## P6-15 orch_project delete（agent 侧项目清理）
+
+**问题**：删除项目只有 UI 按钮；agent 用 `orch_project` 只能 create/list/open，真机探针/压测项目必须人工清理。
+
+**实现**：`orch_project` 增加 `action: 'delete'`：
+- 工作区归属校验（只能删本工作区项目，跨工作区一律 `unknown-project`）；
+- `store.deleteProject` 级联节点/边/attempt/通知/提议；
+- 额外回调 `engineService.forgetProject(projectId)` 做运行时收口（停 tick、中止在途 attempt），
+  引擎不可用时静默降级（行已删除）。
+
+**测试**：`test/tools.test.js` +1 例（级联删除、forgetProject 回调、跨工作区/缺参拒绝）。

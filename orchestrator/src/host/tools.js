@@ -134,10 +134,10 @@ const planEdgeSchema = objectSchema({
 /** Parameters registered with the host; also the shape the model sees. */
 export const TOOL_PARAMETERS = Object.freeze({
   project: objectSchema({
-    action: { type: 'string', enum: ['create', 'list', 'open'], description: 'create 新建项目；list 列出当前工作区项目；open 读取一个项目' },
+    action: { type: 'string', enum: ['create', 'list', 'open', 'delete'], description: 'create 新建项目；list 列出当前工作区项目；open 读取一个项目；delete 删除项目（含节点/边/执行记录，不可恢复）' },
     name: { type: 'string', description: 'create 的项目名（默认「未命名项目」）' },
     cwd: { type: 'string', description: 'create 的工作目录，必须等于当前会话工作区（省略则取当前工作区）' },
-    projectId: { type: 'string', description: 'open 的项目 id' },
+    projectId: { type: 'string', description: 'open/delete 的项目 id' },
   }, ['action']),
   node: objectSchema({
     action: { type: 'string', enum: ['create', 'update', 'delete'], description: '节点写操作' },
@@ -194,7 +194,7 @@ export const TOOL_PARAMETERS = Object.freeze({
 
 /** Tool descriptions (shared by registration and diagnostics). */
 export const TOOL_DESCRIPTIONS = Object.freeze({
-  project: '编排台项目：create 在当前工作区新建项目、list 列出当前工作区项目、open 读取项目（含节点/边）。',
+  project: '编排台项目：create 在当前工作区新建项目、list 列出当前工作区项目、open 读取项目（含节点/边）、delete 删除项目（级联节点/边/执行记录，不可恢复）。',
   node: '编排台节点：在项目内 create/update/delete 节点（改父级/状态/验收等）；delete 有子节点时需要 cascade。',
   status: '编排台项目状态：返回项目、节点、边与统计（total/done/running）。',
   scan: '编排台工作区勘察：返回技术栈/包管理器/目录/测试/README/git 分支等有界画像（不跑子进程、不读凭据）。',
@@ -211,7 +211,7 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
  * @param {{store: object}} deps the Task 2 store (`createStore(domain)`)
  * @returns {{project: Function, node: Function, status: Function}}
  */
-export function makeToolHandlers({ store, planService: providedPlanService, proposalService } = {}) {
+export function makeToolHandlers({ store, planService: providedPlanService, proposalService, forgetProject } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeToolHandlers({ store }) requires the opened project store')
   }
@@ -292,6 +292,17 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
         const guard = assertProject(input.projectId, current)
         if (!guard.ok) return guard
         return { ok: true, data: { project: guard.project } }
+      }
+      if (action === 'delete') {
+        const guard = assertProject(input.projectId, current)
+        if (!guard.ok) return guard
+        const deleted = await store.deleteProject(guard.project.id)
+        if (deleted.ok !== true) return deleted
+        // 运行时收口（停 tick / 中止在途 attempt）；引擎不可用时静默，store 行已删。
+        if (typeof forgetProject === 'function') {
+          try { forgetProject(guard.project.id) } catch { /* 忽略 */ }
+        }
+        return { ok: true, data: { deleted: true, project: guard.project, removed: deleted.removed ?? null } }
       }
       if (action !== 'create') return fail('invalid-action', `未知 action：${String(action)}`)
 
@@ -598,11 +609,11 @@ const unknownArgument = (parameters, args) => {
  *   (`exec.agent.session.header.cwd` / `exec.agent.id`); `index.js` supplies it.
  * @returns {object[]} three tool definitions
  */
-export function makeToolDefinitions({ store, workspaceOf, planService, proposalService } = {}) {
+export function makeToolDefinitions({ store, workspaceOf, planService, proposalService, forgetProject } = {}) {
   if (typeof workspaceOf !== 'function') {
     throw new TypeError('makeToolDefinitions({ workspaceOf }) requires a workspace resolver')
   }
-  const handlers = makeToolHandlers({ store, planService, proposalService })
+  const handlers = makeToolHandlers({ store, planService, proposalService, forgetProject })
 
   const define = (name, description, parameters, invoke) => ({
     name,

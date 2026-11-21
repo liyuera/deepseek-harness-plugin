@@ -197,6 +197,33 @@ export function createHostEngine({
         await governor.recordResult({ projectId, ok: result.ok === true, failureCode: result.code }).catch(() => undefined)
       }
     }
+    // P6-14：节点受阻时写一条通知（去重按节点），避免「画布红点没人看见」；消息带失败码与
+    // 可选动作提示，flush 后由驱动会话唤醒规划代理跟进。
+    if (result !== undefined && result.ok !== true && (result.status === 'blocked' || result.status === 'failed')) {
+      const node = store.getNode(projectId, nodeId)
+      if (node !== undefined && (node.status === 'blocked' || node.status === 'failed')) {
+        // 重试耗尽时 result.code 是 `crash`（聚合码），真实失败码在最后一次 attempt.failure 里。
+        const attempts = store.listAttempts(projectId, nodeId)
+        const lastFailure = [...attempts].reverse()
+          .map((attempt) => (isRecord(attempt?.failure) && typeof attempt.failure.code === 'string' ? attempt.failure.code : null))
+          .find((code) => code !== null)
+        const code = lastFailure !== null && lastFailure !== undefined
+          ? lastFailure
+          : (typeof result.code === 'string' && result.code !== '' ? result.code : 'blocked')
+        const reason = isRecord(node.blockedReason) && typeof node.blockedReason.message === 'string'
+          ? node.blockedReason.message
+          : ''
+        const name = typeof node.name === 'string' && node.name !== '' ? node.name : nodeId
+        const tries = attempts.length > 0 ? `，已尝试 ${String(attempts.length)} 次` : ''
+        await notifications.notify({
+          projectId,
+          nodeId,
+          kind: 'node-blocked',
+          dedupeKey: `blocked:${nodeId}`,
+          message: `节点「${name}」受阻（${code}${tries}）${reason === '' ? '' : `：${reason}`}。修复后可重试（画布「重试」或 orch_retry），或停止项目收口。`,
+        }).catch(() => undefined)
+      }
+    }
     return result
   }
 

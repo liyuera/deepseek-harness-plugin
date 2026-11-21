@@ -242,7 +242,13 @@ export function apply(ctx) {
         // P4-03：提议服务同时供工具（orch_propose）与路由（影响卡决策）使用。
         const proposalService = createProposalService({ store })
         const propagationService = createPropagationService({ store })
-        const definitions = makeToolDefinitions({ store: toolStore, workspaceOf, planService, proposalService })
+        const definitions = makeToolDefinitions({
+          store: toolStore,
+          workspaceOf,
+          planService,
+          proposalService,
+          forgetProject: (projectId) => engineService?.forgetProject?.({ projectId }),
+        })
         for (const definition of definitions) {
           try {
             storageCtx.tools.register(definition)

@@ -291,3 +291,34 @@ test('P6-08 orch_retry：blocked → ready（走状态机 unblock），非 block
   assert.equal((await handlers.retry({ projectId: 'p1' }, workspace)).code, 'invalid-arguments')
   assert.equal((await handlers.retry({ projectId: 'p1', nodeId: 'ghost' }, workspace)).code, 'unknown-node')
 })
+
+test('P6-15 orch_project delete：级联删除项目（节点/边/执行记录），跨工作区不可探测', async () => {
+  const store = createStore(fakeDomain())
+  const workspace = { cwd: '/tmp/delete-demo' }
+  const forgotten = []
+  const handlers = makeToolHandlers({ store, forgetProject: (projectId) => forgotten.push(projectId) })
+  const created = await handlers.project({ action: 'create', name: '待删项目' }, workspace)
+  assert.equal(created.ok, true)
+  const projectId = created.data.project.id
+  await store.putNode({ id: 'root', projectId, parentId: null, kind: 'project', name: '待删项目' })
+  await store.putNode({ id: 't1', projectId, parentId: 'root', kind: 'task', cat: 'api', name: '任务', status: 'ready', scope: ['src/**'], acceptance: ['ok'] })
+  await store.putEdge({ id: 'e1', projectId, from: 't1', to: 'root', type: 'depends' })
+  await store.putAttempt({ attemptId: 'a1', projectId, nodeId: 't1', attemptNo: 1, startedAt: 1 })
+
+  const deleted = await handlers.project({ action: 'delete', projectId }, workspace)
+  assert.equal(deleted.ok, true)
+  assert.equal(deleted.data.deleted, true)
+  assert.equal(deleted.data.project.id, projectId)
+  assert.equal(store.getProject(projectId), undefined)
+  assert.equal(store.listNodes(projectId).length, 0)
+  assert.equal(store.listEdges(projectId).length, 0)
+  assert.equal(store.listAttempts(projectId).length, 0)
+  assert.deepEqual(forgotten, [projectId], '运行时收口回调应被调用')
+
+  // 跨工作区：同 id 不可删（unknown-project），非本工作区无法探测。
+  const cross = await handlers.project({ action: 'delete', projectId }, { cwd: '/tmp/other' })
+  assert.equal(cross.code, 'unknown-project')
+  // 缺 projectId。
+  const missing = await handlers.project({ action: 'delete' }, workspace)
+  assert.equal(missing.code, 'invalid-arguments')
+})

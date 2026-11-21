@@ -125,3 +125,40 @@ test('resumeAll：驱动不可用 → 记 driver-unavailable，不影响其它�
     engine.dispose()
   }
 })
+
+test('P6-14：节点受阻 → 写一条 node-blocked 通知（按节点去重，带失败码）', async () => {
+  const store = createStore(fakeDomain())
+  await projectWith(store, 'pn', { status: 'running' })
+  let engine
+  engine = createHostEngine({
+    store,
+    agents: { get: (sessionId) => (sessionId === 'driver-1' ? driverAgent : undefined) },
+    subagents: { async sendMessage() { /* 永不 claim：turn 超时 → blocked */ } },
+    openSession: async () => ({ ok: true, data: { childSessionId: 's-n', created: true } }),
+    ensureDriver: async () => ({ ok: true, sessionId: 'driver-1' }),
+    // 真实时钟：turn 端口按墙钟判超时（注入常量 now 会让超时判定永不触发）。
+    tickMs: 5,
+    turnPortOptions: { pollIntervalMs: 1, timeoutMs: 30 },
+  })
+  try {
+    const started = await engine.engineService.start({ projectId: 'pn', sessionId: 'driver-1' })
+    assert.equal(started.ok, true)
+    // 等失败收口 + 通知落库（turn 超时 → 4 次自动重试 → failed + node-blocked 通知）。
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline && store.listNotifications('pn').length === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const finalNode = store.getNode('pn', 'pn-t1')
+    assert.equal(['blocked', 'failed'].includes(finalNode.status), true, `节点应受阻/失败，实际 ${finalNode.status}`)
+    const notices = store.listNotifications('pn')
+    assert.equal(notices.length >= 1, true)
+    const blocked = notices.find((notice) => notice.kind === 'node-blocked')
+    assert.ok(blocked !== undefined, '必须有 node-blocked 通知')
+    assert.equal(blocked.dedupeKey, 'blocked:pn-t1')
+    assert.match(blocked.message, /任务/)
+    assert.match(blocked.message, /timeout/, '消息应带真实失败码（timeout），而不是聚合码 crash')
+    assert.match(blocked.message, /已尝试/)
+  } finally {
+    engine?.dispose()
+  }
+})
