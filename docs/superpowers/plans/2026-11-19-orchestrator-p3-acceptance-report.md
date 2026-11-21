@@ -249,3 +249,19 @@ P6-01 要求「不再 2s 轮询」。UI 行为无法区分「推送」与「断�
 
 **结论**：200 节点真实数据下画布首屏约 **120ms**、适应画面 **~4ms**，满足「有界、可交互」的 P5-04 真机目标；
 `set-data` 是唯一接近预算瓶颈的步骤（后续若要优化可做视口裁剪/延迟量高，当前不需要）。
+
+
+## 3.12 受阻通知与 agent 侧项目删除（2026-11-21 14:16–14:19，真机）
+
+**目的**：验证 P6-14（节点受阻通知）与 P6-15（`orch_project delete`）在真实宿主里生效。
+**做法**：`orch_project create` 建「通知探针」→ `orch_plan` 提交 1 个「主动声明受阻」的只读任务 →
+画布审批计划 → 启动引擎 → 任务按 intent 主动 `orch_submit_result(blocked, code=NOTIFY_PROBE)` →
+检查通知与工程状态 → 用 `orch_project delete` 清理项目。
+
+| 环节 | 结果 | 证据 |
+| --- | --- | --- |
+| 受阻通知入库 | ✅ | `notifications` 表出现 `kind=node-blocked`、`dedupeKey=blocked:nt-block` 一行；`deliveredAt` 已置（通知 outbox 已 flush 投递） |
+| 通知内容 | ✅ | 「节点「主动声明受阻的探针」受阻（NOTIFY_PROBE，已尝试 1 次）：<claim 摘要>。修复后可重试（画布「重试」或 orch_retry），或停止项目收口。」——失败码取真实 claim code（不是聚合码） |
+| 容器聚合 | ✅ | 任务 `blocked`（`blockedReason.code=NOTIFY_PROBE`）→ 阶段/根均 `blocked` |
+| `orch_project delete` | ✅ | 返回 `{deleted:true, removed:{nodes:4, edges:0, attempts:1, notifications:1, proposals:0}}`；项目从存储/总览消失，孤儿行 0；引擎运行时 `forgetProject` 同步收口 |
+| 收尾 | ✅ | 探针项目已删除，总览回到 11 个真实项目 |
