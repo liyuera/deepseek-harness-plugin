@@ -3,6 +3,8 @@
 本文记录 v2「需求—任务—证据—审批」四层版本化图谱（S1–S7）的实现与验证证据。
 代码在 `orchestrator/`，设计/计划文档在 `../docs/superpowers/`。
 
+验收结论（S1–S3 通过 / S4–S7 有条件通过 / 偏差清单）见 [`ACCEPTANCE-S1-S7.md`](ACCEPTANCE-S1-S7.md)。
+
 ## 验证基线（2026-11-23）
 
 ```sh

@@ -20,7 +20,7 @@ S1–S7 主线已实现并真机验证（领域 **v5**，`npm test` **607/607**�
 | S6 | 总览汇总条 + 质量徽标 + 审计复核段 | 总览显示 16 项目/8 运行/1 完成/1 暂停/1 质量失败/5 待人工 |
 | S7 | 危险命令硬拦截 + 通知脱敏 + 安全报告 | `cat ~/.ssh/id_rsa` 节点 blocked(unsafe-check)、0 attempt |
 
-逐阶段证据、关键文件与提交见 [`VERIFICATION.md`](VERIFICATION.md)；设计/计划文档在 `../docs/superpowers/`。
+逐阶段证据、关键文件与提交见 [`VERIFICATION.md`](VERIFICATION.md)；**验收结论见 [`ACCEPTANCE-S1-S7.md`](ACCEPTANCE-S1-S7.md)**（S1–S3 通过，S4–S7 有条件通过，偏差 D1–D5）；设计/计划文档在 `../docs/superpowers/`。
 
 ## UI 规范
 
