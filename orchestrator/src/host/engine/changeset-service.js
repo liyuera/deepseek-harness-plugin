@@ -18,7 +18,7 @@ import { checksHashOf, treeHashOf } from './tree-version.js'
 import { computeProgress } from './traceability.js'
 import { budgetLimits } from './budget.js'
 import { evaluatePolicy, POLICY_ID, POLICY_VERSION } from './policy.js'
-import { consumeDecision, issueDecision, revokeDecision, verifyDecision } from './decision.js'
+import { consumeDecision, issueDecision, normalizeApprovals, revokeDecision, subjectHashOf, verifyDecision } from './decision.js'
 import { invalidateEvidenceFor } from './evidence-invalidation.js'
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -761,10 +761,26 @@ export function createChangesetService({ store, audit, startEngine, now = Date.n
     if (verdict === 'approve' && evaluation.verdict === 'reject') {
       return fail('policy-reject', `策略硬规则未通过，不能人工放行：${evaluation.reasons.join('；')}`, { policy: evaluation })
     }
+    // S3 双人复核：critical 风险要求 2 名独立审批者；approve 决策可先记部分票。
+    const subject = subjectOfChangeset(changeset)
+    const subjectHash = subjectHashOf(subject)
+    const requiredApprovals = evaluation.risk?.class === 'critical' ? 2 : 1
+    const votes = []
+    if (verdict === 'approve') {
+      for (const old of store.listDecisions(projectId, { status: 'active' })) {
+        if (old.kind !== 'changeset' || old.verdict !== 'approve' || old.subjectHash !== subjectHash) continue
+        for (const entry of normalizeApprovals(old.approvals)) votes.push(entry)
+      }
+      if (!votes.some((entry) => entry.approverId === approverId)) {
+        votes.push({ approverId, kind: 'human', at: timestamp() })
+      }
+    }
+    const approvals = normalizeApprovals(votes)
+    const complete = verdict !== 'approve' || approvals.length >= requiredApprovals
     const issued = issueDecision({
       projectId,
       kind: 'changeset',
-      subject: subjectOfChangeset(changeset),
+      subject,
       verdict,
       risk: evaluation.risk,
       policy: evaluation.policy,
@@ -772,16 +788,45 @@ export function createChangesetService({ store, audit, startEngine, now = Date.n
       author: changeset.author,
       reason: typeof reason === 'string' ? reason.slice(0, 2000) : '',
       now: timestamp(),
+      requiredApprovals,
+      approvals,
     })
     if (!issued.ok) return fail(issued.code, issued.message)
     const savedDecision = await store.putDecision(issued.decision)
     if (!savedDecision.ok) return fail(savedDecision.code ?? 'storage-failed', '审批决策写入失败')
-    // 同一 subject 的旧 escalate 决策 revoke（人工已给出结论）。
-    const subjectHash = savedDecision.decision.subjectHash
+    // 同一 subject 的旧决策（escalate / 部分 approve）revoke（已有更新的结论）。
     for (const old of store.listDecisions(projectId, { status: 'active' })) {
-      if (old.kind !== 'changeset' || old.verdict !== 'escalate') continue
-      if (old.subjectHash !== subjectHash) continue
+      if (old.kind !== 'changeset' || old.subjectHash !== subjectHash) continue
+      if (old.decisionId === savedDecision.decision.decisionId) continue
       await store.putDecision(revokeDecision(old, { supersededBy: savedDecision.decision.decisionId }))
+    }
+    if (!complete) {
+      auditOf({
+        actor: { kind: 'agent', id: approverId },
+        action: 'approval:changeset:partial',
+        source: 'tool',
+        projectId,
+        target: { kind: 'changeset', changesetId: changeset.changesetId },
+        detail: { decisionId: savedDecision.decision.decisionId, approved: approvals.length, required: requiredApprovals },
+      })
+      return {
+        ok: true,
+        data: {
+          decision: {
+            decisionId: savedDecision.decision.decisionId,
+            verdict: 'approve',
+            risk: savedDecision.decision.risk,
+            expiresAt: savedDecision.decision.expiresAt,
+            requiredApprovals,
+            approvals,
+          },
+          needsSecondApproval: true,
+          approvals,
+          requiredApprovals,
+          changeset: changesetView(changeset),
+          next: `已记录第 ${String(approvals.length)}/${String(requiredApprovals)} 名审批人；critical 风险还需另一名独立审批者再点一次批准`,
+        },
+      }
     }
     if (verdict === 'reject') {
       const consumed = consumeDecision(savedDecision.decision, { by: 'changeset-reject', now: timestamp() })

@@ -46,6 +46,8 @@ test('issueDecision：subjectHash/contentHash 稳定且可复核', () => {
     nonce: decision.nonce,
     issuedAt: decision.issuedAt,
     expiresAt: decision.expiresAt,
+    requiredApprovals: decision.requiredApprovals,
+    approvals: decision.approvals,
   }))
   assert.equal(verifyDecision({ decision, subject: subject(), policyVersion: 1, now: 1001 }).ok, true)
 })
@@ -91,4 +93,26 @@ test('consumeDecision 只能消费一次；revoke 后不可复核', () => {
   const revoked = revokeDecision(issue(), { supersededBy: 'dec-2' })
   assert.equal(revoked.status, 'revoked')
   assert.equal(verifyDecision({ decision: revoked, subject: subject() }).code, 'decision-revoked')
+})
+
+
+test('双人复核：requiredApprovals=2 时单票不可执行，两票可执行', () => {
+  const partial = issue({
+    requiredApprovals: 2,
+    approvals: [{ approverId: 'human-a', kind: 'human', at: 1000 }],
+    approver: { kind: 'human', id: 'human-a' },
+    author: { kind: 'agent', id: 'sess-planner' },
+  })
+  assert.equal(verifyDecision({ decision: partial, subject: subject(), now: 1001 }).code, 'needs-second-approval')
+  const complete = issue({
+    requiredApprovals: 2,
+    approvals: [
+      { approverId: 'human-a', kind: 'human', at: 1000 },
+      { approverId: 'human-b', kind: 'human', at: 1002 },
+    ],
+    approver: { kind: 'human', id: 'human-b' },
+    author: { kind: 'agent', id: 'sess-planner' },
+    nonce: 'nonce-2',
+  })
+  assert.equal(verifyDecision({ decision: complete, subject: subject(), now: 1001 }).ok, true)
 })

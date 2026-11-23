@@ -830,6 +830,7 @@ export const CHANGESET_SCHEMA = {
         risk: isObject(value.risk) ? value.risk : { class: 'low', tags: [], reasons: [] },
         invalidation: isObject(value.invalidation) ? value.invalidation : { stale: [], containers: [], affected: [] },
         contentHash: nonEmpty(value.contentHash) ? value.contentHash : null,
+        subjectHash: nonEmpty(value.subjectHash) ? value.subjectHash : null,
         author: isObject(value.author) ? { kind: value.author.kind ?? null, id: value.author.id ?? null } : null,
         decisionId: nonEmpty(value.decisionId) ? value.decisionId : null,
         appliedAt: Number.isFinite(value.appliedAt) ? value.appliedAt : null,
@@ -971,6 +972,15 @@ export const DECISION_SCHEMA = {
           label: typeof approver.label === 'string' ? approver.label : '',
         },
         author: isObject(value.author) ? { kind: value.author.kind ?? null, id: value.author.id ?? null } : null,
+        // S3：双人复核（critical 风险要求 ≥2 名独立审批者）。
+        requiredApprovals: Number.isInteger(value.requiredApprovals) && value.requiredApprovals > 0 ? value.requiredApprovals : 1,
+        approvals: Array.isArray(value.approvals)
+          ? value.approvals.filter(isObject).map((entry) => ({
+            approverId: nonEmpty(entry.approverId) ? entry.approverId : null,
+            kind: ['policy', 'agent', 'human'].includes(entry.kind) ? entry.kind : 'human',
+            at: Number.isFinite(entry.at) ? entry.at : null,
+          }))
+          : [],
         nonce: value.nonce,
         issuedAt: value.issuedAt,
         expiresAt: value.expiresAt,

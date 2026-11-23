@@ -33,6 +33,7 @@ import { createChangesetService } from './engine/changeset-service.js'
 import { computeProgress } from './engine/traceability.js'
 import { verifyEvidenceChain } from './engine/evidence.js'
 import { replayManifest } from './engine/evidence-replay.js'
+import { computeMetrics } from './engine/metrics.js'
 import { taskTreeOf } from './engine/changeset.js'
 import path from 'node:path'
 
@@ -205,6 +206,9 @@ export const TOOL_PARAMETERS = Object.freeze({
       description: '计划关联的需求项（登记到 requirements 表并计入变更集）',
     },
   }, ['projectId', 'nodes']),
+  metrics: objectSchema({
+    projectId: { type: 'string', description: '所属项目 id' },
+  }, ['projectId']),
   evidence: objectSchema({
     action: { type: 'string', enum: ['list', 'verify', 'replay'], description: 'list 列出证据并校验链；verify 只校验链；replay 复核单条证据与当前节点/环境是否一致' },
     evidenceId: { type: 'string', description: 'replay 的证据 id' },
@@ -279,6 +283,7 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   propose: '编排台变更提议：把既有节点的 spec/contract/structure/scope 变更写入 proposals（同 node+类别合并）、返回影响面；人工批准后由宿主执行传播，不直接改节点。',
   submitResult: '编排台节点执行结果：在 task/review 或普通审批节点（gate/human，非系统门禁）会话里提交 claim（status/summary/changedFiles…）。claim 只触达验收流程，不直接写 done；终态由引擎写。',
   retry: '编排台重试：把 blocked 节点解除阻塞回 ready（引擎会重新派发）；非 blocked 节点拒绝。与画布「重试」按钮同义。',
+  metrics: '编排台度量（S3）：决策/变更集/证据统计、自动审批率、人工介入率、重开成本，以及按风险等级确定性抽样的人工复核清单；只读。',
   evidence: '编排台证据（S2）：list 列出项目的可复现证据（内容哈希/环境锁/命令哈希/验收项）并校验哈希链；verify 只校验链；replay 复核单条证据（记录哈希/命令哈希/验收项/依赖锁）与当前状态是否一致。',
   require: '编排台需求（v2）：list/create/update/drop 需求项（statement/priority/acceptance）；需求→节点→验收→证据可追踪，策略会检查覆盖。',
   change: '编排台变更集（v2）：preview 生成草案并返回影响面/策略判定/进度预估；decide 人工审批（approve/reject，生成 human 决策并 revoke 旧 escalate）；apply 经决策或策略自动批准后应用，标 stale/失效证据/写新树版本；list/get 只读。',
@@ -819,6 +824,27 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
     },
 
     /**
+     * 审批/验收度量 + 抽样清单（S3-⑤，只读）。
+     *
+     * @param {{projectId?: string}} args
+     * @param {{cwd: string, sessionId?: string}} workspace
+     */
+    async metrics(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const input = isPlainObject(args) ? args : {}
+      const guard = assertProject(input.projectId, current)
+      if (!guard.ok) return guard
+      const metrics = computeMetrics({
+        projectId: guard.project.id,
+        decisions: store.listDecisions(guard.project.id),
+        changesets: store.listChangesets(guard.project.id),
+        evidence: store.listEvidence(guard.project.id),
+      })
+      return { ok: true, data: metrics }
+    },
+
+    /**
      * @param {{projectId?: string, mode?: string, project?: object, nodes?: Array<object>, edges?: Array<object>}} args
      * @param {{cwd: string, sessionId?: string}} workspace
      */
@@ -952,6 +978,8 @@ export function makeToolDefinitions({ store, workspaceOf, planService, proposalS
       (args, workspace) => handlers.require(args, workspace)),
     define('orch_evidence', TOOL_DESCRIPTIONS.evidence, TOOL_PARAMETERS.evidence,
       (args, workspace) => handlers.evidence(args, workspace)),
+    define('orch_metrics', TOOL_DESCRIPTIONS.metrics, TOOL_PARAMETERS.metrics,
+      (args, workspace) => handlers.metrics(args, workspace)),
     define('orch_change', TOOL_DESCRIPTIONS.change, TOOL_PARAMETERS.change,
       (args, workspace) => handlers.change(args, workspace)),
   ]

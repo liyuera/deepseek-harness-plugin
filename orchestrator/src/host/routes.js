@@ -355,6 +355,9 @@ export function makeRouteHandlers({
       expiresAt: item.expiresAt,
       consumedBy: item.consumedBy ?? null,
       reason: typeof item.reason === 'string' ? item.reason : '',
+      requiredApprovals: item.requiredApprovals ?? 1,
+      approvals: Array.isArray(item.approvals) ? item.approvals : [],
+      subjectHash: item.subjectHash ?? null,
     }))
     const evidence = (callStore('listEvidence', projectId) ?? []).slice(-20).reverse().map((item) => ({
       evidenceId: item.evidenceId,
@@ -703,7 +706,7 @@ export function makeRouteHandlers({
             actor,
           })
           if (decided.ok !== true) return json(409, { ok: false, code: decided.code ?? 'decide-failed', message: decided.message ?? '审批失败' })
-          if (verdict === 'reject') return ok({ ...decided.data })
+          if (verdict === 'reject' || decided.data?.needsSecondApproval === true) return ok({ ...decided.data })
           const applied = await changesetService.apply({
             projectId: owned.project.id,
             changesetId,

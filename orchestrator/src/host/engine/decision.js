@@ -47,7 +47,7 @@ export function normalizeApprover(approver) {
   }
 }
 
-export function decisionContentHash({ subjectHash, verdict, policy, approver, nonce, issuedAt, expiresAt }) {
+export function decisionContentHash({ subjectHash, verdict, policy, approver, nonce, issuedAt, expiresAt, requiredApprovals = 1, approvals = [] }) {
   return sha256({
     subjectHash,
     verdict,
@@ -60,7 +60,40 @@ export function decisionContentHash({ subjectHash, verdict, policy, approver, no
     nonce,
     issuedAt,
     expiresAt,
+    requiredApprovals,
+    approvals: normalizeApprovals(approvals),
   })
+}
+
+/** 双人复核的审批记录归一化（去重按 approverId，保留首次时间）。 */
+export function normalizeApprovals(approvals) {
+  const seen = new Set()
+  const list = []
+  for (const entry of Array.isArray(approvals) ? approvals : []) {
+    if (!isRecord(entry) || !nonEmpty(entry.approverId)) continue
+    if (seen.has(entry.approverId)) continue
+    seen.add(entry.approverId)
+    list.push({
+      approverId: entry.approverId,
+      kind: ['policy', 'agent', 'human'].includes(entry.kind) ? entry.kind : 'human',
+      at: Number.isFinite(entry.at) ? entry.at : null,
+    })
+  }
+  return list
+}
+
+/** 双人复核进度：`{required, approved, approverIds, missing}`。 */
+export function approvalCoverage(decision) {
+  const required = Number.isInteger(decision?.requiredApprovals) && decision.requiredApprovals > 0
+    ? decision.requiredApprovals
+    : 1
+  const approvals = normalizeApprovals(decision?.approvals)
+  return {
+    required,
+    approved: approvals.length,
+    approverIds: approvals.map((entry) => entry.approverId),
+    missing: Math.max(0, required - approvals.length),
+  }
 }
 
 /**
@@ -84,6 +117,7 @@ export function decisionContentHash({ subjectHash, verdict, policy, approver, no
 export function issueDecision({
   projectId, kind, subject, verdict, risk, policy, approver, author = null,
   reason = '', ttlMs = DECISION_TTL_MS, now = Date.now(), nonce, decisionId,
+  requiredApprovals = 1, approvals = [],
 } = {}) {
   if (!nonEmpty(projectId)) return { ok: false, code: 'invalid-decision', message: 'projectId 必填' }
   if (!DECISION_KINDS.includes(kind)) return { ok: false, code: 'invalid-decision', message: `未知决策类型：${String(kind)}` }
@@ -103,8 +137,22 @@ export function issueDecision({
   const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : DECISION_TTL_MS
   const expiresAt = issuedAt + ttl
   const finalNonce = nonEmpty(nonce) ? nonce : `nonce-${issuedAt.toString(36)}-${String(Math.random()).slice(2, 10)}`
+  const required = Number.isInteger(requiredApprovals) && requiredApprovals > 0 ? requiredApprovals : 1
+  const explicitApprovals = normalizeApprovals(approvals)
+  // 未显式给审批记录时，把当前审批者记为第一票（单人审批 required=1 时即可通过）。
+  const approvalList = explicitApprovals.length > 0
+    ? explicitApprovals
+    : [{ approverId: approverNormalized.id, kind: approverNormalized.kind, at: issuedAt }]
   const contentHash = decisionContentHash({
-    subjectHash, verdict, policy, approver: approverNormalized, nonce: finalNonce, issuedAt, expiresAt,
+    subjectHash,
+    verdict,
+    policy,
+    approver: approverNormalized,
+    nonce: finalNonce,
+    issuedAt,
+    expiresAt,
+    requiredApprovals: required,
+    approvals: approvalList,
   })
   return {
     ok: true,
@@ -126,6 +174,8 @@ export function issueDecision({
       verdict,
       approver: approverNormalized,
       author: isRecord(author) ? { kind: author.kind ?? null, id: author.id ?? null } : null,
+      requiredApprovals: required,
+      approvals: approvalList,
       nonce: finalNonce,
       issuedAt,
       expiresAt,
@@ -164,6 +214,8 @@ export function verifyDecision({ decision, subject, policyVersion, authorId, now
     nonce: decision.nonce,
     issuedAt: decision.issuedAt,
     expiresAt: decision.expiresAt,
+    requiredApprovals: Number.isInteger(decision.requiredApprovals) ? decision.requiredApprovals : 1,
+    approvals: decision.approvals ?? [],
   })
   if (expected !== decision.contentHash) return { ok: false, code: 'content-tampered' }
   if (nonEmpty(authorId) && nonEmpty(decision.approver?.id) && decision.approver.id === authorId) {
@@ -175,6 +227,10 @@ export function verifyDecision({ decision, subject, policyVersion, authorId, now
   if (decision.verdict === 'approve' && decision.approver?.kind !== 'human'
     && RISK_ORDER[decision.risk?.class] >= RISK_ORDER.high) {
     return { ok: false, code: 'risk-not-approvable' }
+  }
+  if (decision.verdict === 'approve') {
+    const coverage = approvalCoverage(decision)
+    if (coverage.missing > 0) return { ok: false, code: 'needs-second-approval' }
   }
   return { ok: true, code: null }
 }

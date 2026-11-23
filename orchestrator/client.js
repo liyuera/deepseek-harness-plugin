@@ -2313,6 +2313,19 @@ window.__ModuleLoader__.load({
         style: { borderColor: 'var(--orch-amber, #d9a23b)', display: 'flex', flexDirection: 'column', gap: 4 },
       },
       h('div', null, `${String(item.changesetId)} · v${String(item.baseVersion)}→v${String(item.toVersion)} · 风险 ${String(item.risk?.class ?? 'low')} · ${String(item.counts?.updated ?? 0)} 更新 · ${String(item.changeClass ?? '')}`),
+      (() => {
+        const related = Array.isArray(versionsData?.decisions)
+          ? versionsData.decisions.filter((decision) => decision.subjectHash === item.subjectHash)
+          : []
+        const requiredByRisk = item.risk?.class === 'critical' ? 2 : 1
+        const required = related.reduce((max, decision) => Math.max(max, Number(decision.requiredApprovals) || 1), requiredByRisk)
+        if (required <= 1) return null
+        const approverIds = [...new Set(related
+          .filter((decision) => decision.verdict === 'approve' && decision.status === 'active')
+          .flatMap((decision) => (Array.isArray(decision.approvals) ? decision.approvals : []).map((vote) => vote.approverId))
+          .filter((id) => typeof id === 'string' && id !== ''))]
+        return h('div', { className: 'orch-note' }, `审批：${String(approverIds.length)}/${String(required)}（需 ${String(required)} 名独立审批者）`)
+      })(),
       Array.isArray(item.invalidation?.stale) && item.invalidation.stale.length > 0
         ? h('div', { className: 'orch-note' }, `影响：${String(item.invalidation.stale.length)} 个节点失效`)
         : null,
@@ -6787,6 +6800,12 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           return
         }
         await silentRefresh()
+        if (body.data?.needsSecondApproval === true) {
+          const approved = Array.isArray(body.data.approvals) ? body.data.approvals.length : 1
+          const required = body.data.requiredApprovals ?? 2
+          showToast(`已记录第 ${String(approved)}/${String(required)} 名审批人：critical 风险需另一名独立审批者再批准一次`)
+          return
+        }
         showToast(decision === 'approve' ? '变更集已批准并应用（树版本 +1，受影响节点标 stale）' : '变更集已驳回')
       }, [data.project, silentRefresh, showToast])
 

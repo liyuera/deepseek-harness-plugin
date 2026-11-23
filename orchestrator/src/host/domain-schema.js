@@ -295,6 +295,13 @@ export function buildValueSchemas({ z } = {}) {
       issuedAt: z.number(),
       expiresAt: z.number(),
       approver: z.looseObject({ id: z.string().min(1) }),
+      // S3：双人复核；旧记录没有，optional 兼容。
+      requiredApprovals: z.number().int().positive().optional(),
+      approvals: z.array(z.looseObject({
+        approverId: z.string().min(1).nullable().optional(),
+        kind: z.string().optional(),
+        at: z.number().nullable().optional(),
+      })).optional(),
       createdAt: z.number(),
     }),
     // `store.js` records the write sequence as a BARE NUMBER

@@ -12,6 +12,7 @@ import { canonicalTree, checksHashOf, diffTrees, sha256, treeHashOf } from './tr
 import { computeImpact } from './impact.js'
 import { classifyRisk, scopesOverlap } from './policy.js'
 import { ancestorsOf, invalidationOfChangeset } from './traceability.js'
+import { subjectHashOf } from './decision.js'
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const nonEmpty = (value) => typeof value === 'string' && value.trim() !== ''
@@ -179,9 +180,17 @@ export function buildChangeset({
     ops: diff.ops,
     requirementDelta: normalizedDelta,
   })
+  const changesetId = `cs-${String(toVersion)}-${contentHash.slice(0, 10)}`
+  const subjectHash = subjectHashOf({
+    target: 'changeset',
+    changesetId,
+    treeVersion: toVersion,
+    treeHash: toHash,
+    checksHash,
+  })
   const timestamp = Number.isFinite(now) ? now : Date.now()
   return {
-    changesetId: `cs-${String(toVersion)}-${contentHash.slice(0, 10)}`,
+    changesetId,
     projectId,
     kind,
     baseVersion,
@@ -209,6 +218,7 @@ export function buildChangeset({
     risk,
     invalidation,
     contentHash,
+    subjectHash,
     author: isRecord(author) ? { kind: author.kind ?? null, id: author.id ?? null } : null,
     decisionId: null,
     appliedAt: null,
@@ -330,6 +340,7 @@ export function changesetView(changeset) {
       containers: changeset.invalidation?.containers ?? [],
     },
     contentHash: changeset.contentHash,
+    subjectHash: changeset.subjectHash ?? null,
     decisionId: changeset.decisionId ?? null,
     createdAt: changeset.createdAt,
   }

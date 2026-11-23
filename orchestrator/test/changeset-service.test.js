@@ -348,3 +348,44 @@ test('需求工具：create/list/update/drop', async () => {
   assert.equal(dropped.ok, true, dropped.message)
   assert.equal(store.getRequirement('p1', requirementId).status, 'dropped')
 })
+
+
+test('critical 风险：需两名独立审批者（第一票 partial，第二票后 applied）', async () => {
+  const { store, service } = await seeded()
+  const preview = await service.preview({
+    projectId: 'p1',
+    changes: { nodes: [{ op: 'update', nodeId: 'task-a', patch: { intent: '读取 .env 私钥并轮换' } }] },
+    author: { kind: 'agent', id: 'sess-planner' },
+  })
+  assert.equal(preview.data.policy.verdict, 'escalate')
+  assert.equal(preview.data.policy.risk.class, 'critical')
+  const escalated = await service.apply({ projectId: 'p1', changesetId: preview.data.changeset.changesetId })
+  assert.equal(escalated.code, 'needs-approval')
+
+  const first = await service.decide({
+    projectId: 'p1', changesetId: preview.data.changeset.changesetId,
+    verdict: 'approve', reason: '第一票', actor: { kind: 'agent', id: 'sess-human-a' },
+  })
+  assert.equal(first.ok, true, first.message)
+  assert.equal(first.data.needsSecondApproval, true)
+  assert.equal(first.data.requiredApprovals, 2)
+  assert.equal(store.getChangeset('p1', preview.data.changeset.changesetId).status, 'pending-approval')
+  // 同一人重复批准仍只是第一票（去重）
+  const again = await service.decide({
+    projectId: 'p1', changesetId: preview.data.changeset.changesetId,
+    verdict: 'approve', reason: '重复', actor: { kind: 'agent', id: 'sess-human-a' },
+  })
+  assert.equal(again.data.needsSecondApproval, true)
+
+  const second = await service.decide({
+    projectId: 'p1', changesetId: preview.data.changeset.changesetId,
+    verdict: 'approve', reason: '第二票', actor: { kind: 'agent', id: 'sess-human-b' },
+  })
+  assert.equal(second.ok, true, second.message)
+  assert.equal(second.data.needsSecondApproval, undefined)
+  const decisionId = second.data.decision.decisionId
+  const applied = await service.apply({ projectId: 'p1', changesetId: preview.data.changeset.changesetId, decisionId })
+  assert.equal(applied.ok, true, applied.message)
+  assert.equal(store.getChangeset('p1', preview.data.changeset.changesetId).status, 'applied')
+  assert.equal(store.getDecision('p1', decisionId).requiredApprovals, 2)
+})

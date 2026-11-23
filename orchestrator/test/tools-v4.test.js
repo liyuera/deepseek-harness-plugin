@@ -145,6 +145,20 @@ test('orch_evidence 工具：list 返回证据+链校验，verify 只校验链',
   assert.equal(missing.code, 'unknown-evidence')
 })
 
+test('orch_metrics 返回决策/变更集/证据统计与抽样结构', async () => {
+  const store = await seeded()
+  const handlers = makeToolHandlers({ store })
+  const metrics = await handlers.metrics({ projectId: 'p1' }, workspace)
+  assert.equal(metrics.ok, true, metrics.message)
+  assert.equal(metrics.data.projectId, 'p1')
+  assert.equal(metrics.data.decisions.total, 0)
+  assert.equal(metrics.data.decisions.byApproverKind.human, 0)
+  assert.deepEqual(metrics.data.decisions.sampled, [])
+  assert.equal(metrics.data.changesets.total, 0)
+  assert.equal(metrics.data.evidence.total, 0)
+  assert.equal(typeof metrics.data.decisions.autoApprovalRate, 'number')
+})
+
 test('orch_status 返回加权完成量（遗留项目按状态兜底）', async () => {
   const store = await seeded()
   const handlers = makeToolHandlers({ store })
