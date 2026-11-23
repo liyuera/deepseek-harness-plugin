@@ -1,14 +1,20 @@
 /** storageDomain 适配 + 写队列 + 项目/节点/边/attempt/通知 CRUD（唯一 writer；不 import @deepseek-ai/*）。 */
 import {
   ATTEMPT_SCHEMA,
+  CHANGESET_SCHEMA,
+  DECISION_SCHEMA,
   EDGE_SCHEMA,
+  EVIDENCE_SCHEMA,
   NODE_SCHEMA,
   NOTIFICATION_SCHEMA,
   PROPOSAL_SCHEMA,
   PROJECT_SCHEMA,
+  REQUIREMENT_SCHEMA,
+  TREE_VERSION_SCHEMA,
   validateGraph,
 } from './domain.js'
 import { evaluateTransition, transitionNode } from './engine/state.js'
+import { evidenceIntegrity, evidenceRecordHash } from './engine/evidence.js'
 
 /** 每节点保留完整证据的 attempt 条数（spec §5.5：最近 5 次完整，更早只留摘要）。 */
 export const ATTEMPT_FULL_KEEP = 5
@@ -67,6 +73,12 @@ export function createStore(domain, options = {}) {
   const attempts = domain.table('attempts')
   const notifications = domain.table('notifications')
   const proposals = domain.table('proposals')
+  // v4/S1：需求/变更集/树版本/证据/决策。v1–v3 文件打开时 backend 初始化为空表。
+  const requirements = domain.table('requirements')
+  const changesets = domain.table('changesets')
+  const treeVersions = domain.table('tree_versions')
+  const evidenceTable = domain.table('evidence')
+  const decisions = domain.table('decisions')
   // meta 表在真实 storageDomain 里可能尚未注册（table('meta') 会 throw）。
   // write:seq 只是观测用序号：meta 不可用则整体跳过，store 其余功能不受影响。
   let meta = null
@@ -116,6 +128,37 @@ export function createStore(domain, options = {}) {
       && (filter?.status === undefined || proposal.status === filter.status))
     .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.proposalId.localeCompare(b.proposalId))
   const getProposal = (proposalId) => proposals.get(proposalId)
+
+  // v4/S1：五张新表的读路径（全部立即物化）。证据/变更集按写入顺序排序，
+  // 树版本按 version 升序；需求按 createdAt。
+  const listRequirements = (projectId) => rows(requirements)
+    .map(([, value]) => value)
+    .filter((record) => record.projectId === projectId)
+    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.requirementId.localeCompare(b.requirementId))
+  const getRequirement = (projectId, requirementId) => requirements.get(nodeKey(projectId, requirementId))
+  const listChangesets = (projectId) => rows(changesets)
+    .map(([, value]) => value)
+    .filter((record) => record.projectId === projectId)
+    .sort((a, b) => (a.toVersion ?? 0) - (b.toVersion ?? 0) || a.changesetId.localeCompare(b.changesetId))
+  const getChangeset = (projectId, changesetId) => changesets.get(nodeKey(projectId, changesetId))
+  const listTreeVersions = (projectId) => rows(treeVersions)
+    .map(([, value]) => value)
+    .filter((record) => record.projectId === projectId)
+    .sort((a, b) => a.version - b.version)
+  const getTreeVersion = (projectId, version) => treeVersions.get(nodeKey(projectId, String(version)))
+  const listEvidence = (projectId, nodeId) => rows(evidenceTable)
+    .map(([, value]) => value)
+    .filter((record) => record.projectId === projectId
+      && (nodeId === undefined || nodeId === null || record.nodeId === nodeId))
+    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || String(a.evidenceId).localeCompare(String(b.evidenceId)))
+  const getEvidence = (projectId, evidenceId) => evidenceTable.get(nodeKey(projectId, evidenceId))
+  const listDecisions = (projectId, filter = {}) => rows(decisions)
+    .map(([, value]) => value)
+    .filter((record) => record.projectId === projectId
+      && (filter?.kind === undefined || record.kind === filter.kind)
+      && (filter?.status === undefined || record.status === filter.status))
+    .sort((a, b) => (a.issuedAt ?? 0) - (b.issuedAt ?? 0) || a.decisionId.localeCompare(b.decisionId))
+  const getDecision = (projectId, decisionId) => decisions.get(nodeKey(projectId, decisionId))
 
   const bumpWriteSeq = async () => {
     if (meta === null) return
@@ -319,12 +362,25 @@ export function createStore(domain, options = {}) {
       const attemptKeys = [...attempts.entries()].filter(([, value]) => value.projectId === projectId).map(([key]) => key)
       const notificationKeys = [...notifications.keys()].filter((key) => String(key).startsWith(`${projectId}/`))
       const proposalKeys = [...proposals.entries()].filter(([, value]) => value.projectId === projectId).map(([key]) => key)
+      const projectRecordKeys = (table) => [...table.entries()]
+        .filter(([, value]) => value.projectId === projectId)
+        .map(([key]) => key)
+      const requirementKeys = projectRecordKeys(requirements)
+      const changesetKeys = projectRecordKeys(changesets)
+      const treeVersionKeys = projectRecordKeys(treeVersions)
+      const evidenceKeys = projectRecordKeys(evidenceTable)
+      const decisionKeys = projectRecordKeys(decisions)
       try {
         for (const key of nodeKeys) await nodes.delete(key)
         for (const key of edgeKeys) await edges.delete(key)
         for (const key of attemptKeys) await attempts.delete(key)
         for (const key of notificationKeys) await notifications.delete(key)
         for (const key of proposalKeys) await proposals.delete(key)
+        for (const key of requirementKeys) await requirements.delete(key)
+        for (const key of changesetKeys) await changesets.delete(key)
+        for (const key of treeVersionKeys) await treeVersions.delete(key)
+        for (const key of evidenceKeys) await evidenceTable.delete(key)
+        for (const key of decisionKeys) await decisions.delete(key)
         await projects.delete(projectId)
       } catch (error) {
         return storageFailed(error)
@@ -592,6 +648,171 @@ export function createStore(domain, options = {}) {
   }
 
   // -------------------------------------------------------------------------
+  // v4/S1：需求 / 变更集 / 树版本 / 证据 / 决策
+  //
+  // 写入边界：需求/变更集可更新（需求改文本、变更集走状态机）；树版本与证据/决策
+  // 只追加——树版本同 version 不同 hash 拒绝；证据/决策同 id 只允许生命周期字段变化，
+  // 内容哈希不同即拒绝。证据追加时自动补 prevHash 与单调 createdAt，保证链顺序可校验。
+  // -------------------------------------------------------------------------
+
+  async function putRequirement(input) {
+    const parsed = REQUIREMENT_SCHEMA.parse(input)
+    if (!parsed.ok) return parsed
+    return withWrite(async () => {
+      if (getProject(parsed.value.projectId) === undefined) {
+        return fail('unknown-project', `项目不存在：${parsed.value.projectId}`)
+      }
+      const key = nodeKey(parsed.value.projectId, parsed.value.requirementId)
+      const existing = requirements.get(key)
+      const next = {
+        ...parsed.value,
+        createdAt: existing === undefined ? parsed.value.createdAt : existing.createdAt,
+        updatedAt: Date.now(),
+      }
+      try {
+        await requirements.put(key, next)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, requirement: next, created: existing === undefined }
+    })
+  }
+
+  async function putChangeset(input) {
+    const parsed = CHANGESET_SCHEMA.parse(input)
+    if (!parsed.ok) return parsed
+    return withWrite(async () => {
+      if (getProject(parsed.value.projectId) === undefined) {
+        return fail('unknown-project', `项目不存在：${parsed.value.projectId}`)
+      }
+      const key = nodeKey(parsed.value.projectId, parsed.value.changesetId)
+      const existing = changesets.get(key)
+      if (existing !== undefined) {
+        if (existing.contentHash !== parsed.value.contentHash) {
+          return fail('changeset-immutable', `变更集内容不可改写：${parsed.value.changesetId}`)
+        }
+        if (existing.status === 'applied' && parsed.value.status !== 'applied') {
+          return fail('changeset-applied-immutable', `已应用的变更集不可回退状态：${parsed.value.changesetId}`)
+        }
+      }
+      const next = {
+        ...parsed.value,
+        createdAt: existing === undefined ? parsed.value.createdAt : existing.createdAt,
+        updatedAt: Date.now(),
+      }
+      try {
+        await changesets.put(key, next)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, changeset: next, created: existing === undefined }
+    })
+  }
+
+  async function putTreeVersion(input) {
+    const parsed = TREE_VERSION_SCHEMA.parse(input)
+    if (!parsed.ok) return parsed
+    return withWrite(async () => {
+      if (getProject(parsed.value.projectId) === undefined) {
+        return fail('unknown-project', `项目不存在：${parsed.value.projectId}`)
+      }
+      const key = nodeKey(parsed.value.projectId, String(parsed.value.version))
+      const existing = treeVersions.get(key)
+      if (existing !== undefined && existing.hash !== parsed.value.hash) {
+        return fail('tree-version-immutable', `树版本不可改写：v${String(parsed.value.version)}`)
+      }
+      if (existing !== undefined) return { ok: true, treeVersion: existing, created: false }
+      try {
+        await treeVersions.put(key, parsed.value)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, treeVersion: parsed.value, created: true }
+    })
+  }
+
+  async function putEvidence(input) {
+    const parsed = EVIDENCE_SCHEMA.parse(input)
+    if (!parsed.ok) return parsed
+    if (!evidenceIntegrity(parsed.value)) return fail('evidence-corrupt', '证据记录哈希与内容不一致')
+    return withWrite(async () => {
+      if (getProject(parsed.value.projectId) === undefined) {
+        return fail('unknown-project', `项目不存在：${parsed.value.projectId}`)
+      }
+      const key = nodeKey(parsed.value.projectId, parsed.value.evidenceId)
+      const existing = evidenceTable.get(key)
+      if (existing !== undefined) {
+        if (existing.recordHash !== parsed.value.recordHash) {
+          return fail('evidence-immutable', `证据内容不可改写：${parsed.value.evidenceId}`)
+        }
+        const next = {
+          ...existing,
+          status: parsed.value.status,
+          staleReason: parsed.value.staleReason,
+          updatedAt: Date.now(),
+        }
+        try {
+          await evidenceTable.put(key, next)
+        } catch (error) {
+          return storageFailed(error)
+        }
+        await bumpWriteSeq()
+        return { ok: true, evidence: next, updated: true }
+      }
+      const all = listEvidence(parsed.value.projectId)
+      const last = all.length > 0 ? all[all.length - 1] : null
+      const prevHash = parsed.value.prevHash ?? last?.recordHash ?? null
+      if (last !== null && parsed.value.prevHash !== null && parsed.value.prevHash !== last.recordHash) {
+        return fail('evidence-chain-mismatch', `prevHash 与本项目最新证据不一致：${last.evidenceId}`)
+      }
+      const next = {
+        ...parsed.value,
+        prevHash,
+        createdAt: Math.max(Date.now(), (last?.createdAt ?? 0) + 1),
+      }
+      // prevHash 被自动补全时记录哈希必须重算（prevHash 参与哈希）。
+      if (prevHash !== parsed.value.prevHash) next.recordHash = evidenceRecordHash(next)
+      try {
+        await evidenceTable.put(key, next)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, evidence: next, appended: true }
+    })
+  }
+
+  async function putDecision(input) {
+    const parsed = DECISION_SCHEMA.parse(input)
+    if (!parsed.ok) return parsed
+    return withWrite(async () => {
+      if (getProject(parsed.value.projectId) === undefined) {
+        return fail('unknown-project', `项目不存在：${parsed.value.projectId}`)
+      }
+      const key = nodeKey(parsed.value.projectId, parsed.value.decisionId)
+      const existing = decisions.get(key)
+      if (existing !== undefined && existing.contentHash !== parsed.value.contentHash) {
+        return fail('decision-immutable', `决策内容不可改写：${parsed.value.decisionId}`)
+      }
+      const next = {
+        ...parsed.value,
+        createdAt: existing === undefined ? parsed.value.createdAt : existing.createdAt,
+        updatedAt: Date.now(),
+      }
+      try {
+        await decisions.put(key, next)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, decision: next, created: existing === undefined }
+    })
+  }
+
+  // -------------------------------------------------------------------------
   // P3-01：notifications outbox（同 dedupeKey 去重；每项目有界保留）
   // -------------------------------------------------------------------------
 
@@ -730,6 +951,12 @@ export function createStore(domain, options = {}) {
     putAttempt, getAttempt, listAttempts, getActiveAttemptBySession, setAttemptClaim,
     putNotification, getNotification, listNotifications, ackNotification,
     putProposal, getProposal, listProposals, deleteProject,
+    // v4/S1
+    putRequirement, getRequirement, listRequirements,
+    putChangeset, getChangeset, listChangesets,
+    putTreeVersion, getTreeVersion, listTreeVersions,
+    putEvidence, getEvidence, listEvidence,
+    putDecision, getDecision, listDecisions,
     transition,
     health: () => ({
       openedAt,
@@ -738,6 +965,11 @@ export function createStore(domain, options = {}) {
       attempts: rows(attempts).length,
       notifications: rows(notifications).length,
       proposals: rows(proposals).length,
+      requirements: rows(requirements).length,
+      changesets: rows(changesets).length,
+      treeVersions: rows(treeVersions).length,
+      evidence: rows(evidenceTable).length,
+      decisions: rows(decisions).length,
     }),
   }
 }

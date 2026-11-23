@@ -1,5 +1,9 @@
 /** 领域类型、图校验与写入 schema（纯逻辑；不 import @deepseek-ai/*）。 */
 import { KIND_CONTRACT, ORCH_KINDS, TASK_CATS, canContain, isContainerKind, isOrchKind, mapLegacyKind } from '../shared/kind-contract.js'
+// v2/S1：变更集/证据/决策的枚举以 engine 纯模块为单一来源（它们不 import 宿主包）。
+import { CHANGESET_KINDS, CHANGESET_STATUSES } from './engine/changeset.js'
+import { DECISION_KINDS, DECISION_STATUSES, DECISION_VERDICTS } from './engine/decision.js'
+import { EVIDENCE_KINDS, EVIDENCE_STATUSES } from './engine/evidence.js'
 
 export const NODE_KINDS = [
   'project', 'phase', 'stream', 'module', 'feature', 'spec', 'contract', 'api', 'page',
@@ -92,6 +96,16 @@ function normalizeBlockedReason(value) {
   return {
     code: value.code,
     message: typeof value.message === 'string' ? value.message : '',
+  }
+}
+
+/** 失效原因（status=stale 时）：`{code,message,at}`；无原因时 null。 */
+function normalizeStaleReason(value) {
+  if (!isObject(value) || !nonEmpty(value.code)) return null
+  return {
+    code: value.code,
+    message: typeof value.message === 'string' ? value.message : '',
+    at: Number.isFinite(value.at) ? value.at : null,
   }
 }
 
@@ -229,6 +243,23 @@ export const NODE_SCHEMA = {
         // P4-04：契约冻结状态（contract 变更传播时 pending + frozenVersion+1）。
         freezeState: ['none', 'pending', 'frozen'].includes(value.freezeState) ? value.freezeState : 'none',
         frozenVersion: Number.isInteger(value.frozenVersion) && value.frozenVersion > 0 ? value.frozenVersion : null,
+        // v2/S1：需求追踪与验收项（稳定 id + 权重）；旧记录缺失时为空数组。
+        requirementIds: Array.isArray(value.requirementIds)
+          ? [...new Set(value.requirementIds.filter(nonEmpty))]
+          : [],
+        acceptanceItems: Array.isArray(value.acceptanceItems)
+          ? value.acceptanceItems.filter(isObject).map((item, index) => {
+            const id = nonEmpty(item.id) ? item.id : `acc:${value.id}:${index}`
+            return {
+              id,
+              text: typeof item.text === 'string' ? item.text : '',
+              weight: Number.isFinite(item.weight) && item.weight > 0 ? item.weight : 1,
+              ...(nonEmpty(item.requirementId) ? { requirementId: item.requirementId } : {}),
+            }
+          })
+          : [],
+        // v2/S1：证据/上游失效原因（status=stale 时写）。
+        staleReason: normalizeStaleReason(value.staleReason),
         expectedDuration: Number.isFinite(value.expectedDuration) && value.expectedDuration > 0
           ? value.expectedDuration
           : null,
@@ -450,6 +481,8 @@ export function normalizePlanNode(raw, projectId) {
     intent: typeof source.intent === 'string' ? source.intent : '',
     executor: typeof source.executor === 'string' ? source.executor : '',
     acceptance: Array.isArray(source.acceptance) ? source.acceptance.filter(nonEmpty) : [],
+    acceptanceItems: Array.isArray(source.acceptanceItems) ? source.acceptanceItems.filter(isObject) : [],
+    requirementIds: Array.isArray(source.requirementIds) ? source.requirementIds.filter(nonEmpty) : [],
     scope: Array.isArray(source.scope) ? source.scope.filter(nonEmpty) : [],
     readOnly: source.readOnly === true,
     checks: Array.isArray(source.checks) ? source.checks.filter(isObject) : [],
@@ -682,4 +715,267 @@ export function validateGraph({ nodes, edges }) {
   }
   if (hasDependsCycle(edges)) return fail('dependency-cycle', 'depends 边存在环')
   return { ok: true }
+}
+
+
+// ===========================================================================
+// v2/S1：需求—任务—证据—审批四层模型（领域 v4）
+// ===========================================================================
+
+/** 需求项状态。 */
+export const REQUIREMENT_STATUSES = Object.freeze(['active', 'dropped', 'superseded'])
+/** 需求优先级。 */
+export const REQUIREMENT_PRIORITIES = Object.freeze(['must', 'should', 'could'])
+
+/** 需求项（v2 设计 §2.2）。键 `${projectId}/${requirementId}`，由 store 负责。 */
+export const REQUIREMENT_SCHEMA = {
+  parse(value) {
+    if (!isObject(value)) return fail('invalid-requirement', 'requirement 必须是对象')
+    if (!nonEmpty(value.requirementId)) return fail('invalid-requirement', 'requirementId 必填')
+    if (!nonEmpty(value.projectId)) return fail('invalid-requirement', 'projectId 必填')
+    if (!nonEmpty(value.statement)) return fail('invalid-requirement', 'statement 必填')
+    const status = value.status === undefined ? 'active' : value.status
+    if (!REQUIREMENT_STATUSES.includes(status)) return fail('invalid-requirement', `未知需求状态：${String(status)}`)
+    const priority = value.priority === undefined ? 'should' : value.priority
+    if (!REQUIREMENT_PRIORITIES.includes(priority)) return fail('invalid-requirement', `未知优先级：${String(priority)}`)
+    const acceptance = Array.isArray(value.acceptance)
+      ? value.acceptance.filter(isObject).map((item, index) => ({
+        id: nonEmpty(item.id) ? item.id : `ra:${value.requirementId}:${index}`,
+        text: typeof item.text === 'string' ? item.text : '',
+        weight: Number.isFinite(item.weight) && item.weight > 0 ? item.weight : 1,
+      }))
+      : []
+    const source = isObject(value.source) ? value.source : {}
+    const sourceKind = ['user', 'agent'].includes(source.kind) ? source.kind : 'agent'
+    const now = Date.now()
+    return {
+      ok: true,
+      value: {
+        requirementId: value.requirementId,
+        projectId: value.projectId,
+        statement: value.statement.trim(),
+        status,
+        priority,
+        acceptance,
+        source: {
+          kind: sourceKind,
+          sessionId: nonEmpty(source.sessionId) ? source.sessionId : null,
+          messageId: nonEmpty(source.messageId) ? source.messageId : null,
+        },
+        supersededBy: nonEmpty(value.supersededBy) ? value.supersededBy : null,
+        droppedReason: typeof value.droppedReason === 'string' ? value.droppedReason.slice(0, 500) : '',
+        createdAt: Number.isFinite(value.createdAt) ? value.createdAt : now,
+        updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : now,
+      },
+    }
+  },
+}
+
+/** 变更集状态（v2 设计 §2.4）。 */
+export { CHANGESET_KINDS, CHANGESET_STATUSES }
+/** 证据类型/状态（v2 设计 §2.5）。 */
+export { EVIDENCE_KINDS, EVIDENCE_STATUSES }
+/** 审批决策枚举（v2 设计 §2.6）。 */
+export { DECISION_KINDS, DECISION_STATUSES, DECISION_VERDICTS }
+
+const CHANGE_CLASS_NAMES = Object.freeze(['spec', 'contract', 'structure', 'scope', 'impl', 'evidence'])
+
+/** 变更集（v2 设计 §2.4）。键 `${projectId}/${changesetId}`，由 store 负责。 */
+export const CHANGESET_SCHEMA = {
+  parse(value) {
+    if (!isObject(value)) return fail('invalid-changeset', 'changeset 必须是对象')
+    if (!nonEmpty(value.changesetId)) return fail('invalid-changeset', 'changesetId 必填')
+    if (!nonEmpty(value.projectId)) return fail('invalid-changeset', 'projectId 必填')
+    if (!CHANGESET_KINDS.includes(value.kind)) return fail('invalid-changeset', `未知变更集类型：${String(value.kind)}`)
+    const status = value.status === undefined ? 'draft' : value.status
+    if (!CHANGESET_STATUSES.includes(status)) return fail('invalid-changeset', `未知变更集状态：${String(status)}`)
+    if (!Number.isInteger(value.baseVersion) || value.baseVersion < 0) {
+      return fail('invalid-changeset', 'baseVersion 必须是非负整数')
+    }
+    if (!Number.isInteger(value.toVersion) || value.toVersion < 1) {
+      return fail('invalid-changeset', 'toVersion 必须是正整数')
+    }
+    if (!Array.isArray(value.ops)) return fail('invalid-changeset', 'ops 必须是数组')
+    if (value.ops.length > 5000) return fail('invalid-changeset', 'ops 超过上限 5000')
+    const now = Date.now()
+    return {
+      ok: true,
+      value: {
+        changesetId: value.changesetId,
+        projectId: value.projectId,
+        kind: value.kind,
+        baseVersion: value.baseVersion,
+        toVersion: value.toVersion,
+        baseHash: nonEmpty(value.baseHash) ? value.baseHash : null,
+        toHash: nonEmpty(value.toHash) ? value.toHash : null,
+        checksHash: nonEmpty(value.checksHash) ? value.checksHash : null,
+        status,
+        ops: value.ops.filter(isObject),
+        counts: isObject(value.counts) ? value.counts : {},
+        changeClass: CHANGE_CLASS_NAMES.includes(value.changeClass) ? value.changeClass : 'spec',
+        requirementDelta: isObject(value.requirementDelta)
+          ? {
+            added: Array.isArray(value.requirementDelta.added) ? value.requirementDelta.added.filter(isObject) : [],
+            updated: Array.isArray(value.requirementDelta.updated) ? value.requirementDelta.updated.filter(isObject) : [],
+            removed: Array.isArray(value.requirementDelta.removed) ? value.requirementDelta.removed.filter(isObject) : [],
+          }
+          : { added: [], updated: [], removed: [] },
+        impact: isObject(value.impact) ? value.impact : {},
+        risk: isObject(value.risk) ? value.risk : { class: 'low', tags: [], reasons: [] },
+        invalidation: isObject(value.invalidation) ? value.invalidation : { stale: [], containers: [], affected: [] },
+        contentHash: nonEmpty(value.contentHash) ? value.contentHash : null,
+        author: isObject(value.author) ? { kind: value.author.kind ?? null, id: value.author.id ?? null } : null,
+        decisionId: nonEmpty(value.decisionId) ? value.decisionId : null,
+        appliedAt: Number.isFinite(value.appliedAt) ? value.appliedAt : null,
+        effect: isObject(value.effect) ? value.effect : null,
+        rejectedReason: typeof value.rejectedReason === 'string' ? value.rejectedReason : '',
+        createdAt: Number.isFinite(value.createdAt) ? value.createdAt : now,
+        updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : now,
+      },
+    }
+  },
+}
+
+/** 树版本（v2 设计 §2.3）。键 `${projectId}/${version}`，由 store 负责；只增不改。 */
+export const TREE_VERSION_SCHEMA = {
+  parse(value) {
+    if (!isObject(value)) return fail('invalid-tree-version', 'treeVersion 必须是对象')
+    if (!nonEmpty(value.projectId)) return fail('invalid-tree-version', 'projectId 必填')
+    if (!Number.isInteger(value.version) || value.version < 1) {
+      return fail('invalid-tree-version', 'version 必须是正整数')
+    }
+    if (!nonEmpty(value.hash)) return fail('invalid-tree-version', 'hash 必填')
+    const snapshot = isObject(value.snapshot) ? value.snapshot : {}
+    return {
+      ok: true,
+      value: {
+        version: value.version,
+        projectId: value.projectId,
+        parentVersion: Number.isInteger(value.parentVersion) && value.parentVersion >= 0 ? value.parentVersion : null,
+        changesetId: nonEmpty(value.changesetId) ? value.changesetId : null,
+        hash: value.hash,
+        checksHash: nonEmpty(value.checksHash) ? value.checksHash : null,
+        nodeCount: Number.isInteger(value.nodeCount) && value.nodeCount >= 0 ? value.nodeCount : (Array.isArray(snapshot.nodes) ? snapshot.nodes.length : 0),
+        leafCount: Number.isInteger(value.leafCount) && value.leafCount >= 0 ? value.leafCount : null,
+        snapshot: {
+          nodes: Array.isArray(snapshot.nodes) ? snapshot.nodes.filter(isObject) : [],
+          edges: Array.isArray(snapshot.edges) ? snapshot.edges.filter(isObject) : [],
+        },
+        approval: isObject(value.approval)
+          ? { decisionId: value.approval.decisionId ?? null, contentHash: value.approval.contentHash ?? null }
+          : null,
+        createdAt: Number.isFinite(value.createdAt) ? value.createdAt : Date.now(),
+      },
+    }
+  },
+}
+
+/** 证据记录（v2 设计 §2.5）。键 `${projectId}/${evidenceId}`，由 store 负责；只增不改。 */
+export const EVIDENCE_SCHEMA = {
+  parse(value) {
+    if (!isObject(value)) return fail('invalid-evidence', 'evidence 必须是对象')
+    if (!nonEmpty(value.evidenceId)) return fail('invalid-evidence', 'evidenceId 必填')
+    if (!nonEmpty(value.projectId)) return fail('invalid-evidence', 'projectId 必填')
+    if (!nonEmpty(value.nodeId)) return fail('invalid-evidence', 'nodeId 必填')
+    if (!EVIDENCE_KINDS.includes(value.kind)) return fail('invalid-evidence', `未知证据类型：${String(value.kind)}`)
+    if (!nonEmpty(value.contentHash)) return fail('invalid-evidence', 'contentHash 必填')
+    if (!nonEmpty(value.recordHash)) return fail('invalid-evidence', 'recordHash 必填')
+    const status = value.status === undefined ? 'valid' : value.status
+    if (!EVIDENCE_STATUSES.includes(status)) return fail('invalid-evidence', `未知证据状态：${String(status)}`)
+    const producer = isObject(value.producer) ? value.producer : {}
+    return {
+      ok: true,
+      value: {
+        evidenceId: value.evidenceId,
+        projectId: value.projectId,
+        nodeId: value.nodeId,
+        attemptId: nonEmpty(value.attemptId) ? value.attemptId : null,
+        acceptanceIds: Array.isArray(value.acceptanceIds) ? [...new Set(value.acceptanceIds.filter(nonEmpty))] : [],
+        kind: value.kind,
+        contentHash: value.contentHash,
+        size: Number.isFinite(value.size) ? value.size : null,
+        mime: typeof value.mime === 'string' ? value.mime : 'application/octet-stream',
+        inline: typeof value.inline === 'string' ? value.inline : null,
+        path: nonEmpty(value.path) ? value.path : null,
+        producer: {
+          kind: ['agent', 'engine', 'human'].includes(producer.kind) ? producer.kind : 'agent',
+          sessionId: nonEmpty(producer.sessionId) ? producer.sessionId : null,
+          model: nonEmpty(producer.model) ? producer.model : null,
+          label: typeof producer.label === 'string' ? producer.label : '',
+        },
+        nodeVersion: Number.isInteger(value.nodeVersion) && value.nodeVersion > 0 ? value.nodeVersion : null,
+        treeVersion: Number.isInteger(value.treeVersion) && value.treeVersion >= 0 ? value.treeVersion : null,
+        envLock: isObject(value.envLock) ? value.envLock : {},
+        commandHash: nonEmpty(value.commandHash) ? value.commandHash : null,
+        seed: Number.isFinite(value.seed) ? value.seed : null,
+        capturedAt: Number.isFinite(value.capturedAt) ? value.capturedAt : Date.now(),
+        status,
+        staleReason: normalizeStaleReason(value.staleReason),
+        supersedes: nonEmpty(value.supersedes) ? value.supersedes : null,
+        prevHash: nonEmpty(value.prevHash) ? value.prevHash : null,
+        recordHash: value.recordHash,
+        createdAt: Number.isFinite(value.createdAt) ? value.createdAt : Date.now(),
+      },
+    }
+  },
+}
+
+/** 审批决策（v2 设计 §2.6）。键 `${projectId}/${decisionId}`，由 store 负责；只增不改。 */
+export const DECISION_SCHEMA = {
+  parse(value) {
+    if (!isObject(value)) return fail('invalid-decision', 'decision 必须是对象')
+    if (!nonEmpty(value.decisionId)) return fail('invalid-decision', 'decisionId 必填')
+    if (!nonEmpty(value.projectId)) return fail('invalid-decision', 'projectId 必填')
+    if (!DECISION_KINDS.includes(value.kind)) return fail('invalid-decision', `未知决策类型：${String(value.kind)}`)
+    if (!DECISION_VERDICTS.includes(value.verdict)) return fail('invalid-decision', `未知判定：${String(value.verdict)}`)
+    const status = value.status === undefined ? 'active' : value.status
+    if (!DECISION_STATUSES.includes(status)) return fail('invalid-decision', `未知决策状态：${String(status)}`)
+    if (!nonEmpty(value.subjectHash) || !nonEmpty(value.contentHash) || !nonEmpty(value.nonce)) {
+      return fail('invalid-decision', 'subjectHash/contentHash/nonce 必填')
+    }
+    const approver = isObject(value.approver) ? value.approver : {}
+    if (!nonEmpty(approver.id)) return fail('invalid-decision', 'approver.id 必填')
+    if (!Number.isFinite(value.issuedAt) || !Number.isFinite(value.expiresAt)) {
+      return fail('invalid-decision', 'issuedAt/expiresAt 必填')
+    }
+    const policy = isObject(value.policy) ? value.policy : {}
+    return {
+      ok: true,
+      value: {
+        decisionId: value.decisionId,
+        projectId: value.projectId,
+        kind: value.kind,
+        subject: isObject(value.subject) ? value.subject : {},
+        subjectHash: value.subjectHash,
+        policy: {
+          id: nonEmpty(policy.id) ? policy.id : null,
+          version: Number.isInteger(policy.version) ? policy.version : null,
+          rulesHash: nonEmpty(policy.rulesHash) ? policy.rulesHash : null,
+          rules: Array.isArray(policy.rules) ? policy.rules.filter(isObject) : [],
+        },
+        risk: isObject(value.risk)
+          ? { class: value.risk.class ?? 'low', tags: Array.isArray(value.risk.tags) ? value.risk.tags : [] }
+          : { class: 'low', tags: [] },
+        verdict: value.verdict,
+        approver: {
+          kind: ['policy', 'agent', 'human'].includes(approver.kind) ? approver.kind : 'agent',
+          id: approver.id,
+          sessionId: nonEmpty(approver.sessionId) ? approver.sessionId : null,
+          model: nonEmpty(approver.model) ? approver.model : null,
+          label: typeof approver.label === 'string' ? approver.label : '',
+        },
+        author: isObject(value.author) ? { kind: value.author.kind ?? null, id: value.author.id ?? null } : null,
+        nonce: value.nonce,
+        issuedAt: value.issuedAt,
+        expiresAt: value.expiresAt,
+        status,
+        contentHash: value.contentHash,
+        consumedAt: Number.isFinite(value.consumedAt) ? value.consumedAt : null,
+        consumedBy: nonEmpty(value.consumedBy) ? value.consumedBy : null,
+        supersededBy: nonEmpty(value.supersededBy) ? value.supersededBy : null,
+        reason: typeof value.reason === 'string' ? value.reason.slice(0, 2000) : '',
+        createdAt: Number.isFinite(value.createdAt) ? value.createdAt : Date.now(),
+      },
+    }
+  },
 }

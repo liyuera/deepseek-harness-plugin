@@ -197,6 +197,115 @@ const notificationRecord = {
   ackedAt: null,
 }
 
+/** v4/S1：需求项。 */
+const requirementRecord = {
+  requirementId: 'req-1',
+  projectId: 'proj-ab12-1',
+  statement: '用户能创建速记并看到列表',
+  status: 'active',
+  priority: 'must',
+  acceptance: [{ id: 'ra:req-1:0', text: '创建后列表出现该条', weight: 1 }],
+  source: { kind: 'user', sessionId: null, messageId: null },
+  supersededBy: null,
+  droppedReason: '',
+  createdAt: 1793994000000,
+  updatedAt: 1793994000000,
+}
+
+/** v4/S1：变更集（最小外壳即可解析）。 */
+const changesetRecord = {
+  changesetId: 'cs-2-abc123',
+  projectId: 'proj-ab12-1',
+  kind: 'plan-revision',
+  status: 'applied',
+  baseVersion: 1,
+  toVersion: 2,
+  baseHash: 'a'.repeat(64),
+  toHash: 'b'.repeat(64),
+  checksHash: 'c'.repeat(64),
+  ops: [{ op: 'update-node', nodeId: 'root', fields: ['scope'], before: {}, after: {} }],
+  counts: { added: 0, updated: 1, removed: 0 },
+  changeClass: 'scope',
+  requirementDelta: { added: [], updated: [], removed: [] },
+  impact: { direct: ['root'], scopeConflict: [], downstream: [], containers: [], counts: {} },
+  risk: { class: 'low', tags: [], reasons: [] },
+  invalidation: { stale: [], containers: [], affected: [] },
+  contentHash: 'd'.repeat(64),
+  author: { kind: 'agent', id: 'sess-1' },
+  decisionId: null,
+  appliedAt: null,
+  effect: null,
+  createdAt: 1793994000000,
+  updatedAt: 1793994000000,
+}
+
+/** v4/S1：树版本（快照只校验外壳）。 */
+const treeVersionRecord = {
+  version: 2,
+  projectId: 'proj-ab12-1',
+  parentVersion: 1,
+  changesetId: 'cs-2-abc123',
+  hash: 'e'.repeat(64),
+  checksHash: 'f'.repeat(64),
+  nodeCount: 1,
+  leafCount: 1,
+  snapshot: { nodes: [], edges: [] },
+  approval: null,
+  createdAt: 1793994000000,
+}
+
+/** v4/S1：证据记录。 */
+const evidenceRecord = {
+  evidenceId: 'ev-1',
+  projectId: 'proj-ab12-1',
+  nodeId: 'root',
+  attemptId: null,
+  acceptanceIds: ['acc:root:0'],
+  kind: 'test',
+  contentHash: '1'.repeat(64),
+  size: 12,
+  mime: 'text/plain',
+  inline: 'hello world\n',
+  path: null,
+  producer: { kind: 'engine', sessionId: null, model: null, label: '' },
+  nodeVersion: 1,
+  treeVersion: 2,
+  envLock: {},
+  commandHash: null,
+  seed: null,
+  capturedAt: 1793994000000,
+  status: 'valid',
+  staleReason: null,
+  supersedes: null,
+  prevHash: null,
+  recordHash: '2'.repeat(64),
+  createdAt: 1793994000000,
+}
+
+/** v4/S1：审批决策。 */
+const decisionRecord = {
+  decisionId: 'dec-1',
+  projectId: 'proj-ab12-1',
+  kind: 'changeset',
+  subject: { target: 'changeset', changesetId: 'cs-2-abc123' },
+  subjectHash: '3'.repeat(64),
+  policy: { id: 'orchestrator-policy', version: 1, rulesHash: '4'.repeat(64), rules: [] },
+  risk: { class: 'low', tags: [] },
+  verdict: 'approve',
+  approver: { kind: 'policy', id: 'policy-engine', sessionId: null, model: null, label: '' },
+  author: { kind: 'agent', id: 'sess-1' },
+  nonce: 'nonce-1',
+  issuedAt: 1793994000000,
+  expiresAt: 1793994060000,
+  status: 'active',
+  contentHash: '5'.repeat(64),
+  consumedAt: null,
+  consumedBy: null,
+  supersededBy: null,
+  reason: '',
+  createdAt: 1793994000000,
+}
+
 function expectRejected(schema, value, label) {
   const result = schema.safeParse(value)
   assert.equal(result.success, false, `${label} must be rejected`)
@@ -210,15 +319,18 @@ const spec = buildDomainSpec({ z, defineDomain, schemas })
 
 check('domain spec: name/version/tables', () => {
   assert.equal(spec.name, 'orchestrator')
-  assert.equal(spec.version, 3)
-  assert.deepEqual(Object.keys(spec.tables).sort(), ['attempts', 'edges', 'meta', 'nodes', 'notifications', 'projects', 'proposals'])
+  assert.equal(spec.version, 4)
+  assert.deepEqual(Object.keys(spec.tables).sort(), [
+    'attempts', 'changesets', 'decisions', 'edges', 'evidence', 'meta', 'nodes',
+    'notifications', 'projects', 'proposals', 'requirements', 'tree_versions',
+  ])
   for (const name of Object.keys(spec.tables)) {
     assert.equal(typeof spec.tables[name].valueSchema?.parse, 'function', `${name}.valueSchema.parse must exist`)
   }
 })
 
-check('domain spec accepts v1/v2 files (compatibleVersions)', () => {
-  assert.deepEqual([...(spec.compatibleVersions ?? [])], [1, 2])
+check('domain spec accepts v1/v2/v3 files (compatibleVersions)', () => {
+  assert.deepEqual([...(spec.compatibleVersions ?? [])], [1, 2, 3])
 })
 
 check('defineDomain accepts the spec', () => {
@@ -305,6 +417,46 @@ check('node schema rejects unknown kind / missing projectId / envelope', () => {
   expectRejected(node, withoutProject, 'node without projectId')
   // The domain validators' envelope must never be a stored record.
   expectRejected(node, { ok: true, value: rootRecord }, 'result envelope as record')
+})
+
+check('v4 requirement record parses; missing statement/unknown status rejected', () => {
+  const schema = spec.tables.requirements.valueSchema
+  assert.deepEqual(schema.parse(requirementRecord), requirementRecord)
+  const { statement, ...withoutStatement } = requirementRecord
+  void statement
+  expectRejected(schema, withoutStatement, 'requirement without statement')
+  expectRejected(schema, { ...requirementRecord, status: 'wat' }, 'requirement unknown status')
+  expectRejected(schema, { ...requirementRecord, requirementId: '' }, 'requirement empty id')
+})
+
+check('v4 changeset record parses; bad versions/kind rejected', () => {
+  const schema = spec.tables.changesets.valueSchema
+  assert.deepEqual(schema.parse(changesetRecord), changesetRecord)
+  expectRejected(schema, { ...changesetRecord, toVersion: 0 }, 'changeset toVersion 0')
+  expectRejected(schema, { ...changesetRecord, kind: 'wat' }, 'changeset unknown kind')
+})
+
+check('v4 tree version record parses; missing hash/snapshot shape rejected', () => {
+  const schema = spec.tables.tree_versions.valueSchema
+  assert.deepEqual(schema.parse(treeVersionRecord), treeVersionRecord)
+  expectRejected(schema, { ...treeVersionRecord, hash: '' }, 'tree version without hash')
+  expectRejected(schema, { ...treeVersionRecord, version: 0 }, 'tree version 0')
+})
+
+check('v4 evidence record parses; missing recordHash/contentHash rejected', () => {
+  const schema = spec.tables.evidence.valueSchema
+  assert.deepEqual(schema.parse(evidenceRecord), evidenceRecord)
+  expectRejected(schema, { ...evidenceRecord, recordHash: '' }, 'evidence without recordHash')
+  expectRejected(schema, { ...evidenceRecord, contentHash: '' }, 'evidence without contentHash')
+  expectRejected(schema, { ...evidenceRecord, kind: 'wat' }, 'evidence unknown kind')
+})
+
+check('v4 decision record parses; missing binding fields rejected', () => {
+  const schema = spec.tables.decisions.valueSchema
+  assert.deepEqual(schema.parse(decisionRecord), decisionRecord)
+  expectRejected(schema, { ...decisionRecord, subjectHash: '' }, 'decision without subjectHash')
+  expectRejected(schema, { ...decisionRecord, nonce: '' }, 'decision without nonce')
+  expectRejected(schema, { ...decisionRecord, approver: {} }, 'decision without approver id')
 })
 
 check('edge record parses and rejects unknown type', () => {

@@ -25,6 +25,11 @@
  *   attempts      key = `${projectId}/${nodeId}/${attemptNo}` value = ATTEMPT_SCHEMA.parse().value
  *   notifications key = `${projectId}/${dedupeKey}`  value = NOTIFICATION_SCHEMA.parse().value
  *   proposals     key = proposalId                   value = PROPOSAL_SCHEMA.parse().value
+ *   requirements  key = `${projectId}/${requirementId}` (v4/S1)
+ *   changesets    key = `${projectId}/${changesetId}`   (v4/S1)
+ *   tree_versions key = `${projectId}/${version}`       (v4/S1；表名必须匹配 [a-z][a-z0-9_]*)
+ *   evidence      key = `${projectId}/${evidenceId}`    (v4/S1)
+ *   decisions     key = `${projectId}/${decisionId}`    (v4/S1)
  *   meta          key = 'write:seq'                  value = a bare number (see below)
  *
  * `store.js` only knows the four tables through `domain.table(name)`; the
@@ -32,20 +37,39 @@
  * store writes and reject anything else.
  */
 
-import { NODE_KINDS, NODE_STATUSES } from './domain.js'
+import {
+  NODE_KINDS, NODE_STATUSES,
+  REQUIREMENT_STATUSES, REQUIREMENT_PRIORITIES,
+  CHANGESET_KINDS, CHANGESET_STATUSES,
+  EVIDENCE_KINDS, EVIDENCE_STATUSES,
+  DECISION_KINDS, DECISION_VERDICTS, DECISION_STATUSES,
+} from './domain.js'
 
 export const DOMAIN_NAME = 'orchestrator'
-/** P4-02：v3 = 影响传播的 proposals 表（P3-01 的 v2 已含 attempts/notifications）。 */
-export const DOMAIN_VERSION = 3
-/** v1/v2 记录必须仍可打开；新表由 backend 初始化为空。 */
-export const COMPATIBLE_VERSIONS = Object.freeze([1, 2])
+/** P4-02：v3 = 影响传播的 proposals 表（P3-01 的 v2 已含 attempts/notifications）。
+ *  S1：v4 = 需求/变更集/树版本/证据/决策五张表（旧表结构不变）。 */
+export const DOMAIN_VERSION = 4
+/** v1/v2/v3 记录必须仍可打开；新表由 backend 初始化为空。 */
+export const COMPATIBLE_VERSIONS = Object.freeze([1, 2, 3])
 
 /** Declared table names, in declaration order. */
-export const TABLE_NAMES = Object.freeze(['projects', 'nodes', 'edges', 'attempts', 'notifications', 'proposals', 'meta'])
+export const TABLE_NAMES = Object.freeze([
+  'projects', 'nodes', 'edges', 'attempts', 'notifications', 'proposals',
+  'requirements', 'changesets', 'tree_versions', 'evidence', 'decisions', 'meta',
+])
 
 const EDGE_TYPES = Object.freeze(['depends', 'informs', 'blocks', 'verifies', 'consumes'])
 const NODE_KIND_NAMES = Object.freeze([...NODE_KINDS])
 const NODE_STATUS_NAMES = Object.freeze([...NODE_STATUSES])
+const REQUIREMENT_STATUS_NAMES = Object.freeze([...REQUIREMENT_STATUSES])
+const REQUIREMENT_PRIORITY_NAMES = Object.freeze([...REQUIREMENT_PRIORITIES])
+const CHANGESET_KIND_NAMES = Object.freeze([...CHANGESET_KINDS])
+const CHANGESET_STATUS_NAMES = Object.freeze([...CHANGESET_STATUSES])
+const EVIDENCE_KIND_NAMES = Object.freeze([...EVIDENCE_KINDS])
+const EVIDENCE_STATUS_NAMES = Object.freeze([...EVIDENCE_STATUSES])
+const DECISION_KIND_NAMES = Object.freeze([...DECISION_KINDS])
+const DECISION_VERDICT_NAMES = Object.freeze([...DECISION_VERDICTS])
+const DECISION_STATUS_NAMES = Object.freeze([...DECISION_STATUSES])
 
 /**
  * Build the persistent value schemas from a zod namespace.
@@ -160,6 +184,19 @@ export function buildValueSchemas({ z } = {}) {
       // P4-04：契约冻结状态
       freezeState: z.string().optional(),
       frozenVersion: z.number().int().positive().nullable().optional(),
+      // S1：需求追踪与验收项；旧记录没有，optional 兼容。
+      requirementIds: z.array(z.string().min(1)).optional(),
+      acceptanceItems: z.array(z.looseObject({
+        id: z.string().min(1),
+        text: z.string().optional(),
+        weight: z.number().positive().optional(),
+        requirementId: z.string().min(1).optional(),
+      })).optional(),
+      staleReason: z.looseObject({
+        code: z.string().min(1),
+        message: z.string().optional(),
+        at: z.number().nullable().optional(),
+      }).nullable().optional(),
       createdAt: z.number(),
       updatedAt: z.number(),
     }),
@@ -204,6 +241,62 @@ export function buildValueSchemas({ z } = {}) {
       appliedAt: z.number().nullable().optional(),
       effect: z.unknown().optional(),
     }),
+    // v4/S1：需求项（键 `${projectId}/${requirementId}`）。只校验主键/状态，其余宽松。
+    requirementValueSchema: z.looseObject({
+      requirementId: z.string().min(1),
+      projectId: z.string().min(1),
+      statement: z.string().min(1),
+      status: z.enum(REQUIREMENT_STATUS_NAMES),
+      priority: z.enum(REQUIREMENT_PRIORITY_NAMES).optional(),
+      createdAt: z.number(),
+    }),
+    // v4/S1：变更集（键 `${projectId}/${changesetId}`）。
+    changesetValueSchema: z.looseObject({
+      changesetId: z.string().min(1),
+      projectId: z.string().min(1),
+      kind: z.enum(CHANGESET_KIND_NAMES),
+      status: z.enum(CHANGESET_STATUS_NAMES),
+      baseVersion: z.number().int().nonnegative(),
+      toVersion: z.number().int().positive(),
+      createdAt: z.number(),
+    }),
+    // v4/S1：树版本（键 `${projectId}/${version}`）；快照可能很大，spec 只校验外壳。
+    treeVersionValueSchema: z.looseObject({
+      version: z.number().int().positive(),
+      projectId: z.string().min(1),
+      hash: z.string().min(1),
+      snapshot: z.looseObject({
+        nodes: z.array(z.unknown()),
+        edges: z.array(z.unknown()),
+      }).optional(),
+      createdAt: z.number(),
+    }),
+    // v4/S1：证据（键 `${projectId}/${evidenceId}`）；哈希链字段必填。
+    evidenceValueSchema: z.looseObject({
+      evidenceId: z.string().min(1),
+      projectId: z.string().min(1),
+      nodeId: z.string().min(1),
+      kind: z.enum(EVIDENCE_KIND_NAMES),
+      contentHash: z.string().min(1),
+      recordHash: z.string().min(1),
+      status: z.enum(EVIDENCE_STATUS_NAMES),
+      createdAt: z.number(),
+    }),
+    // v4/S1：审批决策（键 `${projectId}/${decisionId}`）；绑定字段必填。
+    decisionValueSchema: z.looseObject({
+      decisionId: z.string().min(1),
+      projectId: z.string().min(1),
+      kind: z.enum(DECISION_KIND_NAMES),
+      verdict: z.enum(DECISION_VERDICT_NAMES),
+      status: z.enum(DECISION_STATUS_NAMES),
+      subjectHash: z.string().min(1),
+      contentHash: z.string().min(1),
+      nonce: z.string().min(1),
+      issuedAt: z.number(),
+      expiresAt: z.number(),
+      approver: z.looseObject({ id: z.string().min(1) }),
+      createdAt: z.number(),
+    }),
     // `store.js` records the write sequence as a BARE NUMBER
     // (`meta.put('write:seq', n + 1)`). The brief sketched `{ seq: z.number() }`;
     // declaring only that object would make the domain unopenable
@@ -235,7 +328,7 @@ export function buildDomainSpec({ z, defineDomain, schemas } = {}) {
   return defineDomain({
     name: DOMAIN_NAME,
     version: DOMAIN_VERSION,
-    // v1 文件（没有 attempts/notifications 表、project/node 缺新字段）仍可打开：
+    // v1–v3 文件（缺新表/新字段）仍可打开：
     // backend 初始化缺失表为空表，zod 的 optional 字段保持缺失或原样返回。
     compatibleVersions: COMPATIBLE_VERSIONS,
     tables: {
@@ -245,6 +338,11 @@ export function buildDomainSpec({ z, defineDomain, schemas } = {}) {
       attempts: { valueSchema: built.attemptValueSchema },
       notifications: { valueSchema: built.notificationValueSchema },
       proposals: { valueSchema: built.proposalValueSchema },
+      requirements: { valueSchema: built.requirementValueSchema },
+      changesets: { valueSchema: built.changesetValueSchema },
+      tree_versions: { valueSchema: built.treeVersionValueSchema },
+      evidence: { valueSchema: built.evidenceValueSchema },
+      decisions: { valueSchema: built.decisionValueSchema },
       meta: { valueSchema: built.metaValueSchema },
     },
   })
