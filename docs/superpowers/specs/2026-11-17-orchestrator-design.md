@@ -1,5 +1,7 @@
 # 编码长任务编排系统（Orchestrator）设计
 
+> 后续结构性升级（需求—任务—证据—审批四层版本化图、变更集与失效传播、策略引擎自动审批）见 [`2026-11-23-orchestrator-v2-versioned-graph.md`](<2026-11-23-orchestrator-v2-versioned-graph.md>)。v1 规格仍是已交付行为（P1–P6）的权威。
+
 > **状态**：v0.5.0（节点契约 / 能力 / 确定性状态机，2026-11-18；取代 v0.4.0；P1 收尾 + P2 拆解/执行计划的输入）
 > **日期**：2026-11-17
 > **评审依据**：[2026-11-17-orchestrator-review.md](docs/superpowers/specs/2026-11-17-orchestrator-review.md)（105 条原始发现 → 45 条去重结论）
