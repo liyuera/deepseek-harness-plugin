@@ -26,6 +26,20 @@ const worstClass = (...classes) => classes
   .filter((value) => CHANGE_CLASS_ORDER.includes(value))
   .sort((a, b) => CHANGE_CLASS_ORDER.indexOf(a) - CHANGE_CLASS_ORDER.indexOf(b))[0] ?? null
 
+/**
+ * 任务树视图：排除系统节点（计划审批门禁等编排产物）与指向它们的边。
+ * 树哈希/变更集/快照都只针对任务树，否则门禁名称里的版本号会让每次提交都“树变了”。
+ */
+export function taskTreeOf(nodes, edges) {
+  const filtered = (Array.isArray(nodes) ? nodes : []).filter((node) => isRecord(node) && node.system !== true)
+  const ids = new Set(filtered.map((node) => node.id))
+  return {
+    nodes: filtered,
+    edges: (Array.isArray(edges) ? edges : []).filter((edge) => isRecord(edge)
+      && ids.has(edge.from) && ids.has(edge.to)),
+  }
+}
+
 /** 变更集的被审 subject（与执行前复核使用同一拼装，保证哈希一致）。 */
 export function subjectOfChangeset(changeset) {
   return {

@@ -43,6 +43,7 @@ import { createHostEngine } from './src/host/engine/host-engine.js'
 import { createProposalService } from './src/host/engine/proposals.js'
 import { createPropagationService } from './src/host/engine/propagation.js'
 import { createPlanApprover } from './src/host/plan-approver.js'
+import { createChangesetService } from './src/host/engine/changeset-service.js'
 import { makeToolDefinitions } from './src/host/tools.js'
 
 export const name = 'orchestrator'
@@ -239,7 +240,12 @@ export function apply(ctx) {
           ctx.logger?.warn?.('[orchestrator] engine 路由降级：agents/subagents/节点会话服务不可用')
         }
 
-        const planService = createPlanService({ store })
+        const planService = createPlanService({ store: toolStore })
+        // v2/S1：变更集/需求服务（写经 toolStore 审计；策略判定/失效传播见 changeset-service）。
+        const changesetService = createChangesetService({
+          store: toolStore,
+          audit: (input) => audit.record(input),
+        })
         // P6-17：计划审批员（子代理审计划，通过/驳回+理由）；不可用时保留人工审批。
         const planApprover = agents !== undefined && subagents !== undefined
           && typeof subagents.startActivation === 'function'
@@ -254,6 +260,7 @@ export function apply(ctx) {
           planService,
           proposalService,
           forgetProject: (projectId) => engineService?.forgetProject?.({ projectId }),
+          changesetService,
           ...(planApprover !== undefined ? { planApprover } : {}),
         })
         for (const definition of definitions) {

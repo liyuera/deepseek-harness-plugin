@@ -238,6 +238,10 @@
 - 策略引擎独立于模型：确定性规则在宿主进程执行，模型只提供评审意见（若用），不直接产生 approve。
 - 审计哈希链：审批/证据/变更集审计记录串成哈希链，落 `agent.log`/新 `decision.log`，可离线校验。
 
+## 10.5 实现状态（2026-11-23）
+
+S1 的 M1/M2 已实现：领域 v4、树版本/变更集/需求/证据/决策数据与纯模块、`orch_require`/`orch_change`、计划提交接变更集、审批绑定 `subjectHash`、apply 失效传播与进度重算；真机双项目验证见 [`../plans/2026-11-23-orchestrator-s1-versioned-tree-plan.md`](../plans/2026-11-23-orchestrator-s1-versioned-tree-plan.md)「状态」。M3（UI）与 S2–S7 未开始。
+
 ## 11. 落地路线
 
 | 阶段 | 交付 | 验收 |

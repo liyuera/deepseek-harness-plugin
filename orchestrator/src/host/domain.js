@@ -739,11 +739,17 @@ export const REQUIREMENT_SCHEMA = {
     const priority = value.priority === undefined ? 'should' : value.priority
     if (!REQUIREMENT_PRIORITIES.includes(priority)) return fail('invalid-requirement', `未知优先级：${String(priority)}`)
     const acceptance = Array.isArray(value.acceptance)
-      ? value.acceptance.filter(isObject).map((item, index) => ({
-        id: nonEmpty(item.id) ? item.id : `ra:${value.requirementId}:${index}`,
-        text: typeof item.text === 'string' ? item.text : '',
-        weight: Number.isFinite(item.weight) && item.weight > 0 ? item.weight : 1,
-      }))
+      ? value.acceptance
+        .map((item, index) => (typeof item === 'string'
+          ? { id: `ra:${value.requirementId}:${index}`, text: item, weight: 1 }
+          : (isObject(item)
+            ? {
+              id: nonEmpty(item.id) ? item.id : `ra:${value.requirementId}:${index}`,
+              text: typeof item.text === 'string' ? item.text : '',
+              weight: Number.isFinite(item.weight) && item.weight > 0 ? item.weight : 1,
+            }
+            : null)))
+        .filter((item) => item !== null)
       : []
     const source = isObject(value.source) ? value.source : {}
     const sourceKind = ['user', 'agent'].includes(source.kind) ? source.kind : 'agent'
@@ -841,8 +847,8 @@ export const TREE_VERSION_SCHEMA = {
   parse(value) {
     if (!isObject(value)) return fail('invalid-tree-version', 'treeVersion 必须是对象')
     if (!nonEmpty(value.projectId)) return fail('invalid-tree-version', 'projectId 必填')
-    if (!Number.isInteger(value.version) || value.version < 1) {
-      return fail('invalid-tree-version', 'version 必须是正整数')
+    if (!Number.isInteger(value.version) || value.version < 0) {
+      return fail('invalid-tree-version', 'version 必须是非负整数（0 = 初始基线）')
     }
     if (!nonEmpty(value.hash)) return fail('invalid-tree-version', 'hash 必填')
     const snapshot = isObject(value.snapshot) ? value.snapshot : {}

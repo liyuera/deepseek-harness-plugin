@@ -349,6 +349,24 @@ export function createStore(domain, options = {}) {
     })
   }
 
+  /** 删除一条边（v2/S1 变更集用；节点删除时由 deleteNode 自动清理关联边）。 */
+  async function deleteEdge(projectId, edgeId) {
+    if (typeof projectId !== 'string' || projectId === '' || typeof edgeId !== 'string' || edgeId === '') {
+      return fail('invalid-arguments', 'projectId/edgeId 必填')
+    }
+    return withWrite(async () => {
+      const existing = listEdges(projectId).find((edge) => edge.id === edgeId)
+      if (existing === undefined) return fail('unknown-edge', `边不存在：${edgeId}`)
+      try {
+        await edges.delete(edgeKey(projectId, edgeId))
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, edge: existing }
+    })
+  }
+
   /**
    * 删除项目及其全部派生数据（节点/边/attempt/通知/提议），写队列内原子执行。
    * 调用方负责先停止该项目引擎（controller.forgetProject）。
@@ -723,14 +741,17 @@ export function createStore(domain, options = {}) {
       if (existing !== undefined && existing.hash !== parsed.value.hash) {
         return fail('tree-version-immutable', `树版本不可改写：v${String(parsed.value.version)}`)
       }
-      if (existing !== undefined) return { ok: true, treeVersion: existing, created: false }
+      // 同 version 同 hash 只允许补 approval（审批绑定），快照/哈希不可变。
+      const next = existing === undefined
+        ? parsed.value
+        : { ...existing, ...(parsed.value.approval !== null ? { approval: parsed.value.approval } : {}) }
       try {
-        await treeVersions.put(key, parsed.value)
+        await treeVersions.put(key, next)
       } catch (error) {
         return storageFailed(error)
       }
       await bumpWriteSeq()
-      return { ok: true, treeVersion: parsed.value, created: true }
+      return { ok: true, treeVersion: next, created: existing === undefined }
     })
   }
 
@@ -947,7 +968,7 @@ export function createStore(domain, options = {}) {
   return {
     openProject, updateProject, mutateProject, listProjects, getProject,
     putNode, getNode, listNodes, deleteNode,
-    putEdge, listEdges, setNodeCollapsed, setNodeChat, setNodeActiveSession, setNodeStalled,
+    putEdge, deleteEdge, listEdges, setNodeCollapsed, setNodeChat, setNodeActiveSession, setNodeStalled,
     putAttempt, getAttempt, listAttempts, getActiveAttemptBySession, setAttemptClaim,
     putNotification, getNotification, listNotifications, ackNotification,
     putProposal, getProposal, listProposals, deleteProject,

@@ -29,6 +29,9 @@ import { NODE_KINDS, NODE_STATUSES, stripHostManagedFields } from './domain.js'
 import { validateClaim } from './engine/claim.js'
 import { CHANGE_CLASSES, classifyChange, computeImpact, decidePropagation } from './engine/impact.js'
 import { createPlanService, scanWorkspace } from './plan.js'
+import { createChangesetService } from './engine/changeset-service.js'
+import { computeProgress } from './engine/traceability.js'
+import { taskTreeOf } from './engine/changeset.js'
 import path from 'node:path'
 
 const NODE_KIND_NAMES = [...NODE_KINDS]
@@ -80,6 +83,8 @@ const nodeInputSchema = objectSchema({
   intent: { type: 'string', description: '目标/意图' },
   executor: { type: 'string', description: '执行者（可选）' },
   acceptance: { type: 'array', items: { type: 'string' }, description: '验收要点' },
+  acceptanceItems: { type: 'array', items: { type: 'object' }, description: '带 id/权重的验收项（可选）' },
+  requirementIds: { type: 'array', items: { type: 'string' }, description: '关联需求 id（可选）' },
   scope: { type: 'array', items: { type: 'string' }, description: '涉及文件/范围' },
   system: { type: 'boolean', description: '是否系统节点' },
   collapsed: { type: 'boolean', description: '画布折叠状态' },
@@ -101,6 +106,8 @@ const planNodeSchema = objectSchema({
   name: { type: 'string' },
   intent: { type: 'string' },
   acceptance: { type: 'array', items: { type: 'string' } },
+  acceptanceItems: { type: 'array', items: { type: 'object' }, description: '带 id/权重的验收项（可选）' },
+  requirementIds: { type: 'array', items: { type: 'string' }, description: '关联需求 id（可选）' },
   scope: { type: 'array', items: { type: 'string' } },
   readOnly: { type: 'boolean' },
   checks: {
@@ -185,7 +192,61 @@ export const TOOL_PARAMETERS = Object.freeze({
     project: objectSchema({ title: { type: 'string' }, brief: { type: 'string' } }),
     nodes: { type: 'array', items: planNodeSchema, description: 'v0.5 节点（kind/cat/parent/scope/acceptance…）' },
     edges: { type: 'array', items: planEdgeSchema, description: '边（可省略 id，宿主补）' },
+    requirements: {
+      type: 'array',
+      items: objectSchema({
+        requirementId: { type: 'string' },
+        statement: { type: 'string' },
+        priority: { type: 'string', enum: ['must', 'should', 'could'] },
+        acceptance: { type: 'array', items: { type: 'string' } },
+      }, ['statement']),
+      description: '计划关联的需求项（登记到 requirements 表并计入变更集）',
+    },
   }, ['projectId', 'nodes']),
+  require: objectSchema({
+    action: { type: 'string', enum: ['list', 'create', 'update', 'drop'], description: 'list 列出；create/update/drop 写需求项' },
+    projectId: { type: 'string', description: '所属项目 id' },
+    requirement: objectSchema({
+      requirementId: { type: 'string', description: 'update/drop 必填；create 省略则自动生成' },
+      statement: { type: 'string', description: '需求描述（create 必填）' },
+      priority: { type: 'string', enum: ['must', 'should', 'could'] },
+      acceptance: { type: 'array', items: { type: 'string' }, description: '可验证的验收标准' },
+      reason: { type: 'string', description: 'drop 原因' },
+      patch: { type: 'object', description: 'update 的增量字段（statement/priority/acceptance）' },
+    }),
+  }, ['action', 'projectId']),
+  change: objectSchema({
+    action: { type: 'string', enum: ['preview', 'apply', 'list', 'get'], description: 'preview 生成草案/影响面/策略判定；apply 应用；list/get 只读' },
+    projectId: { type: 'string', description: '所属项目 id' },
+    changesetId: { type: 'string', description: 'apply/get 的变更集 id（preview 返回）' },
+    decisionId: { type: 'string', description: 'apply 可附审批决策 id（省略则由策略引擎判定）' },
+    status: { type: 'string', description: 'list 的状态过滤' },
+    changes: objectSchema({
+      kind: { type: 'string', enum: ['requirement-change', 'plan-revision', 'manual-edit'] },
+      nodes: {
+        type: 'array',
+        items: objectSchema({
+          op: { type: 'string', enum: ['add', 'update', 'remove'] },
+          nodeId: { type: 'string' },
+          node: { type: 'object', description: 'add 的节点（id/kind/name/parentId/scope/acceptance…）' },
+          patch: { type: 'object', description: 'update 的字段增量（name/intent/acceptance/acceptanceItems/scope/checks/requirementIds/cat/order）' },
+        }, ['op']),
+      },
+      edges: {
+        type: 'array',
+        items: objectSchema({
+          op: { type: 'string', enum: ['add', 'remove'] },
+          edge: { type: 'object', description: 'add: {from,to,type}；remove 可按 from/to/type 匹配' },
+          edgeId: { type: 'string' },
+        }, ['op']),
+      },
+      requirements: objectSchema({
+        added: { type: 'array', items: { type: 'object' } },
+        updated: { type: 'array', items: { type: 'object' } },
+        removed: { type: 'array', items: { type: 'object' } },
+      }),
+    }),
+  }, ['action', 'projectId']),
   status: objectSchema({
     projectId: { type: 'string', description: '要读取状态的项目 id' },
   }, ['projectId']),
@@ -207,6 +268,8 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   propose: '编排台变更提议：把既有节点的 spec/contract/structure/scope 变更写入 proposals（同 node+类别合并）、返回影响面；人工批准后由宿主执行传播，不直接改节点。',
   submitResult: '编排台节点执行结果：在 task/review 或普通审批节点（gate/human，非系统门禁）会话里提交 claim（status/summary/changedFiles…）。claim 只触达验收流程，不直接写 done；终态由引擎写。',
   retry: '编排台重试：把 blocked 节点解除阻塞回 ready（引擎会重新派发）；非 blocked 节点拒绝。与画布「重试」按钮同义。',
+  require: '编排台需求（v2）：list/create/update/drop 需求项（statement/priority/acceptance）；需求→节点→验收→证据可追踪，策略会检查覆盖。',
+  change: '编排台变更集（v2）：preview 生成草案并返回影响面/策略判定/进度预估；apply 经决策或策略自动批准后应用，标 stale/失效证据/写新树版本；list/get 只读。',
 })
 
 /**
@@ -215,7 +278,7 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
  * @param {{store: object}} deps the Task 2 store (`createStore(domain)`)
  * @returns {{project: Function, node: Function, status: Function}}
  */
-export function makeToolHandlers({ store, planService: providedPlanService, proposalService, forgetProject, planApprover } = {}) {
+export function makeToolHandlers({ store, planService: providedPlanService, proposalService, forgetProject, planApprover, changesetService: providedChangesetService } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeToolHandlers({ store }) requires the opened project store')
   }
@@ -223,6 +286,7 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
   let sequence = 0
   const nextId = (prefix) => `${prefix}-${Date.now().toString(36)}-${(sequence += 1)}`
   const planService = providedPlanService ?? createPlanService({ store })
+  const changesetService = providedChangesetService ?? createChangesetService({ store })
 
   const requireWorkspace = (workspace) => (
     isPlainObject(workspace) && nonEmptyString(workspace.cwd) ? workspace : null
@@ -415,6 +479,9 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
       if (!guard.ok) return guard
       const nodes = store.listNodes(guard.project.id)
       const edges = store.listEdges(guard.project.id)
+      const taskTree = taskTreeOf(nodes, edges)
+      const evidence = store.listEvidence(guard.project.id)
+      const progress = computeProgress({ nodes: taskTree.nodes, evidence })
       return {
         ok: true,
         data: {
@@ -425,6 +492,14 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
             total: nodes.length,
             done: nodes.filter((node) => node.status === 'done').length,
             running: nodes.filter((node) => node.status === 'running').length,
+            stale: nodes.filter((node) => node.status === 'stale').length,
+          },
+          progress: {
+            ratio: progress.ratio,
+            validWeight: progress.validWeight,
+            totalWeight: progress.totalWeight,
+            legacy: progress.legacy === true,
+            staleEvidence: progress.staleEvidence.length,
           },
         },
       }
@@ -600,6 +675,73 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
     },
 
     /**
+     * 需求登记（v2/S1）：list/create/update/drop。
+     *
+     * @param {{action?: string, projectId?: string, requirement?: object}} args
+     * @param {{cwd: string, sessionId?: string}} workspace
+     */
+    async require(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const input = isPlainObject(args) ? args : {}
+      const guard = assertProject(input.projectId, current)
+      if (!guard.ok) return guard
+      return changesetService.require({
+        projectId: guard.project.id,
+        action: input.action ?? 'list',
+        requirement: isPlainObject(input.requirement) ? input.requirement : {},
+        author: { kind: 'agent', id: current.sessionId ?? 'agent', label: 'agent' },
+      })
+    },
+
+    /**
+     * 变更集（v2/S1）：preview 生成草案/影响面/策略判定；apply 审批后应用并失效传播。
+     *
+     * @param {{action?: string, projectId?: string, changesetId?: string, decisionId?: string, status?: string, changes?: object}} args
+     * @param {{cwd: string, sessionId?: string}} workspace
+     */
+    async change(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const input = isPlainObject(args) ? args : {}
+      const guard = assertProject(input.projectId, current)
+      if (!guard.ok) return guard
+      const action = input.action ?? 'preview'
+      const author = { kind: 'agent', id: current.sessionId ?? 'agent', label: 'agent' }
+      if (action === 'preview') {
+        return changesetService.preview({
+          projectId: guard.project.id,
+          changes: isPlainObject(input.changes) ? input.changes : {},
+          author,
+        })
+      }
+      if (action === 'apply') {
+        return changesetService.apply({
+          projectId: guard.project.id,
+          changesetId: input.changesetId,
+          decisionId: input.decisionId,
+          actor: author,
+        })
+      }
+      if (action === 'list') {
+        return {
+          ok: true,
+          data: {
+            changesets: changesetService.list(guard.project.id, input.status === undefined ? {} : { status: input.status }),
+          },
+        }
+      }
+      if (action === 'get') {
+        if (!nonEmptyString(input.changesetId)) return fail('invalid-arguments', 'get 需要 changesetId')
+        const view = changesetService.get(guard.project.id, input.changesetId)
+        return view === null
+          ? fail('unknown-changeset', `变更集不存在：${input.changesetId}`)
+          : { ok: true, data: { changeset: view } }
+      }
+      return fail('invalid-action', `未知 action：${String(action)}`)
+    },
+
+    /**
      * @param {{projectId?: string, mode?: string, project?: object, nodes?: Array<object>, edges?: Array<object>}} args
      * @param {{cwd: string, sessionId?: string}} workspace
      */
@@ -663,11 +805,11 @@ const unknownArgument = (parameters, args) => {
  *   (`exec.agent.session.header.cwd` / `exec.agent.id`); `index.js` supplies it.
  * @returns {object[]} three tool definitions
  */
-export function makeToolDefinitions({ store, workspaceOf, planService, proposalService, forgetProject, planApprover } = {}) {
+export function makeToolDefinitions({ store, workspaceOf, planService, proposalService, forgetProject, planApprover, changesetService } = {}) {
   if (typeof workspaceOf !== 'function') {
     throw new TypeError('makeToolDefinitions({ workspaceOf }) requires a workspace resolver')
   }
-  const handlers = makeToolHandlers({ store, planService, proposalService, forgetProject, planApprover })
+  const handlers = makeToolHandlers({ store, planService, proposalService, forgetProject, planApprover, changesetService })
 
   const define = (name, description, parameters, invoke) => ({
     name,
@@ -719,5 +861,9 @@ export function makeToolDefinitions({ store, workspaceOf, planService, proposalS
       (args, workspace) => handlers.impact(args, workspace)),
     define('orch_propose', TOOL_DESCRIPTIONS.propose, TOOL_PARAMETERS.propose,
       (args, workspace) => handlers.propose(args, workspace)),
+    define('orch_require', TOOL_DESCRIPTIONS.require, TOOL_PARAMETERS.require,
+      (args, workspace) => handlers.require(args, workspace)),
+    define('orch_change', TOOL_DESCRIPTIONS.change, TOOL_PARAMETERS.change,
+      (args, workspace) => handlers.change(args, workspace)),
   ]
 }

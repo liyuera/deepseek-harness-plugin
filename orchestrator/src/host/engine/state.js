@@ -166,14 +166,16 @@ export function evaluateTransition({ node, to, event, attemptId, expectedStatus,
 export function transitionNode(node, { to, attemptId, reason, at = Date.now() } = {}) {
   const next = { ...node, status: to, updatedAt: at }
   if (nonEmpty(attemptId)) next.lastAttemptId = attemptId
-  next.blockedReason = to === 'blocked' ? normalizeReason(reason) : null
+  next.blockedReason = to === 'blocked' ? normalizeReason(reason, 'blocked') : null
+  // v2/S1：失效标记（done/ready → stale）带原因，供进度/UI/重开判断；其它状态清空。
+  next.staleReason = to === 'stale' ? normalizeReason(reason, 'stale') : null
   return next
 }
 
-function normalizeReason(reason) {
-  if (!isRecord(reason)) return { code: 'blocked', message: '' }
+function normalizeReason(reason, fallback = 'blocked') {
+  if (!isRecord(reason)) return { code: fallback, message: '' }
   return {
-    code: nonEmpty(reason.code) ? reason.code : 'blocked',
+    code: nonEmpty(reason.code) ? reason.code : fallback,
     message: typeof reason.message === 'string' ? reason.message : '',
   }
 }

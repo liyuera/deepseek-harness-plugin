@@ -1,0 +1,95 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createStore } from '../src/host/store.js'
+import { makeToolHandlers } from '../src/host/tools.js'
+
+const fakeDomain = () => {
+  const tables = new Map()
+  const table = (name) => {
+    if (!tables.has(name)) tables.set(name, new Map())
+    const data = tables.get(name)
+    const mutate = (apply) => new Promise((resolve) => { setTimeout(() => { apply(); resolve() }, 0) })
+    return {
+      get: key => data.get(key),
+      put: (key, value) => mutate(() => data.set(key, value)),
+      delete: key => mutate(() => data.delete(key)),
+      entries: () => [...data.entries()],
+      keys: () => [...data.keys()],
+    }
+  }
+  return { table }
+}
+
+async function seeded() {
+  const store = createStore(fakeDomain())
+  await store.openProject({ id: 'p1', name: '演示', cwd: '/tmp/ws', status: 'running', planVersion: 1, approvedPlanVersion: 1 })
+  await store.putNode({ id: 'root', projectId: 'p1', parentId: null, kind: 'project', name: '演示', status: 'done' })
+  await store.putNode({ id: 'phase', projectId: 'p1', parentId: 'root', kind: 'phase', name: '阶段', status: 'done' })
+  await store.putNode({
+    id: 'task-a', projectId: 'p1', parentId: 'phase', kind: 'task', cat: 'api', name: '接口',
+    status: 'done', version: 1, acceptance: ['返回 200'], scope: ['src/a.js'],
+  })
+  return store
+}
+
+const workspace = { cwd: '/tmp/ws', sessionId: 'sess-1' }
+
+test('orch_require 工具：create/list/update/drop 经 handlers', async () => {
+  const store = await seeded()
+  const handlers = makeToolHandlers({ store })
+  const created = await handlers.require({
+    action: 'create', projectId: 'p1',
+    requirement: { statement: '用户能搜索', priority: 'must', acceptance: ['搜到结果'] },
+  }, workspace)
+  assert.equal(created.ok, true, created.message)
+  const requirementId = created.data.requirement.requirementId
+  const listed = await handlers.require({ action: 'list', projectId: 'p1' }, workspace)
+  assert.equal(listed.data.total, 1)
+  const updated = await handlers.require({
+    action: 'update', projectId: 'p1',
+    requirement: { requirementId, patch: { acceptance: ['搜到结果', '清空后恢复'] } },
+  }, workspace)
+  assert.equal(updated.ok, true, updated.message)
+  const dropped = await handlers.require({
+    action: 'drop', projectId: 'p1', requirement: { requirementId, reason: '不做了' },
+  }, workspace)
+  assert.equal(dropped.ok, true, dropped.message)
+  assert.equal(dropped.data.requirement.status, 'dropped')
+})
+
+test('orch_change 工具：preview 返回策略判定，apply 应用并推进版本', async () => {
+  const store = await seeded()
+  const handlers = makeToolHandlers({ store })
+  const preview = await handlers.change({
+    action: 'preview',
+    projectId: 'p1',
+    changes: {
+      nodes: [{ op: 'update', nodeId: 'task-a', patch: { acceptance: ['返回 200', '分页完整'], requirementIds: ['req-1'] } }],
+      requirements: { added: [{ requirementId: 'req-1', statement: '分页', acceptance: ['分页可用'] }] },
+    },
+  }, workspace)
+  assert.equal(preview.ok, true, preview.message)
+  assert.equal(preview.data.policy.verdict, 'approve')
+  const applied = await handlers.change({
+    action: 'apply',
+    projectId: 'p1',
+    changesetId: preview.data.changeset.changesetId,
+  }, workspace)
+  assert.equal(applied.ok, true, applied.message)
+  assert.equal(applied.data.project.planVersion, 2)
+  assert.equal(store.getNode('p1', 'task-a').status, 'stale')
+  const listed = await handlers.change({ action: 'list', projectId: 'p1' }, workspace)
+  assert.equal(listed.data.changesets[0].status, 'applied')
+  const single = await handlers.change({ action: 'get', projectId: 'p1', changesetId: preview.data.changeset.changesetId }, workspace)
+  assert.equal(single.data.changeset.toVersion, 2)
+})
+
+test('orch_status 返回加权完成量（遗留项目按状态兜底）', async () => {
+  const store = await seeded()
+  const handlers = makeToolHandlers({ store })
+  const status = await handlers.status({ projectId: 'p1' }, workspace)
+  assert.equal(status.ok, true)
+  assert.equal(status.data.progress.ratio, 1)
+  assert.equal(status.data.progress.legacy, true)
+  assert.equal(status.data.progress.staleEvidence, 0)
+})

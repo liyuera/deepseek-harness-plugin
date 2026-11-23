@@ -101,6 +101,18 @@ test('P-07 审批者=作者 → reject', () => {
   assert.ok(result.reasons.some((reason) => reason.startsWith('P-07')))
 })
 
+test('审批/容器节点名字含“发布”不升级风险；task 才扫描', () => {
+  const result = classifyRisk({
+    nodes: [
+      { id: 'gate', kind: 'human', name: '发布确认' },
+      { id: 'phase', kind: 'phase', name: '发布阶段' },
+      leaf(),
+    ],
+  })
+  assert.equal(result.class, 'low')
+  assert.deepEqual(result.tags, [])
+})
+
 test('高风险节点 → escalate；人工可覆盖', () => {
   const result = evaluatePolicy({ tree: tree([leaf({ intent: '执行数据库迁移与权限变更' })]) })
   assert.equal(result.verdict, 'escalate')

@@ -253,7 +253,8 @@ function ruleRequirementCoverage(nodes, requirements) {
   for (const requirement of active) {
     if (!linked.has(requirement.requirementId)) problems.push(`需求无节点：${requirement.requirementId}`)
   }
-  const leaves = leavesList(nodes).filter((node) => node.system !== true)
+  // 只有可写任务需要挂需求；gate/human/review 是审批/核验节点，不承载需求。
+  const leaves = leavesList(nodes).filter((node) => node.system !== true && node.kind === 'task')
   const unlinked = leaves.filter((leaf) => {
     const ids = Array.isArray(leaf.requirementIds) ? leaf.requirementIds : []
     const itemIds = acceptanceItemsOf(leaf).map((item) => item.requirementId).filter(nonEmpty)
@@ -359,6 +360,9 @@ function ruleLimits(nodes) {
     : rule('P-12', true)
 }
 
+/** 参与风险扫描的节点（可执行工作；审批/核验/容器不产生副作用，不按名字升级风险）。 */
+const RISK_NODE_KINDS = new Set(['task', 'bugfix', 'refactor', 'integration', 'migration', 'deploy', 'api', 'page', 'component', 'style', 'data'])
+
 /**
  * 风险分级：扫描节点文本（name/intent/scope/checks）与 kind/cat。
  * 返回最高等级 + 命中标签 + 原因（含 nodeId）。
@@ -374,6 +378,7 @@ export function classifyRisk({ nodes = [], extraText = [] } = {}) {
     reasons.push({ tag, nodeId, match: String(matched).slice(0, 80), level: ruleLevel })
   }
   for (const node of nodeList) {
+    if (!RISK_NODE_KINDS.has(node.kind)) continue
     const texts = [
       node.name, node.intent,
       ...(Array.isArray(node.scope) ? node.scope : []),

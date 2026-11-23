@@ -262,7 +262,7 @@ export function buildValueSchemas({ z } = {}) {
     }),
     // v4/S1：树版本（键 `${projectId}/${version}`）；快照可能很大，spec 只校验外壳。
     treeVersionValueSchema: z.looseObject({
-      version: z.number().int().positive(),
+      version: z.number().int().nonnegative(),
       projectId: z.string().min(1),
       hash: z.string().min(1),
       snapshot: z.looseObject({

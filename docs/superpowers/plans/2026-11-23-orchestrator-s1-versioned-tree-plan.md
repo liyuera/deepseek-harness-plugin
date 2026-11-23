@@ -21,11 +21,21 @@
 | S1-11 | 失效传播执行：apply changeset → 标 `stale`/`reopened`、证据失效、完成量重算、预算重估 | `src/host/engine/changeset-apply.js` | 真机：改需求 → 下游 stale → 进度下降 |
 | S1-12 | UI：版本/变更集入口、失效标记、完成量口径 | `client.js` | 真机走查 + 截图 |
 
-## 里程碑
+## 状态（2026-11-23）
 
-- **M1（本阶段代码）**：S1-01–S1-08 + 单测。领域可打开、旧项目无损、纯模块可复用。
-- **M2**：S1-09–S1-11 + 单测/真机。计划提交走变更集、失效传播闭环。
-- **M3**：S1-12 UI + 真机验收（版本轴、变更集 diff、失效/重开、进度）。
+- **M1 完成**：领域 v4 + 六个纯模块 + store CRUD；553/553 测试、领域契约 22/22。
+- **M2 完成**：`orch_require` / `orch_change`（preview/apply/list/get）、`orch_plan` 接变更集与树版本、审批绑定 `subjectHash`、apply 失效传播（stale + 证据失效 + 进度重算 + planVersion 推进）。
+- **M3 待做**：UI 版本轴/变更集 diff/失效标记/完成量口径展示。
+
+真机证据（2026-11-23）：
+
+- 项目「变更集计划验证」：`orch_plan` → changeset `cs-1-…` + tree v1；审批后 `planApprovals[0].subjectHash = 66e8d978…`，`tree_versions[1].approval.contentHash` 同值；叶子执行完成、产物 `examples/quick-notes/CHANGESET-PROOF.md` 落盘。
+- 项目「审批审计验证」：`orch_change preview`（风险 low、invalidation 3 节点）→ `apply`（策略自动批准，decision 消费）→ `aa-task/aa-gate/aa-human` 标 stale → 引擎重跑 3 节点回 done；`tree_versions` v1（旧口径基线）→ v2（哈希口径升级补基线）→ v3（applied），旧草案标 superseded；进度 1 → 0 → 1。
+
+已知差距：
+
+- `planApprovals` 只记录计划提交审批，变更集审批在 `decisions` 表；UI 需要决策时间线把两者拼起来（M3）。
+- 证据表已在 apply 中联动失效，但 S2 证据采集器未接入，真机项目仍走「按状态兜底」的 legacy 完成量。
 
 ## 不在本阶段
 

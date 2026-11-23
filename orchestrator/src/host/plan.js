@@ -15,7 +15,10 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { validatePlan } from './domain.js'
+import { NODE_SCHEMA, REQUIREMENT_SCHEMA, validatePlan } from './domain.js'
+import { buildChangeset, markChangesetApplied, markChangesetClosed, subjectOfChangeset, taskTreeOf } from './engine/changeset.js'
+import { checksHashOf, treeHashOf } from './engine/tree-version.js'
+import { subjectHashOf } from './engine/decision.js'
 
 export const PLAN_GATE_PREFIX = 'sys:plan-approval-v'
 
@@ -113,6 +116,15 @@ export function createPlanService({ store } = {}) {
 
   const planGateId = (version) => `${PLAN_GATE_PREFIX}${String(version)}`
 
+  // v2/S1：任务树视图（排除系统门禁）与树版本绑定辅助。
+  const taskTree = (projectId) => taskTreeOf(store.listNodes(projectId), store.listEdges(projectId))
+  const leafCountOf = (nodes) => {
+    const parents = new Set(nodes.filter((node) => node.parentId !== null && node.parentId !== undefined).map((node) => node.parentId))
+    return nodes.filter((node) => node.system !== true && !parents.has(node.id)).length
+  }
+  const latestPendingChangeset = (projectId, planVersion) => store.listChangesets(projectId)
+    .find((changeset) => changeset.toVersion === planVersion && changeset.status === 'pending-approval') ?? null
+
   /** 计划输入里边的 id 可省略：用稳定 hash-ish 字符串补。 */
   const normalizePlanInput = (input) => {
     if (input === null || typeof input !== 'object') return input
@@ -185,6 +197,52 @@ export function createPlanService({ store } = {}) {
     const checked = validatePlan({ project, input: normalizedInput, existingNodes, existingEdges })
     if (!checked.ok) return { ok: false, code: checked.code, errors: checked.errors, warnings: checked.warnings, summary: checked.summary }
     const planVersion = (Number.isInteger(project.planVersion) ? project.planVersion : 0) + 1
+    // v2/S1：计划输入可带需求项（先校验，失败不写任何节点）。
+    const requirementInput = Array.isArray(input?.requirements) ? input.requirements : []
+    const addedRequirements = []
+    for (const [index, raw] of requirementInput.entries()) {
+      const candidate = raw !== null && typeof raw === 'object' ? raw : {}
+      const parsed = REQUIREMENT_SCHEMA.parse({
+        requirementId: typeof candidate.requirementId === 'string' && candidate.requirementId !== ''
+          ? candidate.requirementId
+          : `req-${planVersion}-${index + 1}`,
+        projectId,
+        statement: candidate.statement,
+        priority: candidate.priority,
+        acceptance: candidate.acceptance,
+        source: { kind: 'user', sessionId: project.plannerSessionId ?? null, messageId: null },
+      })
+      if (!parsed.ok) return fail('invalid-requirement', parsed.message)
+      addedRequirements.push(parsed.value)
+    }
+    // 变更集：基线 = 当前任务树；目标 = 当前任务树 merge 本次计划节点/边。
+    // 计划节点先过 NODE_SCHEMA（checks type 等归一化），否则 toHash 会与落库值漂移。
+    const normalizedPlanNodes = []
+    for (const node of checked.nodes) {
+      if (node.system === true) continue
+      const parsed = NODE_SCHEMA.parse({ ...node, projectId })
+      if (!parsed.ok) return fail(parsed.code ?? 'invalid-node', parsed.message)
+      normalizedPlanNodes.push(parsed.value)
+    }
+    const baseTree = taskTree(projectId)
+    const nextNodeMap = new Map(baseTree.nodes.map((node) => [node.id, node]))
+    for (const node of normalizedPlanNodes) nextNodeMap.set(node.id, node)
+    const nextEdgeMap = new Map(baseTree.edges.map((edge) => [edge.id, edge]))
+    for (const edge of checked.edges) {
+      if (typeof edge.from !== 'string' || typeof edge.to !== 'string') continue
+      nextEdgeMap.set(String(edge.id), { id: edge.id, from: edge.from, to: edge.to, type: edge.type ?? 'depends' })
+    }
+    const nextTree = { nodes: [...nextNodeMap.values()], edges: [...nextEdgeMap.values()] }
+    const changeset = buildChangeset({
+      projectId,
+      baseVersion: planVersion - 1,
+      baseTree,
+      nextTree,
+      kind: planVersion === 1 ? 'initial-plan' : 'plan-revision',
+      requirementDelta: { added: addedRequirements },
+      author: { kind: 'agent', id: project.plannerSessionId ?? 'planner' },
+      now: Date.now(),
+    })
     // 旧审批门禁置 superseded；本次写入节点/边（merge：按 id upsert）。
     for (const node of existingNodes) {
       if (typeof node.id === 'string' && node.id.startsWith(PLAN_GATE_PREFIX) && node.status !== 'cancelled') {
@@ -192,7 +250,7 @@ export function createPlanService({ store } = {}) {
         if (!cancelled.ok) return fail('storage-failed', `旧审批门禁取消失败：${cancelled.code ?? ''}`)
       }
     }
-    for (const node of checked.nodes) {
+    for (const node of normalizedPlanNodes) {
       const written = await store.putNode({ ...node, projectId })
       if (!written.ok) return fail(written.code ?? 'storage-failed', `节点写入失败：${node.id}`)
     }
@@ -200,6 +258,27 @@ export function createPlanService({ store } = {}) {
       const written = await store.putEdge({ ...edge, projectId })
       if (!written.ok) return fail(written.code ?? 'storage-failed', `边写入失败：${edge.id}`)
     }
+    for (const requirement of addedRequirements) {
+      const written = await store.putRequirement(requirement)
+      if (!written.ok) return fail(written.code ?? 'storage-failed', `需求写入失败：${requirement.requirementId}`)
+    }
+    // 变更集（pending-approval）+ 树版本（version = planVersion）——审批绑定这两个哈希。
+    const storedChangeset = await store.putChangeset({ ...changeset, status: 'pending-approval' })
+    if (!storedChangeset.ok) return fail(storedChangeset.code ?? 'storage-failed', '变更集写入失败')
+    const storedTreeVersion = await store.putTreeVersion({
+      version: planVersion,
+      projectId,
+      parentVersion: planVersion > 1 ? planVersion - 1 : null,
+      changesetId: changeset.changesetId,
+      hash: changeset.toHash,
+      checksHash: checksHashOf(nextTree.nodes),
+      nodeCount: nextTree.nodes.length,
+      leafCount: leafCountOf(nextTree.nodes),
+      snapshot: nextTree,
+      approval: null,
+      createdAt: Date.now(),
+    })
+    if (!storedTreeVersion.ok) return fail(storedTreeVersion.code ?? 'storage-failed', '树版本写入失败')
     const rootId = checked.summary.rootId
     const gateId = planGateId(planVersion)
     const root = existingNodes.find(node => node.id === rootId) ?? checked.nodes.find(node => node.id === rootId)
@@ -253,10 +332,26 @@ export function createPlanService({ store } = {}) {
       planVersion,
       status: 'awaiting-approval',
       gateNodeId: gateId,
+      changesetId: changeset.changesetId,
+      treeVersion: { version: planVersion, hash: changeset.toHash, checksHash: changeset.checksHash },
+      subjectHash: subjectHashOf(subjectOfChangeset(changeset)),
       errors: [],
       warnings: checked.warnings,
-      summary: { ...checked.summary, planVersion, gateNodeId: gateId, rootId: rootId ?? null, rootTitle: root?.name ?? null },
-      next: `等待人工在编排台选中「计划审批 v${String(planVersion)}」并在详情页批准/驳回`,
+      summary: {
+        ...checked.summary,
+        planVersion,
+        gateNodeId: gateId,
+        rootId: rootId ?? null,
+        rootTitle: root?.name ?? null,
+        changeset: {
+          changesetId: changeset.changesetId,
+          kind: changeset.kind,
+          counts: changeset.counts,
+          impact: changeset.impact,
+          invalidation: changeset.invalidation,
+        },
+      },
+      next: `等待审批「计划审批 v${String(planVersion)}」（变更集 ${changeset.changesetId}，树版本 ${planVersion}）`,
       project: updated,
     }
   }
@@ -270,6 +365,15 @@ export function createPlanService({ store } = {}) {
     const gateId = planGateId(project.planVersion)
     const gate = store.getNode(projectId, gateId)
     if (gate === undefined) return fail('unknown-gate', '审批门禁节点不存在')
+    // v2/S1：审批前复核树版本——审批期间树被改动过（手工编辑/另一路变更集）则要求重新提交。
+    const boundTreeVersion = store.getTreeVersion(projectId, project.planVersion)
+    if (boundTreeVersion !== undefined) {
+      const liveHash = treeHashOf(taskTree(projectId))
+      if (liveHash !== boundTreeVersion.hash) {
+        return fail('tree-changed', '计划树在审批期间发生变化，请重新提交计划后再审批')
+      }
+    }
+    const pendingChangeset = latestPendingChangeset(projectId, project.planVersion)
     const nodes = listPlanNodes(projectId)
     // 批准后整张已批准树的 draft 都置 ready：容器也必须是 ready，否则 §8.1 的
     // 「祖先链没有 draft」会挡住全部叶子（引擎只对叶子派发，容器 ready 不派发）。
@@ -281,9 +385,31 @@ export function createPlanService({ store } = {}) {
     }
     const gateDone = await store.putNode({ ...gate, status: 'done', waitFor: '', updatedAt: Date.now() })
     if (!gateDone.ok) return fail('storage-failed', '审批门禁落库失败')
+    // 绑定：变更集 applied + 树版本 approval.contentHash（= 被审 subject 哈希）。
+    let subjectHash = null
+    if (pendingChangeset !== null) {
+      subjectHash = subjectHashOf(subjectOfChangeset(pendingChangeset))
+      const applied = markChangesetApplied(pendingChangeset, {
+        treeVersion: project.planVersion,
+        effect: { treeVersion: project.planVersion, staleNodes: [], deferred: [], evidenceInvalidated: [], source: 'plan-approval' },
+        now: Date.now(),
+      })
+      const savedChangeset = await store.putChangeset(applied)
+      if (!savedChangeset.ok) return fail(savedChangeset.code ?? 'storage-failed', '变更集状态写入失败')
+      if (boundTreeVersion !== undefined) {
+        const bound = await store.putTreeVersion({ ...boundTreeVersion, approval: { decisionId: null, contentHash: subjectHash } })
+        if (!bound.ok) return fail(bound.code ?? 'storage-failed', '树版本审批绑定写入失败')
+      }
+    }
     const approvals = Array.isArray(project.planApprovals) ? project.planApprovals.slice(-19) : []
     const approvedBy = by === 'agent' ? 'agent' : 'user'
-    approvals.push({ version: project.planVersion, at: Date.now(), by: approvedBy, note: typeof note === 'string' ? note.slice(0, 500) : '' })
+    approvals.push({
+      version: project.planVersion,
+      at: Date.now(),
+      by: approvedBy,
+      note: typeof note === 'string' ? note.slice(0, 500) : '',
+      ...(subjectHash !== null ? { treeVersion: project.planVersion, subjectHash } : {}),
+    })
     let updated
     try {
       updated = await touchProject(projectId, {
@@ -295,7 +421,15 @@ export function createPlanService({ store } = {}) {
       return fail('storage-failed', String(error?.message ?? error))
     }
     const freshNodes = listPlanNodes(projectId)
-    return { ok: true, project: updated, planVersion: project.planVersion, approvedPlanVersion: project.planVersion, nodes: freshNodes, edges: listPlanEdges(projectId) }
+    return {
+      ok: true,
+      project: updated,
+      planVersion: project.planVersion,
+      approvedPlanVersion: project.planVersion,
+      ...(pendingChangeset !== null ? { changesetId: pendingChangeset.changesetId, subjectHash } : {}),
+      nodes: freshNodes,
+      edges: listPlanEdges(projectId),
+    }
   }
 
   async function rejectPlan({ projectId, expectedVersion, reason } = {}) {
@@ -315,6 +449,15 @@ export function createPlanService({ store } = {}) {
       updatedAt: Date.now(),
     })
     if (!gateDone.ok) return fail('storage-failed', '审批门禁落库失败')
+    const pendingChangeset = latestPendingChangeset(projectId, project.planVersion)
+    if (pendingChangeset !== null) {
+      const savedChangeset = await store.putChangeset(markChangesetClosed(pendingChangeset, {
+        status: 'rejected',
+        reason: typeof reason === 'string' && reason !== '' ? reason : '计划被驳回',
+        now: Date.now(),
+      }))
+      if (!savedChangeset.ok) return fail(savedChangeset.code ?? 'storage-failed', '变更集状态写入失败')
+    }
     let updated
     try {
       updated = await touchProject(projectId, { status: 'planning', approvedPlanVersion: null })

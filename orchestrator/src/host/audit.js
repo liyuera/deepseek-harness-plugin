@@ -86,10 +86,12 @@ export function auditTargetOf(method, args, result) {
 /** 会写库的 store 方法（与 pubsub 的写集合一致）。 */
 const MUTATING = Object.freeze([
   'openProject', 'updateProject', 'mutateProject',
-  'putNode', 'deleteNode', 'putEdge',
+  'putNode', 'deleteNode', 'putEdge', 'deleteEdge',
   'setNodeCollapsed', 'setNodeChat', 'setNodeActiveSession', 'setNodeStalled',
   'putAttempt', 'setAttemptClaim', 'putNotification', 'ackNotification',
   'putProposal', 'deleteProject', 'transition',
+  // v2/S1：需求/变更集/树版本/证据/决策
+  'putRequirement', 'putChangeset', 'putTreeVersion', 'putEvidence', 'putDecision',
 ])
 
 /**

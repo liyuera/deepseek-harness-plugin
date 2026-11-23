@@ -183,6 +183,17 @@ test('transitionNode 写状态/lastAttemptId/blockedReason 并清空旧原因', 
   assert.equal(recovered.status, 'ready')
   assert.equal(recovered.blockedReason, null)
   assert.equal(recovered.lastAttemptId, 'a1') // 绑定保留，直到下一次 attempt 覆盖
+
+  // v2/S1：stale 迁移写 staleReason，离开 stale 清空
+  const stale = transitionNode(nodeOf({ status: 'done' }), {
+    to: 'stale',
+    reason: { code: 'spec-changed', message: '验收项变了' },
+    at: 125,
+  })
+  assert.deepEqual(stale.staleReason, { code: 'spec-changed', message: '验收项变了' })
+  assert.equal(stale.blockedReason, null)
+  const requeued = transitionNode(stale, { to: 'queued', at: 126 })
+  assert.equal(requeued.staleReason, null)
 })
 
 // ---------------------------------------------------------------------------

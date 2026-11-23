@@ -71,12 +71,15 @@ export function checkProjection(check) {
   return projected
 }
 
+/** 数组字段在投影里始终存在（缺省 = 空数组）：避免“写入后归一化补 []”改变树哈希。 */
+const PROJECTION_ARRAY_FIELDS = new Set(['acceptance', 'acceptanceItems', 'scope', 'checks', 'requirementIds'])
+
 /** 节点 spec 投影（不含运行时字段）；`acceptanceItems` 按 id 排序，checks 按稳定键排序。 */
 export function specProjectionOf(node) {
   if (!isRecord(node)) return null
   const projected = {}
   for (const field of TREE_NODE_FIELDS) {
-    if (node[field] === undefined) continue
+    if (node[field] === undefined && !PROJECTION_ARRAY_FIELDS.has(field)) continue
     const value = node[field]
     if (field === 'checks') {
       projected.checks = (Array.isArray(value) ? value : [])

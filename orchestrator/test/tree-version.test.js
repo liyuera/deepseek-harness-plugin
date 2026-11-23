@@ -57,6 +57,13 @@ test('treeHash 与节点顺序/运行时字段无关，与规格字段有关', (
   assert.notEqual(treeHashOf(tree([root, phase, node({ checks: [] })])), base)
 })
 
+test('缺省可选数组与空数组哈希一致（写入归一化不应改变树哈希）', () => {
+  const without = { id: 't', projectId: 'p', parentId: null, kind: 'task', name: 'T', acceptance: ['x'], scope: ['src/a.js'] }
+  const withArrays = { ...without, acceptanceItems: [], requirementIds: [] }
+  assert.equal(treeHashOf(tree([without])), treeHashOf(tree([withArrays])))
+  assert.equal(treeHashOf(tree([{ ...without, checks: [] }])), treeHashOf(tree([without])))
+})
+
 test('checksHash 只覆盖 checks；改命令会变，改验收文案不变', () => {
   const root = { id: 'root', projectId: 'p1', parentId: null, kind: 'project', name: '根' }
   const base = checksHashOf([root, node()])

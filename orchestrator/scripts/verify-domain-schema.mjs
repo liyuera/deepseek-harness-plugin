@@ -440,7 +440,7 @@ check('v4 tree version record parses; missing hash/snapshot shape rejected', () 
   const schema = spec.tables.tree_versions.valueSchema
   assert.deepEqual(schema.parse(treeVersionRecord), treeVersionRecord)
   expectRejected(schema, { ...treeVersionRecord, hash: '' }, 'tree version without hash')
-  expectRejected(schema, { ...treeVersionRecord, version: 0 }, 'tree version 0')
+  expectRejected(schema, { ...treeVersionRecord, version: -1 }, 'tree version -1')
 })
 
 check('v4 evidence record parses; missing recordHash/contentHash rejected', () => {
