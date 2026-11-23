@@ -49,6 +49,8 @@
 
 import { stripHostManagedFields } from './domain.js'
 import { CHANGE_CLASSES, computeImpact, decidePropagation } from './engine/impact.js'
+import { changesetView, taskTreeOf } from './engine/changeset.js'
+import { computeProgress } from './engine/traceability.js'
 
 import { buildPlanDraftPrompt } from './plan-prompt.js'
 
@@ -297,6 +299,84 @@ export function makeRouteHandlers({
       }))
   }
 
+  /** 安全调用 store 的可选方法（兼容精简 store/旧测试替身）。 */
+  const callStore = (method, ...args) => (
+    typeof store?.[method] === 'function' ? store[method](...args) : undefined
+  )
+
+  /** v2/S1：项目进度（证据优先，无证据时按 done 状态兜底）。 */
+  const projectProgressOf = (project) => {
+    const nodes = Array.isArray(callStore('listNodes', project.id)) ? callStore('listNodes', project.id) : []
+    const edges = Array.isArray(callStore('listEdges', project.id)) ? callStore('listEdges', project.id) : []
+    const evidence = Array.isArray(callStore('listEvidence', project.id)) ? callStore('listEvidence', project.id) : []
+    const progress = computeProgress({ nodes: taskTreeOf(nodes, edges).nodes, evidence })
+    return {
+      ratio: progress.ratio,
+      validWeight: progress.validWeight,
+      totalWeight: progress.totalWeight,
+      legacy: progress.legacy === true,
+      staleEvidence: progress.staleEvidence.length,
+    }
+  }
+
+  /**
+   * v2/S1：版本/变更集/决策/需求快照（有界；不含树快照，避免 state 载荷过大）。
+   */
+  const versionPayloadOf = (project) => {
+    const projectId = project.id
+    const nodes = Array.isArray(callStore('listNodes', projectId)) ? callStore('listNodes', projectId) : []
+    const treeVersions = (callStore('listTreeVersions', projectId) ?? []).slice(-10).reverse().map((item) => ({
+      version: item.version,
+      hash: item.hash,
+      parentVersion: item.parentVersion ?? null,
+      changesetId: item.changesetId ?? null,
+      approval: item.approval ?? null,
+      nodeCount: item.nodeCount ?? null,
+      leafCount: item.leafCount ?? null,
+      createdAt: item.createdAt,
+    }))
+    const currentVersion = treeVersions.find((item) => item.version === project.planVersion) ?? treeVersions[0] ?? null
+    const changesets = (callStore('listChangesets', projectId) ?? [])
+      .slice(-10)
+      .reverse()
+      .map((item) => changesetView(item))
+      .filter((item) => item !== null)
+    const decisions = (callStore('listDecisions', projectId) ?? []).slice(-10).reverse().map((item) => ({
+      decisionId: item.decisionId,
+      kind: item.kind,
+      verdict: item.verdict,
+      status: item.status,
+      risk: item.risk ?? { class: 'low', tags: [] },
+      approver: item.approver ?? null,
+      subjectHash: item.subjectHash ?? null,
+      issuedAt: item.issuedAt,
+      expiresAt: item.expiresAt,
+      consumedBy: item.consumedBy ?? null,
+      reason: typeof item.reason === 'string' ? item.reason : '',
+    }))
+    const requirements = (callStore('listRequirements', projectId) ?? []).map((item) => ({
+      requirementId: item.requirementId,
+      statement: item.statement,
+      status: item.status,
+      priority: item.priority,
+      acceptance: Array.isArray(item.acceptance) ? item.acceptance.map((entry) => ({ id: entry.id, text: entry.text, weight: entry.weight })) : [],
+      nodes: nodes.filter((node) => node.system !== true && Array.isArray(node.requirementIds) && node.requirementIds.includes(item.requirementId))
+        .map((node) => node.id),
+    }))
+    return {
+      current: {
+        planVersion: project.planVersion,
+        approvedPlanVersion: project.approvedPlanVersion ?? null,
+        treeVersion: currentVersion,
+      },
+      treeVersions,
+      changesets,
+      decisions,
+      requirements,
+      progress: projectProgressOf(project),
+    }
+  }
+
   /** Per-project node counts for the global project hub (small N; one scan per project). */
   const projectStats = (project, engineRunning = false) => {
     const nodes = store.listNodes(project.id)
@@ -311,6 +391,11 @@ export function makeRouteHandlers({
     return {
       ...project,
       counts,
+      progress: projectProgressOf(project),
+      version: {
+        planVersion: project.planVersion,
+        approvedPlanVersion: project.approvedPlanVersion ?? null,
+      },
       runtime: {
         engineRunning: engineRunning === true,
         stopped: project.status === 'paused' && project.statusReason?.code === 'stopped',
@@ -357,6 +442,7 @@ export function makeRouteHandlers({
         },
         execution: describeExecution(store, engineService, global.project),
         proposals: summarizeProposals(proposalService, global.project.id),
+        versions: versionPayloadOf(global.project),
       },
     }
   }

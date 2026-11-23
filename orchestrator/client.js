@@ -650,6 +650,21 @@ window.__ModuleLoader__.load({
       "detail.attemptsEmpty": "暂无执行记录（引擎尚未为该节点创建 attempt）。",
       "detail.evidence": "证据",
       "detail.evidenceEmpty": "暂无证据。",
+      "detail.stale": "失效原因",
+      "detail.specVersion": "规格版本",
+      "detail.requirements": "关联需求",
+      "detail.versions": "版本与变更",
+      "detail.currentTree": "当前树",
+      "detail.treeVersions": "树版本",
+      "detail.changesets": "变更集",
+      "detail.decisions": "审批决策",
+      "detail.requirementsList": "需求",
+      "detail.noVersions": "还没有树版本（提交计划或应用变更集后生成）。",
+      "detail.approved": "已审批",
+      "detail.unapproved": "未审批",
+      "detail.decisionConsumed": "已执行",
+      "hub.progress": "完成 {pct}%",
+      "hub.stale": "失效",
       "detail.approval": "审批",
       "detail.approvePlan": "批准计划（占位）",
       "detail.approvePlanTitle": "P1 占位：审批流未实现",
@@ -793,6 +808,21 @@ window.__ModuleLoader__.load({
       "detail.attemptsEmpty": "No execution records yet (the engine has not created an attempt for this node).",
       "detail.evidence": "Evidence",
       "detail.evidenceEmpty": "No evidence yet.",
+      "detail.stale": "Invalidation",
+      "detail.specVersion": "Spec version",
+      "detail.requirements": "Requirements",
+      "detail.versions": "Versions & changes",
+      "detail.currentTree": "Current tree",
+      "detail.treeVersions": "Tree versions",
+      "detail.changesets": "Change sets",
+      "detail.decisions": "Approval decisions",
+      "detail.requirementsList": "Requirements",
+      "detail.noVersions": "No tree version yet (created on plan submit or change-set apply).",
+      "detail.approved": "approved",
+      "detail.unapproved": "not approved",
+      "detail.decisionConsumed": "applied",
+      "hub.progress": "{pct}% done",
+      "hub.stale": "stale",
       "detail.approval": "Approval",
       "detail.approvePlan": "Approve plan (placeholder)",
       "detail.approvePlanTitle": "P1 placeholder: approval flow not implemented",
@@ -2185,7 +2215,7 @@ window.__ModuleLoader__.load({
      *   project?: object|null, plan?: object|null, approvalBusy?: boolean,
      *   onApprovePlan?: Function, onRejectPlan?: Function}} props
      */
-    function NodeDetail({ node, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode }) {
+    function NodeDetail({ node, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, versions, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode }) {
       const model = buildDetailModel(node, { nodes, edges, driverId, execution })
       const nodeProposals = proposals !== null && proposals !== undefined && Array.isArray(proposals.pending)
         ? proposals.pending.filter((item) => item.nodeId === model.id)
@@ -2224,6 +2254,47 @@ window.__ModuleLoader__.load({
       const createdText = model.createdAt === null
         ? t('detail.unknown')
         : (formatDetailTimestamp(model.createdAt) ?? t('detail.unknown'))
+      const shortHash = (value) => (typeof value === 'string' && value.length > 10 ? `${value.slice(0, 10)}…` : (typeof value === 'string' ? value : '—'))
+      const staleReason = node !== null && node !== undefined && node.staleReason !== null && node.staleReason !== undefined
+        ? node.staleReason
+        : null
+      const staleBlock = node !== null && node !== undefined && (node.status === 'stale' || staleReason !== null)
+        ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'stale', 'data-orch-stale': '1' },
+          h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, t('detail.stale')),
+          h('div', { className: 'orch-note' },
+            staleReason === null ? '节点被标记过期，等待重新验证/重做。' : `${staleReason.code}${staleReason.message === '' ? '' : ` — ${staleReason.message}`}`),
+          staleReason !== null && Number.isFinite(staleReason.at)
+            ? h('div', { className: 'orch-note' }, formatDetailTimestamp(staleReason.at) ?? t('detail.unknown'))
+            : null)
+        : null
+      const requirementIds = node !== null && node !== undefined && Array.isArray(node.requirementIds) ? node.requirementIds : []
+      const requirementBlock = requirementIds.length === 0
+        ? null
+        : h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'requirements' },
+          h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, t('detail.requirements')),
+          h('div', { className: 'orch-scopelist' }, requirementIds.map((id) => h('code', { key: `req:${id}` }, id))))
+      const versionListBlock = (title, items) => (items.length === 0 ? null : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+        h('div', { className: 'orch-subh' }, title),
+        items.map((entry, index) => h('div', { className: 'orch-note', key: `${title}:${String(index)}` }, entry))))
+      const versionsData = versions !== null && versions !== undefined && typeof versions === 'object' ? versions : null
+      const versionsBlock = node !== null && node !== undefined && node.kind === 'project' && versionsData !== null
+        && ((versionsData.treeVersions ?? []).length > 0 || (versionsData.changesets ?? []).length > 0)
+        ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'versions', 'data-orch-versions': '1' },
+          h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, t('detail.versions')),
+          h('div', { className: 'orch-kv' },
+            h('span', { className: 'k' }, t('detail.currentTree')),
+            h('span', { className: 'v' }, versionsData.current?.treeVersion === null || versionsData.current?.treeVersion === undefined
+              ? t('detail.unknown')
+              : `v${String(versionsData.current.treeVersion.version)} · ${shortHash(versionsData.current.treeVersion.hash)} · ${versionsData.current.treeVersion.approval === null || versionsData.current.treeVersion.approval === undefined ? t('detail.unapproved') : t('detail.approved')}`),
+            h('span', { className: 'k' }, t('hub.done')),
+            h('span', { className: 'v' }, versionsData.progress === null || versionsData.progress === undefined
+              ? t('detail.unknown')
+              : `${String(Math.round((versionsData.progress.ratio ?? 0) * 100))}%${versionsData.progress.legacy === true ? '（按状态）' : ''}${versionsData.progress.staleEvidence > 0 ? ` · ${String(versionsData.progress.staleEvidence)} 条失效证据` : ''}`)),
+          versionListBlock(t('detail.treeVersions'), (versionsData.treeVersions ?? []).map((item) => `v${String(item.version)} · ${shortHash(item.hash)} · ${item.approval === null || item.approval === undefined ? t('detail.unapproved') : t('detail.approved')} · ${String(item.nodeCount ?? '?')} 节点`)),
+          versionListBlock(t('detail.changesets'), (versionsData.changesets ?? []).map((item) => `${String(item.changesetId)} · ${String(item.status)} · v${String(item.baseVersion)}→v${String(item.toVersion)} · ${String(item.counts?.updated ?? 0)} 更新 · 风险 ${String(item.risk?.class ?? 'low')}${typeof item.decisionId === 'string' && item.decisionId !== '' ? ` · ${item.decisionId}` : ''}`)),
+          versionListBlock(t('detail.decisions'), (versionsData.decisions ?? []).map((item) => `${String(item.decisionId)} · ${String(item.verdict)} · ${String(item.approver?.kind ?? '?')} · ${String(item.status)}${typeof item.consumedBy === 'string' && item.consumedBy !== '' ? ` · ${item.consumedBy}` : ''}`)),
+          versionListBlock(t('detail.requirementsList'), (versionsData.requirements ?? []).map((item) => `${String(item.requirementId)} · ${String(item.status)} · ${String(item.statement).slice(0, 60)} · ${String((item.nodes ?? []).length)} 节点`)))
+        : null
       return h('div', {
         className: 'orch-detail',
         'data-orch-detail': 'full',
@@ -2236,7 +2307,10 @@ window.__ModuleLoader__.load({
         h('span', { className: 'k' }, t('detail.executor')), h('span', { className: 'v' }, model.executor === '' ? t('detail.executorUnset') : model.executor),
         h('span', { className: 'k' }, t('detail.level')), h('span', { className: 'v' }, `L${String(model.level)}`),
         h('span', { className: 'k' }, t('detail.system')), h('span', { className: 'v' }, model.system ? t('detail.systemYes') : t('detail.systemNo')),
+        h('span', { className: 'k' }, t('detail.specVersion')), h('span', { className: 'v' }, `v${String(node !== null && node !== undefined && Number.isInteger(node.version) ? node.version : 1)}`),
         h('span', { className: 'k' }, t('detail.createdAt')), h('span', { className: 'v' }, createdText))),
+      staleBlock,
+      requirementBlock,
       section('detail.intent', model.intent === ''
         ? h('div', { className: 'orch-note' }, t('detail.intentEmpty'))
         : h('div', { className: 'orch-note' }, model.intent)),
@@ -2351,6 +2425,7 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'orch-btn orch-btn-success', 'data-orch-act': 'approve-gate', onClick: () => { if (typeof onGateAction === 'function') onGateAction(model.id, 'approve') } }, '批准'),
             h('button', { type: 'button', className: 'orch-btn orch-btn-danger', 'data-orch-act': 'reject-gate', onClick: () => { if (typeof onGateAction === 'function') onGateAction(model.id, 'reject') } }, '驳回')))
         : null,
+      versionsBlock,
       section('detail.approval', h(PlanApproval, {
         node,
         plan,
@@ -2367,7 +2442,7 @@ window.__ModuleLoader__.load({
      */
     function ChatPanel(props) {
       const {
-        panel, panelHidden, selectedNode, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, inlineChat,
+        panel, panelHidden, selectedNode, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, inlineChat, versions,
         projectChatSessionId,
         target, nativeTarget, opening, error,
         sessions: sessionsService, SessionProvider, renderFactorySlot, panelRef,
@@ -2575,7 +2650,7 @@ window.__ModuleLoader__.load({
           role: 'tabpanel',
           id: 'orch-tabpanel-detail',
           'aria-labelledby': 'orch-tab-detail',
-        }, h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode }))
+        }, h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, versions, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode }))
         : null
 
       return h('section', {
@@ -5850,6 +5925,17 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
                   counts.awaitingHuman > 0
                     ? h('span', { className: 'is-alert' }, h('b', null, String(counts.awaitingHuman)), t('hub.awaiting'))
                     : h('span', null, h('b', null, '0'), t('hub.awaiting'))),
+                project.progress !== null && project.progress !== undefined && Number.isFinite(project.progress.ratio)
+                  ? h('div', {
+                    className: 'orch-project-progress',
+                    'data-orch-progress': String(Math.round(project.progress.ratio * 100)),
+                    'data-orch-progress-legacy': project.progress.legacy === true ? '1' : '0',
+                  },
+                  h('div', { className: 'bar' }, h('i', { style: { width: `${Math.round(project.progress.ratio * 100)}%` } })),
+                  h('span', { className: 'pct' }, t('hub.progress', { pct: String(Math.round(project.progress.ratio * 100)) })),
+                  project.progress.legacy === true ? h('span', { className: 'hint' }, '按状态') : null,
+                  counts.blocked > 0 ? h('span', { className: 'is-alert' }, `${t('hub.stale')} ${String(counts.blocked)}`) : null)
+                  : null,
                 h('div', { className: 'orch-project-foot' },
                   h('span', null, project.planVersion > 0
                     ? t('hub.planVersion', { version: project.planVersion })
@@ -6002,6 +6088,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         execution: null,
         /** P4-05：待确认提议（state 路由的 proposals）。 */
         proposals: null,
+        /** v2/S1：版本/变更集/决策/需求（state 路由的 versions）。 */
+        versions: null,
         error: null,
       })
       /** 当前打开的项目 id；null = 项目总览。 */
@@ -6136,6 +6224,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             context,
             execution: event.execution ?? null,
             proposals: event.proposals ?? null,
+            versions: event.versions ?? previous.versions ?? null,
             error: null,
           }))
         }
@@ -6215,6 +6304,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           plan: null,
           execution: null,
           proposals: null,
+          versions: null,
           error: null,
         }))
       }, [])
@@ -6548,6 +6638,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             plan: body.data?.plan ?? previous.plan,
             execution: body.data?.execution ?? null,
             proposals: body.data?.proposals ?? previous.proposals,
+            versions: body.data?.versions ?? previous.versions,
           }
           : previous)
       }, [])
@@ -7039,7 +7130,9 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             panelHidden,
             selectedNode,
             projectChatSessionId: plannerSessionId,
+            nodes: data.nodes,
             edges: data.edges,
+            versions: data.versions,
             driverId: data.driverId,
             project: data.project,
             plan: data.plan,
@@ -7680,6 +7773,12 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
 .orch-project-stats{display:flex;align-items:center;gap:13px;font-size:10.5px;color:var(--orch-text-3);white-space:nowrap;flex-wrap:wrap}
 .orch-project-stats b{font-size:13px;font-weight:650;color:var(--orch-text-2);font-variant-numeric:tabular-nums;margin-right:3px}
 .orch-project-stats .is-alert b{color:var(--orch-amber)}
+.orch-project-progress{display:flex;align-items:center;gap:8px;font-size:10.5px;color:var(--orch-text-3)}
+.orch-project-progress .bar{flex:1;height:4px;border-radius:999px;background:rgba(255,255,255,.12);overflow:hidden}
+.orch-project-progress .bar i{display:block;height:100%;background:var(--orch-green,#4caf7d);border-radius:999px}
+.orch-project-progress .pct{font-variant-numeric:tabular-nums;white-space:nowrap}
+.orch-project-progress .hint{opacity:.7}
+.orch-project-progress .is-alert{color:var(--orch-amber)}
 .orch-project-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:8px;
   border-top:1px solid var(--orch-border);font-size:10px;color:var(--orch-text-3);white-space:nowrap}
 `

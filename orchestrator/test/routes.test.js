@@ -51,6 +51,13 @@ test('state is global; a live session only controls inline chat context', async 
   const anonymousBody = await bodyOf(anonymous)
   assert.equal(anonymousBody.data.context.inlineChat, false)
   assert.equal(anonymousBody.data.context.driverSessionId, null)
+  // v2/S1：state 带版本/变更集/决策/需求/进度快照（新项目为空，但结构必须存在）。
+  assert.equal(Array.isArray(anonymousBody.data.versions.treeVersions), true)
+  assert.equal(Array.isArray(anonymousBody.data.versions.changesets), true)
+  assert.equal(Array.isArray(anonymousBody.data.versions.decisions), true)
+  assert.equal(Array.isArray(anonymousBody.data.versions.requirements), true)
+  assert.equal(anonymousBody.data.versions.progress.ratio, 0)
+  assert.equal(anonymousBody.data.versions.progress.legacy, true)
 
   const sameWorkspace = await call(routes.state, { sessionId: 'driver-1', query: `projectId=${encodeURIComponent(projectId)}` })
   assert.equal(sameWorkspace.status, 200)
@@ -78,6 +85,8 @@ test('projects returns the global project list with node counts and workspaces',
   assert.equal(listed.status, 200)
   const body = await bodyOf(listed)
   assert.equal(body.ok, true)
+  assert.ok(body.data.projects.every((project) => typeof project.progress?.ratio === 'number'))
+  assert.ok(body.data.projects.every((project) => typeof project.version?.planVersion === 'number'))
   assert.deepEqual(body.data.workspaces, [{ id: 'ws-demo', path: '/tmp/demo', title: 'Demo', sessionCount: 0 }])
   assert.ok(Array.isArray(body.data.projects))
   assert.ok(body.data.projects.length > 0)
