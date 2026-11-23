@@ -662,6 +662,15 @@ window.__ModuleLoader__.load({
       "detail.quality": "质量门禁",
       "detail.qualityPass": "通过",
       "detail.qualityFail": "未通过",
+      "detail.audit": "审计与复核",
+      "detail.auditPending": "抽样待复核",
+      "detail.auditReviewed": "已复核",
+      "detail.auditBlind": "盲评",
+      "hub.summary.running": "运行中",
+      "hub.summary.done": "已完成",
+      "hub.summary.paused": "已暂停",
+      "hub.summary.qualityFailed": "质量未通过",
+      "hub.summary.awaitingHuman": "待人工",
       "detail.locksEmpty": "暂无验收锁。",
       "detail.evidenceChainEmpty": "暂无内容寻址证据（S2 采集后出现）。",
       "detail.evidenceCount": "证据",
@@ -835,6 +844,15 @@ window.__ModuleLoader__.load({
       "detail.quality": "Quality gate",
       "detail.qualityPass": "passed",
       "detail.qualityFail": "failed",
+      "detail.audit": "Audit & reviews",
+      "detail.auditPending": "Sampled pending",
+      "detail.auditReviewed": "Reviewed",
+      "detail.auditBlind": "Blind review",
+      "hub.summary.running": "Running",
+      "hub.summary.done": "Done",
+      "hub.summary.paused": "Paused",
+      "hub.summary.qualityFailed": "Quality failed",
+      "hub.summary.awaitingHuman": "Awaiting human",
       "detail.locksEmpty": "No acceptance locks yet.",
       "detail.evidenceChainEmpty": "No content-addressed evidence yet (appears after S2 collection).",
       "detail.evidenceCount": "Evidence",
@@ -2372,6 +2390,22 @@ window.__ModuleLoader__.load({
               `${String(item.nodeId)} · ${String((item.files ?? []).length)} 文件 · tree v${String(item.treeVersion ?? '?')}`
               + `${Number.isFinite(item.updatedAt) ? ` · ${formatDetailTimestamp(item.updatedAt) ?? ''}` : ''}`))))
         : null
+      const auditData = versionsData !== null && versionsData !== undefined ? versionsData.audit : null
+      const auditReviewRows = versionsData !== null && versionsData !== undefined && Array.isArray(versionsData.auditReviews) ? versionsData.auditReviews : []
+      const blindReviewRows = versionsData !== null && versionsData !== undefined && Array.isArray(versionsData.blindReviews) ? versionsData.blindReviews : []
+      const auditBlock = node !== null && node !== undefined && node.kind === 'project' && auditData !== null && auditData !== undefined
+        && ((auditData.pending ?? 0) > 0 || auditReviewRows.length > 0 || blindReviewRows.length > 0)
+        ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'audit' },
+          h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, t('detail.audit')),
+          h('div', { className: 'orch-note' },
+            `${t('detail.auditPending')}：${String(auditData.pending ?? 0)} · ${t('detail.auditReviewed')}：${String(auditData.reviewed ?? 0)}`
+            + `${(auditData.rejected ?? 0) > 0 ? `（误放 ${String(auditData.rejected)}）` : ''}`),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+            auditReviewRows.map((item) => h('div', { className: 'orch-note', key: `audit-review:${String(item.decisionId)}` },
+              `复核 · ${String(item.verdict)} · ${String(item.targetDecisionId ?? '')}${item.reason ? ` · ${String(item.reason).slice(0, 60)}` : ''}`)),
+            blindReviewRows.map((item) => h('div', { className: 'orch-note', key: `blind-review:${String(item.decisionId)}` },
+              `${t('detail.auditBlind')} · ${String(item.verdict)} · ${String(item.nodeId ?? '')}${item.reason ? ` · ${String(item.reason).slice(0, 60)}` : ''}`))))
+        : null
       const qualityBlock = node !== null && node !== undefined && node.kind === 'project' && versionsData !== null && versionsData.quality !== null && versionsData.quality !== undefined
         ? (() => {
           const quality = versionsData.quality
@@ -2544,6 +2578,7 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'orch-btn orch-btn-danger', 'data-orch-act': 'reject-gate', onClick: () => { if (typeof onGateAction === 'function') onGateAction(model.id, 'reject') } }, '驳回')))
         : null,
       versionsBlock,
+      auditBlock,
       qualityBlock,
       mergesBlock,
       locksBlock,
@@ -6006,6 +6041,19 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             onCancel: onCancelCreate,
           })))
           : null,
+        data.summary !== null && data.summary !== undefined && data.phase !== 'loading' && data.phase !== 'error'
+          ? h('div', { className: 'orch-hub-summary', 'data-orch-hub-summary': '1' },
+            h('span', null, `${String(data.summary.total ?? 0)} 项目`),
+            h('span', null, `${t('hub.summary.running')} ${String(data.summary.running ?? 0)}`),
+            h('span', null, `${t('hub.summary.done')} ${String(data.summary.done ?? 0)}`),
+            h('span', null, `${t('hub.summary.paused')} ${String(data.summary.paused ?? 0)}`),
+            data.summary.qualityFailed > 0
+              ? h('span', { className: 'is-alert' }, `${t('hub.summary.qualityFailed')} ${String(data.summary.qualityFailed)}`)
+              : null,
+            data.summary.awaitingHuman > 0
+              ? h('span', { className: 'is-alert' }, `${t('hub.summary.awaitingHuman')} ${String(data.summary.awaitingHuman)}`)
+              : null)
+          : null,
         loading
           ? h('div', { className: 'orch-hub-state', 'data-orch-hub-state': 'loading' },
             h('strong', null, t('hub.loading')),
@@ -6041,6 +6089,11 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
                   h('strong', null, project.name),
                   h('span', { className: `orch-chip orch-chip-${status.tone}` }, t(status.key))),
                 h('div', { className: 'orch-project-path' }, project.cwd),
+                project.status === 'paused' && project.statusReason?.code === 'quality-gate-failed'
+                  ? h('div', { className: 'orch-note', 'data-orch-quality': 'failed', style: { color: 'var(--orch-red, #c0392b)' } }, '质量门禁未通过')
+                  : project.status === 'done' && project.statusReason?.code === 'quality-gate-passed'
+                    ? h('div', { className: 'orch-note', 'data-orch-quality': 'passed' }, '质量门禁通过')
+                    : null,
                 h('div', { className: 'orch-project-stats' },
                   h('span', null, h('b', null, String(counts.nodes)), t('hub.nodes')),
                   h('span', null, h('b', null, String(counts.done)), t('hub.done')),
@@ -6203,6 +6256,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         project: null,
         projects: [],
         workspaces: [],
+        summary: null,
         nodes: [],
         edges: [],
         plan: null,
@@ -6298,7 +6352,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         }
         let cancelled = false
         const projectId = selectedProjectId
-        const applyProjects = (projects, workspaces) => {
+        const applyProjects = (projects, workspaces, summary) => {
           if (cancelled || !Array.isArray(projects) || !Array.isArray(workspaces)) return
           const current = selectedProjectRef.current
           let next = current !== null && projects.some(project => project.id === current) ? current : null
@@ -6310,6 +6364,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             ...previous,
             projects,
             workspaces,
+            summary: summary !== null && summary !== undefined ? summary : (previous.summary ?? null),
             phase: next === null ? 'overview' : (previous.view === 'overview' ? 'project-loading' : previous.phase),
             view: next === null ? 'overview' : 'project',
             error: next === null ? null : previous.error,
@@ -6363,7 +6418,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
           projectId,
           sessionId: currentDriverSessionId(),
           onEvent: (event) => {
-            if (event.type === 'projects') applyProjects(event.projects, event.workspaces)
+            if (event.type === 'projects') applyProjects(event.projects, event.workspaces, event.summary)
             else if (event.type === 'state') applyState(event)
           },
           onStatus: (status) => { diag.pubsub = status },
@@ -6380,7 +6435,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             setData(previous => ({ ...previous, phase: projectId === null ? 'error' : 'project-error', view: projectId === null ? 'overview' : 'project', error: errorText(body) }))
             return
           }
-          if (projectId === null) applyProjects(body.data?.projects, body.data?.workspaces)
+          if (projectId === null) applyProjects(body.data?.projects, body.data?.workspaces, body.data?.summary)
           else applyState({ type: 'state', projectId, ...body.data })
         }, 3000)
         return () => {

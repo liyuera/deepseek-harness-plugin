@@ -52,6 +52,7 @@ import { CHANGE_CLASSES, computeImpact, decidePropagation } from './engine/impac
 import { changesetView, taskTreeOf } from './engine/changeset.js'
 import { computeProgress } from './engine/traceability.js'
 import { computeQualityReport } from './engine/quality.js'
+import { computeAuditMetrics } from './engine/metrics.js'
 
 import { buildPlanDraftPrompt } from './plan-prompt.js'
 
@@ -394,6 +395,24 @@ export function makeRouteHandlers({
       files: Array.isArray(item.files) ? item.files : [],
       updatedAt: item.updatedAt ?? item.createdAt,
     }))
+    const allDecisions = callStore('listDecisions', projectId) ?? []
+    const audit = computeAuditMetrics({ decisions: allDecisions })
+    const auditReviews = allDecisions.filter((item) => item.kind === 'audit-review').slice(-10).reverse().map((item) => ({
+      decisionId: item.decisionId,
+      verdict: item.verdict,
+      status: item.status,
+      targetDecisionId: item.subject?.decisionId ?? null,
+      reason: typeof item.reason === 'string' ? item.reason : '',
+      createdAt: item.createdAt ?? null,
+    }))
+    const blindReviews = allDecisions.filter((item) => item.kind === 'blind-review').slice(-10).reverse().map((item) => ({
+      decisionId: item.decisionId,
+      verdict: item.verdict,
+      status: item.status,
+      nodeId: item.subject?.nodeId ?? null,
+      reason: typeof item.reason === 'string' ? item.reason : '',
+      createdAt: item.createdAt ?? null,
+    }))
     const quality = computeQualityReport({
       project,
       nodes,
@@ -425,6 +444,9 @@ export function makeRouteHandlers({
       merges,
       locks,
       quality,
+      audit,
+      auditReviews,
+      blindReviews,
       progress: projectProgressOf(project),
     }
   }
@@ -461,7 +483,16 @@ export function makeRouteHandlers({
     const projects = store.listProjects()
       .map((project) => projectStats(project, engineRunningOf(engineService, project.id)))
       .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
-    return { projects, workspaces }
+    const summary = { total: projects.length, running: 0, done: 0, paused: 0, planning: 0, awaitingHuman: 0, qualityFailed: 0 }
+    for (const project of projects) {
+      if (project.status === 'running') summary.running += 1
+      else if (project.status === 'done') summary.done += 1
+      else if (project.status === 'paused') summary.paused += 1
+      else if (project.status === 'planning' || project.status === 'awaiting-approval') summary.planning += 1
+      summary.awaitingHuman += project.counts?.awaitingHuman ?? 0
+      if (project.status === 'paused' && project.statusReason?.code === 'quality-gate-failed') summary.qualityFailed += 1
+    }
+    return { projects, workspaces, summary }
   }
 
   /**
