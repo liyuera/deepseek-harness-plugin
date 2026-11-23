@@ -46,7 +46,7 @@ const requirementIdOf = (value) => (typeof value === 'string' ? value : value?.r
  * @param {(input: object) => Promise<unknown>} [deps.audit] 审计记录器（audit.record）
  * @param {() => number} [deps.now]
  */
-export function createChangesetService({ store, audit, now = Date.now } = {}) {
+export function createChangesetService({ store, audit, startEngine, now = Date.now } = {}) {
   if (store === null || typeof store !== 'object' || typeof store.getProject !== 'function') {
     throw new TypeError('createChangesetService({ store }) requires the opened store')
   }
@@ -644,6 +644,15 @@ export function createChangesetService({ store, audit, now = Date.now } = {}) {
     })
     const saved = await store.putChangeset(applied)
     if (!saved.ok) return fail(saved.code ?? 'storage-failed', '变更集状态写入失败')
+    // 应用成功后自动启动/续跑项目引擎（低人工目标：审批通过即可继续派发）。
+    let engine = null
+    if (typeof startEngine === 'function' && updatedProject.project?.status === 'running') {
+      try {
+        engine = await startEngine({ projectId, sessionId: actor?.id ?? null })
+      } catch (error) {
+        engine = { ok: false, code: 'engine-start-failed', message: error instanceof Error ? error.message : String(error) }
+      }
+    }
     auditOf({
       actor: { kind: 'agent', id: actor?.id ?? changeset.author?.id ?? null },
       action: 'changeset:apply',
@@ -679,6 +688,7 @@ export function createChangesetService({ store, audit, now = Date.now } = {}) {
           before: { ratio: progressBefore.ratio, legacy: progressBefore.legacy === true },
           after: { ratio: progressAfter.ratio, legacy: progressAfter.legacy === true },
         },
+        ...(engine !== null ? { engine } : {}),
         project: updatedProject.project,
       },
     }

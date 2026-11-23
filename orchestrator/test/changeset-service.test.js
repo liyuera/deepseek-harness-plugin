@@ -238,6 +238,37 @@ test('需求废弃 → 关联节点 rework；需求表标记 dropped', async () 
   assert.equal(store.getNode('p1', 'task-a').status, 'stale')
 })
 
+test('apply 成功后触发 startEngine 回调（低人工续跑）', async () => {
+  const store = createStore(fakeDomain())
+  await store.openProject(projectOf())
+  for (const node of [
+    { id: 'root', projectId: 'p1', parentId: null, kind: 'project', name: '演示', status: 'done' },
+    { id: 'phase', projectId: 'p1', parentId: 'root', kind: 'phase', name: '阶段', status: 'done' },
+    {
+      id: 'task-a', projectId: 'p1', parentId: 'phase', kind: 'task', cat: 'api', name: '接口',
+      status: 'done', version: 1, acceptance: ['返回 200'], scope: ['src/a.js'],
+    },
+  ]) assert.equal((await store.putNode(node)).ok, true)
+  const started = []
+  const service = createChangesetService({
+    store,
+    startEngine: async (input) => {
+      started.push(input)
+      return { ok: true, already: false }
+    },
+  })
+  const preview = await service.preview({
+    projectId: 'p1',
+    changes: { nodes: [{ op: 'update', nodeId: 'task-a', patch: { acceptance: ['返回 200', '分页'] } }] },
+    author: { kind: 'agent', id: 'sess-1' },
+  })
+  const applied = await service.apply({ projectId: 'p1', changesetId: preview.data.changeset.changesetId, actor: { kind: 'agent', id: 'sess-2' } })
+  assert.equal(applied.ok, true, applied.message)
+  assert.equal(started.length, 1)
+  assert.equal(started[0].projectId, 'p1')
+  assert.deepEqual(applied.data.engine, { ok: true, already: false })
+})
+
 test('需求工具：create/list/update/drop', async () => {
   const { store, service } = await seeded()
   const created = await service.require({

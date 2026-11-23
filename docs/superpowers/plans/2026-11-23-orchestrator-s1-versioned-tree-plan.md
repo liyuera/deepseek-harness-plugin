@@ -24,7 +24,7 @@
 ## 状态（2026-11-23）
 
 - **M1 完成**：领域 v4 + 六个纯模块 + store CRUD；553/553 测试、领域契约 22/22。
-- **M2 完成**：`orch_require` / `orch_change`（preview/apply/list/get）、`orch_plan` 接变更集与树版本、审批绑定 `subjectHash`、apply 失效传播（stale + 证据失效 + 进度重算 + planVersion 推进）。
+- **M2 完成**：`orch_require` / `orch_change`（preview/apply/list/get）、`orch_plan` 接变更集与树版本、审批绑定 `subjectHash`、apply 失效传播（stale + 证据失效 + 进度重算 + planVersion 推进）、审批/应用后自动启动引擎续跑。
 - **M3 待做**：UI 版本轴/变更集 diff/失效标记/完成量口径展示。
 
 真机证据（2026-11-23）：

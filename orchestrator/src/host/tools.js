@@ -278,7 +278,7 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
  * @param {{store: object}} deps the Task 2 store (`createStore(domain)`)
  * @returns {{project: Function, node: Function, status: Function}}
  */
-export function makeToolHandlers({ store, planService: providedPlanService, proposalService, forgetProject, planApprover, changesetService: providedChangesetService } = {}) {
+export function makeToolHandlers({ store, planService: providedPlanService, proposalService, forgetProject, planApprover, changesetService: providedChangesetService, startEngine } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeToolHandlers({ store }) requires the opened project store')
   }
@@ -764,6 +764,15 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
         }
       }
       const project = store.getProject(guard.project.id) ?? result.project
+      // 计划被批准（agent 审批员或人工）后自动启动引擎，避免"批完还要再去点继续"。
+      let engine = null
+      if (project?.status === 'running' && typeof startEngine === 'function') {
+        try {
+          engine = await startEngine({ projectId: guard.project.id, sessionId: current.sessionId ?? null })
+        } catch (error) {
+          engine = { ok: false, code: 'engine-start-failed', message: error instanceof Error ? error.message : String(error) }
+        }
+      }
       const summary = approval !== null && approval.ok === true && approval.applied === true
         ? `${approval.approved ? '审批员已批准' : '审批员已驳回'}计划 v${String(result.planVersion)}：${approval.reason}`
         : (result.next ?? '')
@@ -773,6 +782,7 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
           ...result,
           project,
           ...(approval !== null ? { approval } : {}),
+          ...(engine !== null ? { engine } : {}),
           next: approval !== null && approval.ok === true && approval.applied === true
             ? summary
             : `${String(result.next ?? '')}${approval !== null && approval.ok !== true ? `（审批员不可用：${approval.code}）` : ''}`,
@@ -805,11 +815,11 @@ const unknownArgument = (parameters, args) => {
  *   (`exec.agent.session.header.cwd` / `exec.agent.id`); `index.js` supplies it.
  * @returns {object[]} three tool definitions
  */
-export function makeToolDefinitions({ store, workspaceOf, planService, proposalService, forgetProject, planApprover, changesetService } = {}) {
+export function makeToolDefinitions({ store, workspaceOf, planService, proposalService, forgetProject, planApprover, changesetService, startEngine } = {}) {
   if (typeof workspaceOf !== 'function') {
     throw new TypeError('makeToolDefinitions({ workspaceOf }) requires a workspace resolver')
   }
-  const handlers = makeToolHandlers({ store, planService, proposalService, forgetProject, planApprover, changesetService })
+  const handlers = makeToolHandlers({ store, planService, proposalService, forgetProject, planApprover, changesetService, startEngine })
 
   const define = (name, description, parameters, invoke) => ({
     name,

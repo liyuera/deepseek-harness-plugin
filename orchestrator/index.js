@@ -242,9 +242,16 @@ export function apply(ctx) {
 
         const planService = createPlanService({ store: toolStore })
         // v2/S1：变更集/需求服务（写经 toolStore 审计；策略判定/失效传播见 changeset-service）。
+        const startEngine = async ({ projectId, sessionId }) => {
+          if (engineService === undefined || typeof engineService.start !== 'function') {
+            return { ok: false, code: 'engine-unavailable' }
+          }
+          return engineService.start({ projectId, sessionId })
+        }
         const changesetService = createChangesetService({
           store: toolStore,
           audit: (input) => audit.record(input),
+          startEngine,
         })
         // P6-17：计划审批员（子代理审计划，通过/驳回+理由）；不可用时保留人工审批。
         const planApprover = agents !== undefined && subagents !== undefined
@@ -261,6 +268,7 @@ export function apply(ctx) {
           proposalService,
           forgetProject: (projectId) => engineService?.forgetProject?.({ projectId }),
           changesetService,
+          startEngine,
           ...(planApprover !== undefined ? { planApprover } : {}),
         })
         for (const definition of definitions) {
