@@ -616,7 +616,7 @@ export function makeRouteHandlers({
      *
      * @param {{sessionId?: string, body?: object}} input
      */
-    async action({ body } = {}) {
+    async action({ sessionId, body } = {}) {
       const payload = isPlainObject(body) ? body : {}
       const owned = globalProject(payload.projectId)
       if (owned.error !== undefined) return owned.error
@@ -626,9 +626,19 @@ export function makeRouteHandlers({
       const expectedVersion = Number.isInteger(payload.expectedVersion) ? payload.expectedVersion : undefined
       let result
       if (payload.action === 'approve-plan') {
-        result = await planService.approvePlan({ projectId: owned.project.id, expectedVersion, note: typeof payload.note === 'string' ? payload.note : undefined })
+        result = await planService.approvePlan({
+          projectId: owned.project.id,
+          expectedVersion,
+          note: typeof payload.note === 'string' ? payload.note : undefined,
+          approverSessionId: typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined,
+        })
       } else if (payload.action === 'reject-plan') {
-        result = await planService.rejectPlan({ projectId: owned.project.id, expectedVersion, reason: typeof payload.reason === 'string' ? payload.reason : undefined })
+        result = await planService.rejectPlan({
+          projectId: owned.project.id,
+          expectedVersion,
+          reason: typeof payload.reason === 'string' ? payload.reason : undefined,
+          approverSessionId: typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined,
+        })
       } else {
         return staticError(400, 'invalid-action', '未知 action')
       }
@@ -640,12 +650,27 @@ export function makeRouteHandlers({
         if (code === 'unknown-gate') return staticError(409, code, '审批门禁不存在，请刷新')
         return staticError(500, code, '计划动作失败')
       }
+      // 人工批准后自动启动/续跑引擎（与工具/变更集路径一致，避免「批完还要再点继续」）。
+      let engine = null
+      if (payload.action === 'approve-plan' && result.project?.status === 'running'
+        && engineService !== undefined && engineService !== null && typeof engineService.start === 'function') {
+        try {
+          engine = await engineService.start({
+            projectId: owned.project.id,
+            sessionId: typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined,
+          })
+        } catch (error) {
+          engine = { ok: false, code: 'engine-start-failed', message: error instanceof Error ? error.message : String(error) }
+        }
+      }
       const summary = typeof planService.planSummary === 'function' ? await planService.planSummary(owned.project.id) : null
       return ok({
         project: result.project,
         nodes: result.nodes ?? store.listNodes(owned.project.id),
         edges: result.edges ?? store.listEdges(owned.project.id),
         plan: summary !== null && summary.ok === true ? summary.summary : null,
+        ...(result.decisionId !== undefined ? { decisionId: result.decisionId } : {}),
+        ...(engine !== null ? { engine } : {}),
       })
     },
 

@@ -524,10 +524,17 @@ test('state.plan / action approve-plan: human channel flips project to running',
   const { createPlanService } = await import('../src/host/plan.js')
   const store = createStore(fakeDomain())
   const planService = createPlanService({ store })
+  const started = []
   const handlers = makeRouteHandlers({
     store,
     lookupWorkspace: (sessionId) => live.get(sessionId),
     planService,
+    engineService: {
+      start: async (input) => {
+        started.push(input)
+        return { ok: true, running: true, engine: { running: true } }
+      },
+    },
   })
   const project = await store.openProject({ id: 'p2', name: 'P2 计划', cwd: '/tmp/demo' })
   assert.equal(project.ok, true)
@@ -556,6 +563,10 @@ test('state.plan / action approve-plan: human channel flips project to running',
   assert.equal(approvedBody.data.project.status, 'running')
   assert.equal(approvedBody.data.project.approvedPlanVersion, 1)
   assert.equal(approvedBody.data.nodes.find((node) => node.id === 'task-1').status, 'ready')
+  // 人工批准后自动启动引擎（回归：曾经只批不启动）。
+  assert.equal(approvedBody.data.engine.ok, true)
+  assert.deepEqual(started.map((item) => item.projectId), ['p2'])
+  assert.equal(typeof approvedBody.data.decisionId, 'string')
 
   const invalid = await call(handlers.action, { sessionId: 'driver-1', body: { action: 'nope', projectId: 'p2' } })
   assert.equal(invalid.status, 400)
