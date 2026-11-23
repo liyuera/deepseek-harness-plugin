@@ -57,7 +57,8 @@ test('state is global; a live session only controls inline chat context', async 
   assert.equal(Array.isArray(anonymousBody.data.versions.decisions), true)
   assert.equal(Array.isArray(anonymousBody.data.versions.requirements), true)
   assert.equal(anonymousBody.data.versions.progress.ratio, 0)
-  assert.equal(anonymousBody.data.versions.progress.legacy, true)
+  assert.equal(anonymousBody.data.versions.progress.statusFallback, 0)
+  assert.equal(Array.isArray(anonymousBody.data.versions.evidence), true)
 
   const sameWorkspace = await call(routes.state, { sessionId: 'driver-1', query: `projectId=${encodeURIComponent(projectId)}` })
   assert.equal(sameWorkspace.status, 200)

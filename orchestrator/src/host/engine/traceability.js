@@ -142,26 +142,31 @@ export function computeProgress({ nodes, evidence } = {}) {
   const nodeList = Array.isArray(nodes) ? nodes : []
   const evidenceList = Array.isArray(evidence) ? evidence : []
   const leaves = leavesOf(nodeList)
-  // 遗留项目（尚无任何证据记录）按状态兜底：done = 全部验收项有效；S2 起有证据即按证据算。
-  // 这样旧项目的完成量不会因为证据表为空而归零，而 stale/重开仍会立即扣减。
-  const legacy = evidenceList.length === 0
+  // 逐节点兜底：节点尚无任何证据记录时按状态（done = 全部验收项有效），有证据即按证据算。
+  // S2 证据采集因此是渐进的：旧项目不因证据表为空而归零，新跑过的节点又不会被旧状态掩盖。
   const byNode = new Map()
   const byId = new Map()
   let totalWeight = 0
   let validWeight = 0
+  let statusFallback = 0
   for (const leaf of leaves) {
     const nodeEvidence = evidenceList.filter((evidenceItem) => evidenceItem.nodeId === leaf.id)
     let progress
-    if (legacy && leaf.status === 'done') {
-      const items = acceptanceItemsOf(leaf).map((item) => ({ ...item, valid: true, evidenceIds: [] }))
+    if (nodeEvidence.length === 0) {
+      statusFallback += 1
+      const done = leaf.status === 'done'
+      const items = acceptanceItemsOf(leaf).map((item) => ({ ...item, valid: done, evidenceIds: [] }))
       const total = items.reduce((sum, item) => sum + item.weight, 0)
-      progress = { nodeId: leaf.id, totalWeight: total, validWeight: total, ratio: total > 0 ? 1 : 0, items, source: 'status' }
-    } else {
       progress = {
-        ...nodeProgress(leaf, nodeEvidence),
-        source: legacy ? 'status' : 'evidence',
-        ...(legacy ? { items: nodeProgress(leaf, nodeEvidence).items.map((item) => ({ ...item, valid: false })) } : {}),
+        nodeId: leaf.id,
+        totalWeight: total,
+        validWeight: done ? total : 0,
+        ratio: done && total > 0 ? 1 : 0,
+        items,
+        source: 'status',
       }
+    } else {
+      progress = { ...nodeProgress(leaf, nodeEvidence), source: 'evidence' }
     }
     byNode.set(leaf.id, progress)
     byId.set(leaf.id, progress)
@@ -191,7 +196,8 @@ export function computeProgress({ nodes, evidence } = {}) {
     ratio: totalWeight > 0 ? validWeight / totalWeight : 0,
     totalWeight,
     validWeight,
-    legacy,
+    legacy: leaves.length > 0 && statusFallback === leaves.length,
+    statusFallback,
     leaves: leaves.map((leaf) => byNode.get(leaf.id)),
     containers,
     byNode,

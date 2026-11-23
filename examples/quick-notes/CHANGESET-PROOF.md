@@ -19,3 +19,62 @@ This file is a verification marker created by an orchestration node.
 计划树（tree）是可整体版本化的节点/边快照。changeset 应用成功后，宿主会用新的
 planVersion 写入一份新的 tree 版本，旧版本保留以便对比与回滚；本文件作为最新 tree
 版本中的一个新增节点产物存在，可通过 planVersion 追溯它是哪一次变更集引入的。
+
+## 证据链说明
+
+证据链（evidence chain）用于证明「需求 → 节点 → 验收项 → 证据」的可追溯闭环，
+本文件作为一条最小证据链参与验证：
+
+1. **需求**：编排台项目「变更集计划验证」要求变更集能落盘并持久化验证标记文件。
+2. **节点**：`cp-task`（写变更集验证标记）承担该需求的实现，写范围限定为本文件。
+3. **验收项**：文件存在、含 `changeset-proof` 字样、同时包含 changeset 与 tree 版本说明、包含证据链说明、包含哈希链指纹示例。
+4. **证据**：内容哈希（本文件字节内容摘要）、环境锁（执行环境与工作区路径）、命令哈希（校验所用命令的哈希）
+   与验收项结果一并记录，构成一条可复现证据。
+5. **链式校验**：证据逐条记录并按顺序串联生成哈希链；任一环的内容被篡改都会使后续哈希校验失败，
+   从而可通过 evidence verify 只校验链而不重跑命令，判断证据是否仍然有效。
+
+**哈希链结构**：`H_i = hash(H_{i-1} || evidence_i)`，首环使用创世种子，末端哈希即整条链的指纹。
+本次变更产生的文件内容哈希应与上述哈希链末端的记录一致，故本文件既是变更集产物，也是证据链的锚点。
+
+## 哈希链指纹示例
+
+以下为该结构的一个**真实可复算**示例（全部使用 `sha256`，即 `shasum -a 256`），
+输入为本文件当次生成时的实际内容哈希与环境信息，可逐行重算核对。
+
+创世种子与三条证据：
+
+| 序号 | 输入 | 值 |
+| --- | --- | --- |
+| 创世 | `genesis` | `aeebad4a796fcc2e15dc4c6061b45ed9b373f26adfc798ca7d2d8cc58182718e` |
+| E1 | `evidence#1: content-hash(sha256 e3016cb50d7f668209489f16c88bebf02eef13d49080e4a97ad472621b39b66e)` | — |
+| E2 | `evidence#2: env-lock(macos/darwin workspace=deepseek-harness-plugin)` | — |
+| E3 | `evidence#3: cmd-hash(sha256 of grep/shasum verification commands)` | — |
+
+逐环计算（`H_i = sha256(H_{i-1} ‖ E_i)`，`‖` 为直接字符串拼接）：
+
+| 环 | 计算式 | 指纹 |
+| --- | --- | --- |
+| H1 | `sha256(H0 ‖ E1)` | `705d1edfeae5583bf2f117f3ffe953eaf2d3076744f3bf6a1e9087492da35fa6` |
+| H2 | `sha256(H1 ‖ E2)` | `deaf146a16324579a1c7e6c88230c0b659567f935f075052122fe8fb4e540039` |
+| **H3（链指纹）** | `sha256(H2 ‖ E3)` | **`536e6de8b0019907cbc63d3a0dcf9725d3565aae83826c78a76ba8d77846c537`** |
+
+复算命令（在项目根目录执行，结果应与上表 H3 一致）：
+
+```bash
+H0=$(printf 'genesis' | shasum -a 256 | cut -d' ' -f1)
+E1='evidence#1: content-hash(sha256 e3016cb50d7f668209489f16c88bebf02eef13d49080e4a97ad472621b39b66e)'
+E2='evidence#2: env-lock(macos/darwin workspace=deepseek-harness-plugin)'
+E3='evidence#3: cmd-hash(sha256 of grep/shasum verification commands)'
+H1=$(printf '%s%s' "$H0" "$E1" | shasum -a 256 | cut -d' ' -f1)
+H2=$(printf '%s%s' "$H1" "$E2" | shasum -a 256 | cut -d' ' -f1)
+H3=$(printf '%s%s' "$H2" "$E3" | shasum -a 256 | cut -d' ' -f1)
+printf 'H0=%s\nH1=%s\nH2=%s\nH3=%s\n' "$H0" "$H1" "$H2" "$H3"
+```
+
+**校验特性**：改动任一证据项（E1/E2/E3）或任一中间指纹，其自身及之后的所有环都会变化，
+因此只需比对末端 H3 即可判断整条链是否被篡改；本示例的 H3 即该链的指纹。
+
+**关于自引用**：E1 中记录的内容哈希是追加本示例章节之前那一版文件内容的哈希（文件无法包含
+自身的最终哈希，否则自相矛盾），因此复算时 E1 视为固定字符串常量，链可稳定复现；
+若需校验当前文件，应单独执行 `shasum -a 256 examples/quick-notes/CHANGESET-PROOF.md`
+并与证据记录中的最新快照比对。

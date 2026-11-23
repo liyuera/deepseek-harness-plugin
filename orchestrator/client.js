@@ -651,6 +651,11 @@ window.__ModuleLoader__.load({
       "detail.evidence": "证据",
       "detail.evidenceEmpty": "暂无证据。",
       "detail.stale": "失效原因",
+      "detail.evidenceChain": "证据链",
+      "detail.evidenceChainEmpty": "暂无内容寻址证据（S2 采集后出现）。",
+      "detail.evidenceCount": "证据",
+      "detail.evidenceValid": "有效",
+      "detail.evidenceStale": "失效",
       "detail.specVersion": "规格版本",
       "detail.requirements": "关联需求",
       "detail.versions": "版本与变更",
@@ -809,6 +814,11 @@ window.__ModuleLoader__.load({
       "detail.evidence": "Evidence",
       "detail.evidenceEmpty": "No evidence yet.",
       "detail.stale": "Invalidation",
+      "detail.evidenceChain": "Evidence chain",
+      "detail.evidenceChainEmpty": "No content-addressed evidence yet (appears after S2 collection).",
+      "detail.evidenceCount": "Evidence",
+      "detail.evidenceValid": "valid",
+      "detail.evidenceStale": "stale",
       "detail.specVersion": "Spec version",
       "detail.requirements": "Requirements",
       "detail.versions": "Versions & changes",
@@ -2273,10 +2283,20 @@ window.__ModuleLoader__.load({
         : h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'requirements' },
           h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, t('detail.requirements')),
           h('div', { className: 'orch-scopelist' }, requirementIds.map((id) => h('code', { key: `req:${id}` }, id))))
+      const versionsData = versions !== null && versions !== undefined && typeof versions === 'object' ? versions : null
+      const nodeEvidence = versionsData !== null && Array.isArray(versionsData.evidence)
+        ? versionsData.evidence.filter((entry) => entry.nodeId === model.id)
+        : []
+      const evidenceChainBlock = nodeEvidence.length === 0
+        ? null
+        : h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'evidence-chain' },
+          h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, t('detail.evidenceChain')),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+            nodeEvidence.slice(0, 10).map((item) => h('div', { className: 'orch-note', key: `ev-chain:${item.evidenceId}` },
+              `${String(item.evidenceId)} · ${String(item.kind)} · ${item.status === 'valid' ? t('detail.evidenceValid') : (item.status === 'stale' ? t('detail.evidenceStale') : String(item.status))} · ${shortHash(item.contentHash)}${Number.isFinite(item.capturedAt) ? ` · ${formatDetailTimestamp(item.capturedAt) ?? ''}` : ''}${Array.isArray(item.acceptanceIds) && item.acceptanceIds.length > 0 ? ` · ${String(item.acceptanceIds.length)} 验收项` : ''}`))))
       const versionListBlock = (title, items) => (items.length === 0 ? null : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
         h('div', { className: 'orch-subh' }, title),
         items.map((entry, index) => h('div', { className: 'orch-note', key: `${title}:${String(index)}` }, entry))))
-      const versionsData = versions !== null && versions !== undefined && typeof versions === 'object' ? versions : null
       const versionsBlock = node !== null && node !== undefined && node.kind === 'project' && versionsData !== null
         && ((versionsData.treeVersions ?? []).length > 0 || (versionsData.changesets ?? []).length > 0)
         ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'versions', 'data-orch-versions': '1' },
@@ -2286,6 +2306,10 @@ window.__ModuleLoader__.load({
             h('span', { className: 'v' }, versionsData.current?.treeVersion === null || versionsData.current?.treeVersion === undefined
               ? t('detail.unknown')
               : `v${String(versionsData.current.treeVersion.version)} · ${shortHash(versionsData.current.treeVersion.hash)} · ${versionsData.current.treeVersion.approval === null || versionsData.current.treeVersion.approval === undefined ? t('detail.unapproved') : t('detail.approved')}`),
+            h('span', { className: 'k' }, t('detail.evidenceCount')),
+            h('span', { className: 'v' }, versionsData.evidence === null || versionsData.evidence === undefined
+              ? '0'
+              : `${String(versionsData.evidence.length)} · ${t('detail.evidenceValid')} ${String(versionsData.evidence.filter((entry) => entry.status === 'valid').length)}`),
             h('span', { className: 'k' }, t('hub.done')),
             h('span', { className: 'v' }, versionsData.progress === null || versionsData.progress === undefined
               ? t('detail.unknown')
@@ -2379,6 +2403,7 @@ window.__ModuleLoader__.load({
                 h('span', null, `${String(check.id ?? check.name ?? 'check')}${check.exitCode === null || check.exitCode === undefined ? '' : ` (exit ${String(check.exitCode)})`}${check.timedOut === true ? ' · timeout' : ''}`))))
             : null)
         : h('div', { className: 'orch-note', 'data-orch-evidence': 'empty' }, t('detail.evidenceEmpty'))),
+      evidenceChainBlock,
       model.budget !== null
         ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'budget' },
           h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, '预算'),
@@ -5933,7 +5958,9 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
                   },
                   h('div', { className: 'bar' }, h('i', { style: { width: `${Math.round(project.progress.ratio * 100)}%` } })),
                   h('span', { className: 'pct' }, t('hub.progress', { pct: String(Math.round(project.progress.ratio * 100)) })),
-                  project.progress.legacy === true ? h('span', { className: 'hint' }, '按状态') : null,
+                  project.progress.legacy === true
+                    ? h('span', { className: 'hint' }, '按状态')
+                    : (project.progress.statusFallback > 0 ? h('span', { className: 'hint' }, `按状态 ${String(project.progress.statusFallback)}`) : null),
                   counts.blocked > 0 ? h('span', { className: 'is-alert' }, `${t('hub.stale')} ${String(counts.blocked)}`) : null)
                   : null,
                 h('div', { className: 'orch-project-foot' },

@@ -31,6 +31,7 @@ import { CHANGE_CLASSES, classifyChange, computeImpact, decidePropagation } from
 import { createPlanService, scanWorkspace } from './plan.js'
 import { createChangesetService } from './engine/changeset-service.js'
 import { computeProgress } from './engine/traceability.js'
+import { verifyEvidenceChain } from './engine/evidence.js'
 import { taskTreeOf } from './engine/changeset.js'
 import path from 'node:path'
 
@@ -203,6 +204,12 @@ export const TOOL_PARAMETERS = Object.freeze({
       description: '计划关联的需求项（登记到 requirements 表并计入变更集）',
     },
   }, ['projectId', 'nodes']),
+  evidence: objectSchema({
+    action: { type: 'string', enum: ['list', 'verify'], description: 'list 列出证据并校验链；verify 只校验链' },
+    projectId: { type: 'string', description: '所属项目 id' },
+    nodeId: { type: 'string', description: 'list 可按节点过滤' },
+    status: { type: 'string', description: 'list 可按状态过滤（valid/stale/…）' },
+  }, ['action', 'projectId']),
   require: objectSchema({
     action: { type: 'string', enum: ['list', 'create', 'update', 'drop'], description: 'list 列出；create/update/drop 写需求项' },
     projectId: { type: 'string', description: '所属项目 id' },
@@ -268,6 +275,7 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   propose: '编排台变更提议：把既有节点的 spec/contract/structure/scope 变更写入 proposals（同 node+类别合并）、返回影响面；人工批准后由宿主执行传播，不直接改节点。',
   submitResult: '编排台节点执行结果：在 task/review 或普通审批节点（gate/human，非系统门禁）会话里提交 claim（status/summary/changedFiles…）。claim 只触达验收流程，不直接写 done；终态由引擎写。',
   retry: '编排台重试：把 blocked 节点解除阻塞回 ready（引擎会重新派发）；非 blocked 节点拒绝。与画布「重试」按钮同义。',
+  evidence: '编排台证据（S2）：list 列出项目的可复现证据（内容哈希/环境锁/命令哈希/验收项）并校验哈希链；verify 只校验链。',
   require: '编排台需求（v2）：list/create/update/drop 需求项（statement/priority/acceptance）；需求→节点→验收→证据可追踪，策略会检查覆盖。',
   change: '编排台变更集（v2）：preview 生成草案并返回影响面/策略判定/进度预估；apply 经决策或策略自动批准后应用，标 stale/失效证据/写新树版本；list/get 只读。',
 })
@@ -742,6 +750,49 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
     },
 
     /**
+     * 证据（S2）：list 列出项目证据（可按节点/状态过滤）+ 链校验；verify 只做链校验。
+     *
+     * @param {{action?: string, projectId?: string, nodeId?: string, status?: string}} args
+     * @param {{cwd: string, sessionId?: string}} workspace
+     */
+    async evidence(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const input = isPlainObject(args) ? args : {}
+      const guard = assertProject(input.projectId, current)
+      if (!guard.ok) return guard
+      const action = input.action ?? 'list'
+      const all = store.listEvidence(guard.project.id)
+      const chain = verifyEvidenceChain(all)
+      if (action === 'verify') return { ok: true, data: { chain, count: all.length } }
+      if (action !== 'list') return fail('invalid-action', `未知 action：${String(action)}`)
+      const filtered = all.filter((item) => (input.nodeId === undefined || item.nodeId === input.nodeId)
+        && (input.status === undefined || item.status === input.status))
+      return {
+        ok: true,
+        data: {
+          evidence: filtered.slice(-50).reverse().map((item) => ({
+            evidenceId: item.evidenceId,
+            nodeId: item.nodeId,
+            kind: item.kind,
+            status: item.status,
+            contentHash: item.contentHash,
+            recordHash: item.recordHash,
+            acceptanceIds: Array.isArray(item.acceptanceIds) ? item.acceptanceIds : [],
+            nodeVersion: item.nodeVersion ?? null,
+            treeVersion: item.treeVersion ?? null,
+            commandHash: item.commandHash ?? null,
+            capturedAt: item.capturedAt ?? null,
+            producer: item.producer ?? null,
+            staleReason: item.staleReason ?? null,
+          })),
+          count: filtered.length,
+          chain,
+        },
+      }
+    },
+
+    /**
      * @param {{projectId?: string, mode?: string, project?: object, nodes?: Array<object>, edges?: Array<object>}} args
      * @param {{cwd: string, sessionId?: string}} workspace
      */
@@ -873,6 +924,8 @@ export function makeToolDefinitions({ store, workspaceOf, planService, proposalS
       (args, workspace) => handlers.propose(args, workspace)),
     define('orch_require', TOOL_DESCRIPTIONS.require, TOOL_PARAMETERS.require,
       (args, workspace) => handlers.require(args, workspace)),
+    define('orch_evidence', TOOL_DESCRIPTIONS.evidence, TOOL_PARAMETERS.evidence,
+      (args, workspace) => handlers.evidence(args, workspace)),
     define('orch_change', TOOL_DESCRIPTIONS.change, TOOL_PARAMETERS.change,
       (args, workspace) => handlers.change(args, workspace)),
   ]

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createStore } from '../src/host/store.js'
 import { makeToolHandlers } from '../src/host/tools.js'
+import { makeEvidence } from '../src/host/engine/evidence.js'
 
 const fakeDomain = () => {
   const tables = new Map()
@@ -82,6 +83,28 @@ test('orch_change 工具：preview 返回策略判定，apply 应用并推进版
   assert.equal(listed.data.changesets[0].status, 'applied')
   const single = await handlers.change({ action: 'get', projectId: 'p1', changesetId: preview.data.changeset.changesetId }, workspace)
   assert.equal(single.data.changeset.toVersion, 2)
+})
+
+test('orch_evidence 工具：list 返回证据+链校验，verify 只校验链', async () => {
+  const store = await seeded()
+  const handlers = makeToolHandlers({ store })
+  const empty = await handlers.evidence({ action: 'list', projectId: 'p1' }, workspace)
+  assert.equal(empty.ok, true)
+  assert.equal(empty.data.count, 0)
+  assert.equal(empty.data.chain.ok, true)
+
+  const saved = await store.putEvidence(makeEvidence({
+    evidenceId: 'ev-1', projectId: 'p1', nodeId: 'task-a', kind: 'test',
+    content: 'ok', nodeVersion: 1, treeVersion: 1, acceptanceIds: ['acc:task-a:0'],
+  }))
+  assert.equal(saved.ok, true)
+  const listed = await handlers.evidence({ action: 'list', projectId: 'p1' }, workspace)
+  assert.equal(listed.data.count, 1)
+  assert.equal(listed.data.evidence[0].evidenceId, 'ev-1')
+  assert.equal(listed.data.chain.ok, true)
+  const verified = await handlers.evidence({ action: 'verify', projectId: 'p1' }, workspace)
+  assert.equal(verified.data.chain.ok, true)
+  assert.equal(verified.data.count, 1)
 })
 
 test('orch_status 返回加权完成量（遗留项目按状态兜底）', async () => {

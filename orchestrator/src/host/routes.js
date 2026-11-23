@@ -315,6 +315,7 @@ export function makeRouteHandlers({
       validWeight: progress.validWeight,
       totalWeight: progress.totalWeight,
       legacy: progress.legacy === true,
+      statusFallback: progress.statusFallback ?? 0,
       staleEvidence: progress.staleEvidence.length,
     }
   }
@@ -354,6 +355,21 @@ export function makeRouteHandlers({
       consumedBy: item.consumedBy ?? null,
       reason: typeof item.reason === 'string' ? item.reason : '',
     }))
+    const evidence = (callStore('listEvidence', projectId) ?? []).slice(-20).reverse().map((item) => ({
+      evidenceId: item.evidenceId,
+      nodeId: item.nodeId,
+      kind: item.kind,
+      status: item.status,
+      contentHash: item.contentHash,
+      recordHash: item.recordHash ?? null,
+      acceptanceIds: Array.isArray(item.acceptanceIds) ? item.acceptanceIds : [],
+      nodeVersion: item.nodeVersion ?? null,
+      treeVersion: item.treeVersion ?? null,
+      commandHash: item.commandHash ?? null,
+      capturedAt: item.capturedAt ?? null,
+      producer: item.producer ?? null,
+      staleReason: item.staleReason ?? null,
+    }))
     const requirements = (callStore('listRequirements', projectId) ?? []).map((item) => ({
       requirementId: item.requirementId,
       statement: item.statement,
@@ -373,6 +389,7 @@ export function makeRouteHandlers({
       changesets,
       decisions,
       requirements,
+      evidence,
       progress: projectProgressOf(project),
     }
   }

@@ -15,7 +15,7 @@ const nodes = () => ([
     scope: ['src/a.js'],
   },
   {
-    id: 'task-b', parentId: 'phase', kind: 'task', name: 'B', status: 'done', version: 1,
+    id: 'task-b', parentId: 'phase', kind: 'task', name: 'B', status: 'ready', version: 1,
     requirementIds: ['req-1'],
     acceptanceItems: [
       { id: 'acc:b:1', text: '高权重', weight: 2 },

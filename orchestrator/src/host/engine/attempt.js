@@ -28,6 +28,7 @@ import { acceptanceMessage, claimMismatch, evaluateAcceptance, DEFAULT_THRESHOLD
 import { baseline, compare } from './baseline.js'
 import { compileScope } from './glob.js'
 import { runChecks } from './checks.js'
+import { recordAttemptEvidence } from './evidence-collector.js'
 import { validateClaim } from './claim.js'
 import { buildApprovalPrompt, buildAttemptPrompt, buildContinuationPrompt } from './prompt.js'
 import { MAX_ATTEMPTS, decideRetry } from './retry.js'
@@ -387,6 +388,24 @@ export function createAttemptExecutor({
           expectedStatus: 'verifying',
         })
         if (!done.ok) return fail(done.code, done.message ?? '无法落 done', { attemptId, attemptNo })
+        // S2：验收通过 → 采集可复现证据（内容寻址 + 环境锁 + 命令哈希 + 哈希链）。
+        // 采集失败不阻塞执行：进度会按状态兜底，但审计里能看出证据缺失。
+        try {
+          await recordAttemptEvidence({
+            store,
+            project,
+            node,
+            attempt: { attemptId, attemptNo },
+            claim: currentClaim,
+            checkResult,
+            evidence,
+            acceptance,
+            cwd: workspaceCwd,
+            sessionId: session.sessionId,
+          })
+        } catch {
+          // best-effort
+        }
         await store.putAttempt({
           ...attempt,
           turnStart,

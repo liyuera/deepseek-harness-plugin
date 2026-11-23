@@ -240,7 +240,7 @@
 
 ## 10.5 实现状态（2026-11-23）
 
-S1 的 M1/M2/M3 已实现：领域 v4、树版本/变更集/需求/证据/决策数据与纯模块、`orch_require`/`orch_change`、计划提交接变更集、审批绑定 `subjectHash`、apply 失效传播与进度重算；真机双项目验证见 [`../plans/2026-11-23-orchestrator-s1-versioned-tree-plan.md`](../plans/2026-11-23-orchestrator-s1-versioned-tree-plan.md)「状态」。S2–S7 未开始。
+S1 的 M1/M2/M3 已实现：领域 v4、树版本/变更集/需求/证据/决策数据与纯模块、`orch_require`/`orch_change`、计划提交接变更集、审批绑定 `subjectHash`、apply 失效传播与进度重算；真机双项目验证见 [`../plans/2026-11-23-orchestrator-s1-versioned-tree-plan.md`](../plans/2026-11-23-orchestrator-s1-versioned-tree-plan.md)「状态」。S2 已实现证据采集器（attempt 验收通过 → 内容寻址证据 + 环境锁 + 命令哈希 + 哈希链）、`orch_evidence` 校验工具、变更集失效联动与 UI 证据链展示；只读验收/盲评 reviewer 仍待做。S3–S7 未开始。
 
 ## 11. 落地路线
 
