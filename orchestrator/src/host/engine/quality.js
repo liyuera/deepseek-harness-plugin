@@ -15,6 +15,7 @@ export const DEFAULT_QUALITY_THRESHOLDS = Object.freeze({
   maxStaleEvidenceRate: 0.2,
   maxAuditRejectRate: 0.1,
   maxIntegrationFailureRate: 0.2,
+  minAutoAcceptanceConfidence: 0.5,
 })
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -65,6 +66,29 @@ export function computeQualityReport({ project, nodes, evidence, decisions, chan
   const integrationFailureRate = mergeList.length === 0 ? 0 : failedMerges / mergeList.length
   const decisionsMetrics = computeDecisionMetrics({ decisions: Array.isArray(decisions) ? decisions : [] })
   const changesetMetrics = computeChangesetMetrics({ changesets: Array.isArray(changesets) ? changesets : [] })
+  // S5 补充指标：漏检率（done 后证据失效）、影响召回率（变更集 expected 影响节点被标 stale 的比例）、自动验收置信度。
+  const doneLeafIds = new Set(doneLeaves.map((node) => node.id))
+  const missedNodes = new Set(evidenceList
+    .filter((item) => item.status === 'stale' && doneLeafIds.has(item.nodeId)
+      && ['merged-drift', 'changeset'].includes(item?.staleReason?.code))
+    .map((item) => item.nodeId))
+  const missRate = doneLeaves.length === 0 ? 0 : missedNodes.size / doneLeaves.length
+  let expectedImpact = 0
+  let invalidatedImpact = 0
+  for (const changeset of (Array.isArray(changesets) ? changesets : [])) {
+    if (changeset.status !== 'applied' || !isRecord(changeset.impact)) continue
+    const expected = new Set()
+    for (const id of Array.isArray(changeset.impact.direct) ? changeset.impact.direct : []) expected.add(id)
+    for (const item of Array.isArray(changeset.impact.downstream) ? changeset.impact.downstream : []) {
+      expected.add(typeof item === 'string' ? item : item?.nodeId)
+    }
+    expected.delete(undefined)
+    const actual = new Set((Array.isArray(changeset.invalidation?.stale) ? changeset.invalidation.stale : []).map((item) => item?.nodeId))
+    expectedImpact += expected.size
+    invalidatedImpact += [...expected].filter((id) => actual.has(id)).length
+  }
+  const impactRecall = expectedImpact === 0 ? 1 : invalidatedImpact / expectedImpact
+  const autoAcceptanceConfidence = clamp01(evidenceCoverage * (1 - staleEvidenceRate) * (1 - auditRejectRate))
   const thresholds = qualityThresholdsOf(project)
   const gate = (id, actual, threshold, direction) => ({
     id,
@@ -78,6 +102,7 @@ export function computeQualityReport({ project, nodes, evidence, decisions, chan
     gate('stale-evidence-rate', staleEvidenceRate, thresholds.maxStaleEvidenceRate, 'max'),
     gate('audit-reject-rate', auditRejectRate, thresholds.maxAuditRejectRate, 'max'),
     gate('integration-failure-rate', integrationFailureRate, thresholds.maxIntegrationFailureRate, 'max'),
+    gate('auto-acceptance-confidence', autoAcceptanceConfidence, thresholds.minAutoAcceptanceConfidence, 'min'),
   ]
   return {
     projectId: project?.id ?? null,
@@ -90,6 +115,9 @@ export function computeQualityReport({ project, nodes, evidence, decisions, chan
       staleEvidenceRate,
       auditRejectRate,
       integrationFailureRate,
+      missRate,
+      impactRecall,
+      autoAcceptanceConfidence,
       failedMerges,
       merges: mergeList.length,
       autoApprovalRate: decisionsMetrics.autoApprovalRate,

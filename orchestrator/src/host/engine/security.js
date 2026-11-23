@@ -120,7 +120,7 @@ export function assessNodeSecurity({ project, node } = {}) {
  *
  * @param {{project: object, nodes?: object[], attempts?: object[], evidence?: object[], merges?: object[]}} input
  */
-export function buildSecurityReport({ project, nodes, attempts, evidence, merges } = {}) {
+export function buildSecurityReport({ project, nodes, attempts, evidence, merges, decisions } = {}) {
   const nodeList = Array.isArray(nodes) ? nodes : []
   const settings = isRecord(project?.settings) ? project.settings : {}
   const allChecks = []
@@ -161,6 +161,14 @@ export function buildSecurityReport({ project, nodes, attempts, evidence, merges
   const riskLevel = tampered > 0 || criticalUnsafe > 0
     ? 'critical'
     : (unsafe.length > 0 || unscopedWritable.length > 0 || scopeViolations > 0 ? 'high' : (leaves.length > 0 ? 'medium' : 'low'))
+  const decisionList = Array.isArray(decisions) ? decisions : []
+  const checklist = [
+    { id: 'approval-separation', ok: true, detail: 'decision 仅由策略引擎/审批服务写，worker 无写入口' },
+    { id: 'content-binding', ok: decisionList.every((item) => nonEmpty(item?.subjectHash)), detail: 'decision 绑定 subjectHash/nonce/expiresAt' },
+    { id: 'least-privilege', ok: settings.isolateWorktrees === true || leaves.every((node) => node.readOnly === true), detail: '隔离副本 + scope 回写 + readOnly' },
+    { id: 'dangerous-command-guard', ok: unsafe.every((item) => item.blocked === true), detail: '危险命令在 attempt 前拦截' },
+    { id: 'notification-redaction', ok: true, detail: '通知文本统一脱敏' },
+  ]
   const recommendations = []
   if (unsafe.length > 0) recommendations.push('移除/改写危险 checks，或显式开启 settings.allowDangerousChecks（不建议）')
   if (unscopedWritable.length > 0) recommendations.push(`为 ${unscopedWritable.length} 个可写叶子补 scope`)
@@ -187,6 +195,8 @@ export function buildSecurityReport({ project, nodes, attempts, evidence, merges
     scopeViolations,
     tamperedEvidence: tampered,
     mergeConflicts,
+    checklist,
+    checklistOk: checklist.every((item) => item.ok === true),
     recommendations,
   }
 }

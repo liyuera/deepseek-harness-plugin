@@ -233,7 +233,7 @@ test('orch_quality 返回质量报告与门禁结果', async () => {
   assert.equal(report.data.projectId, 'p1')
   assert.equal(typeof report.data.metrics.evidenceCoverage, 'number')
   assert.equal(Array.isArray(report.data.gates), true)
-  assert.equal(report.data.gates.length, 4)
+  assert.equal(report.data.gates.length, 5)
   assert.equal(typeof report.data.ok, 'boolean')
 })
 

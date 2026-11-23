@@ -42,7 +42,7 @@ export function hashFileOf(cwd, relativePath) {
  * @param {{notify: Function}} [deps.notifications]
  * @param {() => number} [deps.now]
  */
-export function createMergeService({ store, audit, notifications, now = Date.now } = {}) {
+export function createMergeService({ store, audit, notifications, effectLog, exceptions, now = Date.now } = {}) {
   if (store === null || typeof store !== 'object' || typeof store.getProject !== 'function') {
     throw new TypeError('createMergeService({ store }) requires the opened store')
   }
@@ -62,6 +62,21 @@ export function createMergeService({ store, audit, notifications, now = Date.now
   const notify = async (input) => {
     if (notifications === null || notifications === undefined || typeof notifications.notify !== 'function') return
     try { await notifications.notify(input) } catch { /* ignore */ }
+  }
+  /** S4-②：副作用 effect log（按 mergeId 幂等）。 */
+  const recordEffect = async (input) => {
+    if (effectLog === null || effectLog === undefined || typeof effectLog.record !== 'function') return null
+    try {
+      const saved = await effectLog.record(input)
+      return saved.ok === true ? saved.effect : null
+    } catch {
+      return null
+    }
+  }
+  /** S4-③：合并失败进异常队列。 */
+  const recordException = async (input) => {
+    if (exceptions === null || exceptions === undefined || typeof exceptions.recordBlocked !== 'function') return null
+    try { return await exceptions.recordBlocked(input) } catch { return null }
   }
 
   /** 标记节点 stale(merged-drift) + 证据失效 + 通知；只处理 done 节点。 */
@@ -123,6 +138,14 @@ export function createMergeService({ store, audit, notifications, now = Date.now
    */
   async function applyIsolated({ projectId, nodeId, attemptId, isolationService, prepared, scope, changedFiles, deletedFiles }) {
     return serialize(projectId, async () => {
+      await recordEffect({
+        projectId,
+        key: `merge:${projectId}:${nodeId}:${attemptId ?? 'direct'}`,
+        nodeId,
+        attemptId: attemptId ?? null,
+        kind: 'merge',
+        status: 'started',
+      })
       const merged = await isolationService.apply({ prepared, scope, changedFiles, deletedFiles })
       const conflicts = merged.ok === true ? [] : (Array.isArray(merged.files) ? merged.files : [])
       const saved = await store.putMerge({
@@ -144,6 +167,15 @@ export function createMergeService({ store, audit, notifications, now = Date.now
         projectId,
         target: { kind: 'node', nodeId },
         detail: { mergeId: saved.ok === true ? saved.merge.mergeId : null, conflicts: conflicts.slice(0, 20) },
+      })
+      await recordEffect({
+        projectId,
+        key: `merge:${projectId}:${nodeId}:${attemptId ?? 'direct'}`,
+        nodeId,
+        attemptId: attemptId ?? null,
+        kind: 'merge',
+        status: merged.ok === true ? 'done' : 'failed',
+        detail: { conflict: merged.ok !== true, files: Array.isArray(merged.files) ? merged.files.slice(0, 20) : [] },
       })
       return { ...merged, merge: saved.ok === true ? saved.merge : null }
     })
@@ -331,6 +363,8 @@ export function createMergeService({ store, audit, notifications, now = Date.now
         results.push({ mergeId: item.mergeId, nodeId: item.nodeId, status: 'skipped', reason: 'node-not-verifying' })
         continue
       }
+      const mergeKey = `merge:${projectId}:${item.nodeId}:${item.attemptId ?? item.mergeId}`
+      await recordEffect({ projectId, key: mergeKey, nodeId: item.nodeId, attemptId: item.attemptId ?? null, kind: 'merge', status: 'started' })
       const merged = await isolationService.apply({
         prepared,
         scope: Array.isArray(item.scope) ? item.scope : [],
@@ -339,6 +373,8 @@ export function createMergeService({ store, audit, notifications, now = Date.now
       })
       if (merged.ok !== true) {
         await store.transition(projectId, node.id, { to: 'blocked', event: 'fail', reason: { code: 'merge-conflict', message: merged.message ?? '合并冲突' } })
+        await recordEffect({ projectId, key: mergeKey, nodeId: item.nodeId, attemptId: item.attemptId ?? null, kind: 'merge', status: 'failed', detail: { code: 'merge-conflict' } })
+        await recordException({ projectId, nodeId: item.nodeId, attemptId: item.attemptId ?? null, code: 'merge-conflict', message: merged.message ?? '合并冲突', attempts: item.attemptNo ?? 0 })
         await store.putMerge({ ...item, status: 'conflict', conflicts: Array.isArray(merged.files) ? merged.files : [], finishedAt: timestamp() })
         await notify({ projectId, nodeId: node.id, kind: 'node-blocked', dedupeKey: `blocked:${node.id}`, message: `节点「${node.name ?? node.id}」合并冲突：${merged.message ?? ''}` })
         await discard()
@@ -362,6 +398,8 @@ export function createMergeService({ store, audit, notifications, now = Date.now
         await store.transition(projectId, node.id, { to: 'blocked', event: 'fail', reason: { code: 'unsafe-check', message } })
         await store.putMerge({ ...item, status: 'failed', integration: { code: 'unsafe-check', projectChecks: integrationList.length }, finishedAt: timestamp() })
         await notify({ projectId, nodeId: node.id, kind: 'node-blocked', dedupeKey: `blocked:${node.id}`, message: `节点「${node.name ?? node.id}」${message}` })
+        await recordEffect({ projectId, key: mergeKey, nodeId: item.nodeId, attemptId: item.attemptId ?? null, kind: 'merge', status: 'failed', detail: { code: 'unsafe-check' } })
+        await recordException({ projectId, nodeId: node.id, attemptId: item.attemptId ?? null, code: 'unsafe-check', message, attempts: item.attemptNo ?? 0 })
         await discard()
         results.push({ mergeId: item.mergeId, nodeId: node.id, status: 'failed', code: 'unsafe-check' })
         continue
@@ -378,6 +416,8 @@ export function createMergeService({ store, audit, notifications, now = Date.now
           finishedAt: timestamp(),
         })
         await notify({ projectId, nodeId: node.id, kind: 'node-blocked', dedupeKey: `blocked:${node.id}`, message: `节点「${node.name ?? node.id}」${detail}（${code}）` })
+        await recordEffect({ projectId, key: mergeKey, nodeId: item.nodeId, attemptId: item.attemptId ?? null, kind: 'merge', status: 'failed', detail: { code } })
+        await recordException({ projectId, nodeId: node.id, attemptId: item.attemptId ?? null, code, message: detail, attempts: item.attemptNo ?? 0 })
         await discard()
         results.push({ mergeId: item.mergeId, nodeId: node.id, status: 'failed', code })
         continue
@@ -428,6 +468,15 @@ export function createMergeService({ store, audit, notifications, now = Date.now
         status: 'applied',
         integration: { nodeChecks: checkResult.results.length, projectChecks: integrationList.length, driftedNodes: locked?.drifted ?? [] },
         finishedAt: timestamp(),
+      })
+      await recordEffect({
+        projectId,
+        key: mergeKey,
+        nodeId: item.nodeId,
+        attemptId: item.attemptId ?? null,
+        kind: 'merge',
+        status: 'done',
+        detail: { projectChecks: integrationList.length, drifted: locked?.drifted ?? [] },
       })
       await recordAudit({
         actor: { kind: 'engine', id: 'merge-queue' },

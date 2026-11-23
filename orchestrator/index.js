@@ -45,6 +45,7 @@ import { createPropagationService } from './src/host/engine/propagation.js'
 import { createPlanApprover } from './src/host/plan-approver.js'
 import { createChangesetService } from './src/host/engine/changeset-service.js'
 import { createBlindReviewer } from './src/host/blind-reviewer.js'
+import { createAuditReviewService } from './src/host/engine/audit-review.js'
 import { makeToolDefinitions } from './src/host/tools.js'
 
 export const name = 'orchestrator'
@@ -259,6 +260,8 @@ export function apply(ctx) {
           && typeof subagents.startActivation === 'function'
           ? createPlanApprover({ planService, store: engineStore, agents, subagents, ensureDriver, audit })
           : undefined
+        // S3/S5：抽样复核服务（工具与 /audit 路由共用）。
+        const auditReviewService = createAuditReviewService({ store: toolStore, audit })
         // S2/S3：盲评审查者（独立子代理，只看契约/改动/证据）。
         const blindReviewer = agents !== undefined && subagents !== undefined
           && typeof subagents.startActivation === 'function'
@@ -274,6 +277,7 @@ export function apply(ctx) {
           proposalService,
           forgetProject: (projectId) => engineService?.forgetProject?.({ projectId }),
           changesetService,
+          auditReviewService,
           ...(blindReviewer !== undefined ? { blindReviewer } : {}),
           startEngine,
           ...(planApprover !== undefined ? { planApprover } : {}),
@@ -301,6 +305,7 @@ export function apply(ctx) {
           propagationService,
           gateService: propagationService,
           changesetService,
+          auditReviewService,
           pubsub: hub,
           audit,
         })

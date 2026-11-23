@@ -333,6 +333,36 @@ const mergeRecord = {
   createdAt: 1793994000000,
 }
 
+/** v6/S4：副作用 effect log。 */
+const effectRecord = {
+  effectId: 'eff-1',
+  projectId: 'proj-ab12-1',
+  nodeId: 'root',
+  attemptId: null,
+  key: 'deploy:release-1',
+  kind: 'deploy',
+  status: 'done',
+  detail: { ledger: 'L1' },
+  createdAt: 1793994000000,
+  updatedAt: 1793994000000,
+}
+
+/** v6/S4：异常队列。 */
+const exceptionRecord = {
+  exceptionId: 'exc-root-merge-conflict',
+  projectId: 'proj-ab12-1',
+  nodeId: 'root',
+  attemptId: 'attempt-1',
+  class: 'scope-conflict',
+  code: 'merge-conflict',
+  status: 'open',
+  message: '合并冲突',
+  attempts: 1,
+  createdAt: 1793994000000,
+  resolvedAt: null,
+  resolution: null,
+}
+
 function expectRejected(schema, value, label) {
   const result = schema.safeParse(value)
   assert.equal(result.success, false, `${label} must be rejected`)
@@ -346,18 +376,19 @@ const spec = buildDomainSpec({ z, defineDomain, schemas })
 
 check('domain spec: name/version/tables', () => {
   assert.equal(spec.name, 'orchestrator')
-  assert.equal(spec.version, 5)
+  assert.equal(spec.version, 6)
   assert.deepEqual(Object.keys(spec.tables).sort(), [
-    'acceptance_locks', 'attempts', 'changesets', 'decisions', 'edges', 'evidence',
-    'merges', 'meta', 'nodes', 'notifications', 'projects', 'proposals', 'requirements', 'tree_versions',
+    'acceptance_locks', 'attempts', 'changesets', 'decisions', 'edges', 'effects',
+    'evidence', 'exceptions', 'merges', 'meta', 'nodes', 'notifications', 'projects',
+    'proposals', 'requirements', 'tree_versions',
   ])
   for (const name of Object.keys(spec.tables)) {
     assert.equal(typeof spec.tables[name].valueSchema?.parse, 'function', `${name}.valueSchema.parse must exist`)
   }
 })
 
-check('domain spec accepts v1–v4 files (compatibleVersions)', () => {
-  assert.deepEqual([...(spec.compatibleVersions ?? [])], [1, 2, 3, 4])
+check('domain spec accepts v1–v5 files (compatibleVersions)', () => {
+  assert.deepEqual([...(spec.compatibleVersions ?? [])], [1, 2, 3, 4, 5])
 })
 
 check('defineDomain accepts the spec', () => {
@@ -539,6 +570,20 @@ check('v5 acceptance lock parses; missing files shape rejected', () => {
   assert.deepEqual(schema.parse(acceptanceLockRecord), acceptanceLockRecord)
   expectRejected(schema, { ...acceptanceLockRecord, files: [{ hash: 'x' }] }, 'lock file without path')
   expectRejected(schema, { ...acceptanceLockRecord, nodeId: '' }, 'lock without nodeId')
+})
+
+check('v6 effect record parses; missing key rejected', () => {
+  const schema = spec.tables.effects.valueSchema
+  assert.deepEqual(schema.parse(effectRecord), effectRecord)
+  expectRejected(schema, { ...effectRecord, key: '' }, 'effect without key')
+  expectRejected(schema, { ...effectRecord, projectId: '' }, 'effect without projectId')
+})
+
+check('v6 exception record parses; bad status rejected', () => {
+  const schema = spec.tables.exceptions.valueSchema
+  assert.deepEqual(schema.parse(exceptionRecord), exceptionRecord)
+  expectRejected(schema, { ...exceptionRecord, status: 'wat' }, 'exception bad status')
+  expectRejected(schema, { ...exceptionRecord, nodeId: '' }, 'exception without nodeId')
 })
 
 check('v5 merge record parses; bad status rejected', () => {

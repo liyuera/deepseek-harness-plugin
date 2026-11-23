@@ -339,6 +339,17 @@ export function changesetView(changeset) {
       })),
       containers: changeset.invalidation?.containers ?? [],
     },
+    ops: (Array.isArray(changeset.ops) ? changeset.ops : []).slice(0, 50).map((op) => {
+      const node = op?.node ?? null
+      return {
+        op: op?.op ?? null,
+        nodeId: op?.nodeId ?? node?.id ?? null,
+        node: node === null || typeof node !== 'object' ? null : { id: node.id ?? null, name: node.name ?? '', kind: node.kind ?? null },
+        patch: op?.patch ?? null,
+      }
+    }),
+    progress: changeset.effect?.progress ?? changeset.progress ?? null,
+    requirementDelta: changeset.requirementDelta ?? null,
     contentHash: changeset.contentHash,
     subjectHash: changeset.subjectHash ?? null,
     decisionId: changeset.decisionId ?? null,

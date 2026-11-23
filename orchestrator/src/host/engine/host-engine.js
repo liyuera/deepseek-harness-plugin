@@ -13,6 +13,8 @@
 import { createAttemptExecutor } from './attempt.js'
 import { createMergeService } from './merge.js'
 import { createQualityGate } from './quality.js'
+import { createEffectLog } from './effects.js'
+import { createExceptionQueue } from './exceptions.js'
 import { createWorkspaceIsolation } from './isolation.js'
 import { createEngineController } from './controller.js'
 import { createGovernor } from './governance.js'
@@ -98,7 +100,9 @@ export function createHostEngine({
     notify: (input) => notifications.notify(input),
   })
 
-  const mergeService = createMergeService({ store, audit, notifications, now })
+  const effectLog = createEffectLog({ store, now })
+  const exceptionQueue = createExceptionQueue({ store, notifications, now })
+  const mergeService = createMergeService({ store, audit, notifications, effectLog, exceptions: exceptionQueue, now })
   const qualityGate = createQualityGate({ store, audit, notifications, now })
   /** 漂移 sweep 节流（tick 2s，每 5s 扫一次即可）。 */
   const mergeSweepAt = new Map()
@@ -236,6 +240,13 @@ export function createHostEngine({
           dedupeKey: `blocked:${nodeId}`,
           message: `节点「${name}」受阻（${code}${tries}）${reason === '' ? '' : `：${reason}`}。修复后可重试（画布「重试」或 orch_retry），或停止项目收口。`,
         }).catch(() => undefined)
+        // S4-③：同步进异常队列（同 node+code 只保留一条 open）。
+        try {
+          await exceptionQueue.recordBlocked({
+            projectId, nodeId, attemptId: result.attemptId ?? null, code, message: reason,
+            attempts: attempts.length,
+          })
+        } catch { /* ignore */ }
       }
     }
     return result

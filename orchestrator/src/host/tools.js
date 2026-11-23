@@ -35,8 +35,11 @@ import { verifyEvidenceChain } from './engine/evidence.js'
 import { replayManifest } from './engine/evidence-replay.js'
 import { computeMetrics } from './engine/metrics.js'
 import { createAuditReviewService } from './engine/audit-review.js'
+import { DEFAULT_AUDIT_ROOT, verifyAuditChain } from './audit-files.js'
 import { computeQualityReport } from './engine/quality.js'
 import { buildSecurityReport } from './engine/security.js'
+import { createEffectLog } from './engine/effects.js'
+import { createExceptionQueue } from './engine/exceptions.js'
 import { taskTreeOf } from './engine/changeset.js'
 import path from 'node:path'
 
@@ -230,14 +233,31 @@ export const TOOL_PARAMETERS = Object.freeze({
       description: '计划关联的需求项（登记到 requirements 表并计入变更集）',
     },
   }, ['projectId', 'nodes']),
+  effect: objectSchema({
+    action: { type: 'string', enum: ['get', 'record', 'list'], description: 'get 幂等检查；record 记录副作用；list 列表' },
+    projectId: { type: 'string', description: '所属项目 id' },
+    nodeId: { type: 'string', description: '关联节点 id（可选）' },
+    key: { type: 'string', description: '幂等键（get/record 必填）' },
+    kind: { type: 'string', enum: ['merge', 'integration', 'migration', 'deploy', 'external', 'other'] },
+    status: { type: 'string', enum: ['started', 'done', 'failed', 'skipped'] },
+    detail: { type: 'object', description: '结构化详情（可选）' },
+  }, ['action', 'projectId']),
+  exception: objectSchema({
+    action: { type: 'string', enum: ['list', 'resolve'], description: 'list 异常队列；resolve 关闭节点 open 异常' },
+    projectId: { type: 'string', description: '所属项目 id' },
+    nodeId: { type: 'string', description: 'resolve/list 过滤的节点 id' },
+    status: { type: 'string', enum: ['open', 'resolved', 'dismissed'], description: 'list 状态过滤' },
+    resolution: { type: 'string', description: 'resolve 说明' },
+  }, ['action', 'projectId']),
   review: objectSchema({
     action: { type: 'string', enum: ['blind', 'list'], description: 'blind 对节点最近 attempt 盲评；list 列出盲评决策' },
     projectId: { type: 'string', description: '所属项目 id' },
     nodeId: { type: 'string', description: 'blind 的节点 id' },
   }, ['action', 'projectId']),
   audit: objectSchema({
-    action: { type: 'string', enum: ['list', 'review'], description: 'list 抽样队列；review 记录复核结论' },
+    action: { type: 'string', enum: ['list', 'review', 'verify-log'], description: 'list 抽样队列；review 记录复核结论；verify-log 校验审计哈希链' },
     projectId: { type: 'string', description: '所属项目 id' },
+    root: { type: 'string', description: 'verify-log 的审计日志根目录（默认 ~/.dsh/orchestrator/logs）' },
     decisionId: { type: 'string', description: 'review 的被审决策 id' },
     verdict: { type: 'string', enum: ['approve', 'reject'], description: '复核结论（reject=误放信号）' },
     reason: { type: 'string', description: '复核理由（≤2000 字）' },
@@ -325,8 +345,10 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   propose: '编排台变更提议：把既有节点的 spec/contract/structure/scope 变更写入 proposals（同 node+类别合并）、返回影响面；人工批准后由宿主执行传播，不直接改节点。',
   submitResult: '编排台节点执行结果：在 task/review 或普通审批节点（gate/human，非系统门禁）会话里提交 claim（status/summary/changedFiles…）。claim 只触达验收流程，不直接写 done；终态由引擎写。',
   retry: '编排台重试：把 blocked 节点解除阻塞回 ready（引擎会重新派发）；非 blocked 节点拒绝。与画布「重试」按钮同义。',
+  effect: '编排台副作用日志（S4）：get 先查幂等键、record 记录迁移/发布/外部调用结果、list 列表；同 project+key 重复 record 不新增行。',
+  exception: '编排台异常队列（S4）：list 按类查看受阻节点（含修复上限）；resolve 人工裁决关闭 open 异常；重试派发时会自动 resolve。',
   review: '编排台盲评审查（S2/S3）：blind 用独立子代理只看节点契约/改动面/checks/证据做盲评（不看开发自述），结论落 blind-review 决策；list 只读。',
-  audit: '编排台抽样审计（S3）：list 返回按风险抽中的决策与复核状态；review 对一条决策记录 human 复核结论（append-only audit-review decision，reject 作为误放信号）。',
+  audit: '编排台审计（S3/S7）：list 返回按风险抽中的决策与复核状态；review 记录 human 复核结论（append-only audit-review decision，reject 作为误放信号）；verify-log 离线校验 agent/engine/ui/human 日志哈希链。',
   security: '编排台安全报告（S7）：危险命令/凭据访问扫描、scope 覆盖、隔离/合并/质量门禁开关、证据篡改/越界统计与建议；只读，不执行命令。',
   quality: '编排台质量报告（S5）：证据覆盖率、失效证据率、抽样误放率、合并集成失败率、审批/重开指标，以及按项目阈值判定的门禁结果；只读。',
   metrics: '编排台度量（S3）：决策/变更集/证据统计、自动审批率、人工介入率、重开成本，以及按风险等级确定性抽样的人工复核清单；只读。',
@@ -351,6 +373,8 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
   const planService = providedPlanService ?? createPlanService({ store })
   const changesetService = providedChangesetService ?? createChangesetService({ store })
   const auditReviewService = providedAuditReviewService ?? createAuditReviewService({ store })
+  const effectLog = createEffectLog({ store })
+  const exceptionQueue = createExceptionQueue({ store })
 
   const requireWorkspace = (workspace) => (
     isPlainObject(workspace) && nonEmptyString(workspace.cwd) ? workspace : null
@@ -630,11 +654,14 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
           : undefined,
       })
       if (transitioned.ok !== true) return fail(transitioned.code ?? 'retry-failed', transitioned.message ?? '重试失败')
+      // S4：人工重试同步关闭该节点 open 异常。
+      const resolved = await exceptionQueue.resolve({ projectId: guard.project.id, nodeId: node.id, resolution: 'manual-retry' })
       return {
         ok: true,
         data: {
           node: transitioned.node,
           previous: { status: 'blocked', blockedReason: node.blockedReason ?? null },
+          resolvedExceptions: resolved.resolved ?? [],
         },
       }
     },
@@ -904,6 +931,69 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
     },
 
     /**
+     * 副作用 effect log（S4）：get 幂等检查 / record 记录 / list 列表。
+     *
+     * @param {{action?: string, projectId?: string, nodeId?: string, key?: string, kind?: string, status?: string, detail?: object}} args
+     * @param {{cwd: string}} workspace
+     */
+    async effect(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const input = isPlainObject(args) ? args : {}
+      const guard = assertProject(input.projectId, current)
+      if (!guard.ok) return guard
+      const action = input.action ?? 'list'
+      if (action === 'get') {
+        if (!nonEmptyString(input.key)) return fail('invalid-arguments', 'get 需要 key')
+        return effectLog.get({ projectId: guard.project.id, key: input.key })
+      }
+      if (action === 'record') {
+        if (!nonEmptyString(input.key)) return fail('invalid-arguments', 'record 需要 key')
+        const saved = await effectLog.record({
+          projectId: guard.project.id,
+          nodeId: nonEmptyString(input.nodeId) ? input.nodeId : null,
+          attemptId: null,
+          key: input.key,
+          kind: input.kind ?? 'other',
+          status: input.status ?? 'done',
+          detail: isPlainObject(input.detail) ? input.detail : null,
+        })
+        if (saved.ok !== true) return saved
+        return { ok: true, data: { effect: saved.effect, created: saved.created === true } }
+      }
+      if (action === 'list') {
+        return { ok: true, data: { effects: effectLog.list({ projectId: guard.project.id, nodeId: input.nodeId }) } }
+      }
+      return fail('invalid-action', `未知 action：${String(action)}`)
+    },
+
+    /**
+     * 异常队列（S4）：list / resolve（人工裁决后关闭 open 异常）。
+     *
+     * @param {{action?: string, projectId?: string, nodeId?: string, status?: string, resolution?: string}} args
+     * @param {{cwd: string}} workspace
+     */
+    async exception(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const input = isPlainObject(args) ? args : {}
+      const guard = assertProject(input.projectId, current)
+      if (!guard.ok) return guard
+      const action = input.action ?? 'list'
+      if (action === 'list') return exceptionQueue.list({ projectId: guard.project.id, status: input.status, nodeId: input.nodeId })
+      if (action === 'resolve') {
+        if (!nonEmptyString(input.nodeId)) return fail('invalid-arguments', 'resolve 需要 nodeId')
+        const resolved = await exceptionQueue.resolve({
+          projectId: guard.project.id,
+          nodeId: input.nodeId,
+          resolution: nonEmptyString(input.resolution) ? input.resolution : 'resolved-by-tool',
+        })
+        return { ok: true, data: resolved }
+      }
+      return fail('invalid-action', `未知 action：${String(action)}`)
+    },
+
+    /**
      * 盲评审查（S2/S3）：blind 对节点最近 attempt 做独立盲评（不看开发自述）；
      * list 列出已记录的 blind-review 决策。
      *
@@ -940,6 +1030,19 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
       const guard = assertProject(input.projectId, current)
       if (!guard.ok) return guard
       const action = input.action ?? 'list'
+      if (action === 'verify-log') {
+        const verified = await verifyAuditChain({ root: input.root ?? DEFAULT_AUDIT_ROOT })
+        return {
+          ok: true,
+          data: {
+            root: input.root ?? DEFAULT_AUDIT_ROOT,
+            ok: verified.ok,
+            files: verified.files,
+            lines: verified.lines,
+            broken: verified.broken.slice(0, 10),
+          },
+        }
+      }
       if (action === 'list') return auditReviewService.list({ projectId: guard.project.id })
       if (action === 'review') {
         return auditReviewService.review({
@@ -972,7 +1075,18 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
         attempts: store.listAttempts(guard.project.id),
         evidence: store.listEvidence(guard.project.id),
         merges: store.listMerges(guard.project.id),
+        decisions: store.listDecisions(guard.project.id),
       })
+      // S7：审计哈希链作为安全清单的动态项（离线校验）。
+      try {
+        const verified = await verifyAuditChain({ root: DEFAULT_AUDIT_ROOT })
+        report.checklist.push({ id: 'audit-hash-chain', ok: verified.ok, detail: `审计链 files=${verified.files} lines=${verified.lines} broken=${verified.broken.length}` })
+        report.checklistOk = report.checklist.every((item) => item.ok === true)
+        report.auditChain = { ok: verified.ok, files: verified.files, lines: verified.lines, broken: verified.broken.slice(0, 5) }
+      } catch {
+        report.checklist.push({ id: 'audit-hash-chain', ok: false, detail: '审计链校验失败' })
+        report.checklistOk = false
+      }
       return { ok: true, data: report }
     },
 
@@ -1164,6 +1278,10 @@ export function makeToolDefinitions({ store, workspaceOf, planService, proposalS
       (args, workspace) => handlers.audit(args, workspace)),
     define('orch_review', TOOL_DESCRIPTIONS.review, TOOL_PARAMETERS.review,
       (args, workspace) => handlers.review(args, workspace)),
+    define('orch_effect', TOOL_DESCRIPTIONS.effect, TOOL_PARAMETERS.effect,
+      (args, workspace) => handlers.effect(args, workspace)),
+    define('orch_exception', TOOL_DESCRIPTIONS.exception, TOOL_PARAMETERS.exception,
+      (args, workspace) => handlers.exception(args, workspace)),
     define('orch_change', TOOL_DESCRIPTIONS.change, TOOL_PARAMETERS.change,
       (args, workspace) => handlers.change(args, workspace)),
   ]

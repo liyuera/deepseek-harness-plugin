@@ -4,7 +4,10 @@ import { createStore } from '../src/host/store.js'
 import { createHub } from '../src/host/pubsub.js'
 import { makeRouteHandlers } from '../src/host/routes.js'
 import { createAuditLog, withAuditStore, boundedDetail } from '../src/host/audit.js'
-import { createFileAudit, projectFolderOf, logTypeOf, dateOf } from '../src/host/audit-files.js'
+import { createFileAudit, projectFolderOf, logTypeOf, dateOf, verifyAuditChain } from '../src/host/audit-files.js'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const fakeDomain = () => {
   const tables = new Map()
@@ -117,4 +120,34 @@ test('routes：命令/画布按钮写入文件审计', async () => {
   const ui = written.find((entry) => entry.action === 'ui:canvas:gridBtn')
   assert.equal(ui.source, 'ui')
   assert.deepEqual(ui.actor, { kind: 'user' })
+})
+
+
+test('S7 审计哈希链：逐条 prevHash/hash 串接；离线可校验；篡改可检出', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'orch-audit-chain-'))
+  try {
+    const fileAudit = createFileAudit({ root, projectNameOf: () => '演示' })
+    const first = await fileAudit.append({ at: 1795190000000, actor: { kind: 'engine' }, action: 'engine:a', source: 'engine', projectId: 'p1' })
+    const second = await fileAudit.append({ at: 1795190001000, actor: { kind: 'engine' }, action: 'engine:b', source: 'engine', projectId: 'p1' })
+    assert.equal(first.ok, true)
+    assert.equal(second.ok, true)
+    const text = await readFile(second.path, 'utf8')
+    const lines = text.split('\n').filter(Boolean).map((line) => JSON.parse(line))
+    assert.equal(lines.length, 2)
+    assert.equal(lines[0].prevHash, '')
+    assert.match(lines[0].hash, /^[0-9a-f]{64}$/)
+    assert.equal(lines[1].prevHash, lines[0].hash)
+    const verified = await verifyAuditChain({ root })
+    assert.equal(verified.ok, true)
+    assert.equal(verified.files, 1)
+    assert.equal(verified.lines, 2)
+    // 篡改中间字段 → hash-mismatch
+    const tampered = { ...lines[0], action: 'engine:tampered' }
+    await writeFile(second.path, `${JSON.stringify(tampered)}\n${JSON.stringify(lines[1])}\n`, 'utf8')
+    const broken = await verifyAuditChain({ root })
+    assert.equal(broken.ok, false)
+    assert.equal(broken.broken[0].reason, 'hash-mismatch')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

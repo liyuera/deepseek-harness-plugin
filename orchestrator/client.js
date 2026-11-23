@@ -187,6 +187,8 @@ window.__ModuleLoader__.load({
       gate: '/api/orchestrator/gate',
       retry: '/api/orchestrator/retry',
       changeset: '/api/orchestrator/changeset',
+      audit: '/api/orchestrator/audit',
+      evidence: '/api/orchestrator/evidence',
       command: '/api/orchestrator/command',
       audit: '/api/orchestrator/audit',
     }
@@ -669,6 +671,15 @@ window.__ModuleLoader__.load({
       "detail.securityUnsafe": "危险检查",
       "detail.securityUnscoped": "未配置 scope",
       "detail.securityAdvice": "建议",
+      "detail.evidenceReplay": "重放",
+      "detail.auditApprove": "复核通过",
+      "detail.auditReject": "标记误放",
+      "detail.qualityMissRate": "漏检率",
+      "detail.qualityImpactRecall": "影响召回率",
+      "detail.qualityConfidence": "自动验收置信度",
+      "detail.versionSnapshot": "版本快照",
+      "detail.changesetOps": "变更 ops",
+      "detail.mergeQueue": "合并队列",
       "detail.auditPending": "抽样待复核",
       "detail.auditReviewed": "已复核",
       "detail.auditBlind": "盲评",
@@ -857,6 +868,15 @@ window.__ModuleLoader__.load({
       "detail.securityUnsafe": "Unsafe checks",
       "detail.securityUnscoped": "Unscoped",
       "detail.securityAdvice": "Recommendations",
+      "detail.evidenceReplay": "Replay",
+      "detail.auditApprove": "Review pass",
+      "detail.auditReject": "Mark misrelease",
+      "detail.qualityMissRate": "Miss rate",
+      "detail.qualityImpactRecall": "Impact recall",
+      "detail.qualityConfidence": "Auto-accept confidence",
+      "detail.versionSnapshot": "Version snapshot",
+      "detail.changesetOps": "Changeset ops",
+      "detail.mergeQueue": "Merge queue",
       "detail.auditPending": "Sampled pending",
       "detail.auditReviewed": "Reviewed",
       "detail.auditBlind": "Blind review",
@@ -2276,7 +2296,10 @@ window.__ModuleLoader__.load({
      *   project?: object|null, plan?: object|null, approvalBusy?: boolean,
      *   onApprovePlan?: Function, onRejectPlan?: Function}} props
      */
-    function NodeDetail({ node, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, versions, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode, onChangesetAction }) {
+    function NodeDetail({ node, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, versions, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode, onChangesetAction, onAuditAction, onEvidenceReplay }) {
+      // S6：版本快照与变更集 diff 展开（只读回看）。
+      const [expandedVersion, setExpandedVersion] = React.useState(null)
+      const [expandedChangeset, setExpandedChangeset] = React.useState(null)
       const model = buildDetailModel(node, { nodes, edges, driverId, execution })
       const nodeProposals = proposals !== null && proposals !== undefined && Array.isArray(proposals.pending)
         ? proposals.pending.filter((item) => item.nodeId === model.id)
@@ -2343,8 +2366,19 @@ window.__ModuleLoader__.load({
         : h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'evidence-chain' },
           h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, t('detail.evidenceChain')),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
-            nodeEvidence.slice(0, 10).map((item) => h('div', { className: 'orch-note', key: `ev-chain:${item.evidenceId}` },
-              `${String(item.evidenceId)} · ${String(item.kind)} · ${item.status === 'valid' ? t('detail.evidenceValid') : (item.status === 'stale' ? t('detail.evidenceStale') : String(item.status))} · ${shortHash(item.contentHash)}${Number.isFinite(item.capturedAt) ? ` · ${formatDetailTimestamp(item.capturedAt) ?? ''}` : ''}${Array.isArray(item.acceptanceIds) && item.acceptanceIds.length > 0 ? ` · ${String(item.acceptanceIds.length)} 验收项` : ''}`))))
+            nodeEvidence.slice(0, 10).map((item) => h('div', {
+              className: 'orch-note',
+              key: `ev-chain:${item.evidenceId}`,
+              style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+            },
+            h('span', null,
+              `${String(item.evidenceId)} · ${String(item.kind)} · ${item.status === 'valid' ? t('detail.evidenceValid') : (item.status === 'stale' ? t('detail.evidenceStale') : String(item.status))} · ${String(item.trustLevel ?? 'E1')} · ${shortHash(item.contentHash)}${Number.isFinite(item.capturedAt) ? ` · ${formatDetailTimestamp(item.capturedAt) ?? ''}` : ''}${Array.isArray(item.acceptanceIds) && item.acceptanceIds.length > 0 ? ` · ${String(item.acceptanceIds.length)} 验收项` : ''}`),
+            h('button', {
+              type: 'button',
+              className: 'orch-btn',
+              'data-orch-act': 'replay-evidence',
+              onClick: () => { if (typeof onEvidenceReplay === 'function') onEvidenceReplay(item.evidenceId) },
+            }, t('detail.evidenceReplay'))))))
       const versionListBlock = (title, items) => (items.length === 0 ? null : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
         h('div', { className: 'orch-subh' }, title),
         items.map((entry, index) => h('div', { className: 'orch-note', key: `${title}:${String(index)}` }, entry))))
@@ -2418,6 +2452,10 @@ window.__ModuleLoader__.load({
           h('div', { className: 'orch-note' },
             `隔离：${securityData.settings?.isolateWorktrees === true ? '开' : '关'} · 合并队列：${securityData.settings?.mergeQueue === true ? '开' : '关'} · 质量门禁：${securityData.settings?.qualityGate === true ? '开' : '关'}`
             + `${securityData.settings?.allowDangerousChecks === true ? ' · 危险命令放行：开' : ''}`),
+          h('div', { className: 'orch-note' }, `安全清单：${securityData.checklistOk === true ? '通过' : '未通过'}`),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+            (Array.isArray(securityData.checklist) ? securityData.checklist : []).map((item) => h('div', { className: 'orch-note', key: `sec-check:${String(item.id)}` },
+              `${item.ok === true ? '✓' : '✗'} ${String(item.id)} · ${String(item.detail ?? '')}`))),
           (Array.isArray(securityData.unsafeChecks) ? securityData.unsafeChecks : []).slice(0, 5).map((item) => h('div', { className: 'orch-note', key: `unsafe:${String(item.checkId ?? '')}:${String(item.nodeId ?? '')}` },
             `${String(item.nodeId ?? '项目级')} · ${String(item.checkId ?? '')} · ${item.blocked === true ? '已拦截' : '警告'} · ${(item.findings ?? []).map((finding) => finding.reason).join('；')}`)),
           (Array.isArray(securityData.recommendations) && securityData.recommendations.length > 0)
@@ -2437,6 +2475,15 @@ window.__ModuleLoader__.load({
             `${t('detail.auditPending')}：${String(auditData.pending ?? 0)} · ${t('detail.auditReviewed')}：${String(auditData.reviewed ?? 0)}`
             + `${(auditData.rejected ?? 0) > 0 ? `（误放 ${String(auditData.rejected)}）` : ''}`),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+            (Array.isArray(auditData.pendingItems) ? auditData.pendingItems : []).map((item) => h('div', {
+              className: 'orch-note',
+              key: `audit-pending:${String(item.decisionId)}`,
+              style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, borderColor: 'var(--orch-amber, #d9a23b)' },
+            },
+            h('span', null, `${String(item.decisionId)} · ${String(item.risk ?? 'low')} · bucket ${String(item.bucket ?? '?')}`),
+            h('span', { style: { display: 'flex', gap: 6 } },
+              h('button', { type: 'button', className: 'orch-btn orch-btn-success', 'data-orch-act': 'approve-audit', onClick: () => { if (typeof onAuditAction === 'function') onAuditAction(item.decisionId, 'approve') } }, t('detail.auditApprove')),
+              h('button', { type: 'button', className: 'orch-btn orch-btn-danger', 'data-orch-act': 'reject-audit', onClick: () => { if (typeof onAuditAction === 'function') onAuditAction(item.decisionId, 'reject') } }, t('detail.auditReject'))))),
             auditReviewRows.map((item) => h('div', { className: 'orch-note', key: `audit-review:${String(item.decisionId)}` },
               `复核 · ${String(item.verdict)} · ${String(item.targetDecisionId ?? '')}${item.reason ? ` · ${String(item.reason).slice(0, 60)}` : ''}`)),
             blindReviewRows.map((item) => h('div', { className: 'orch-note', key: `blind-review:${String(item.decisionId)}` },
@@ -2457,7 +2504,9 @@ window.__ModuleLoader__.load({
             h('div', { className: 'orch-note' }, `门禁：${quality.ok === true ? t('detail.qualityPass') : t('detail.qualityFail')}`),
             h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
               (Array.isArray(quality.gates) ? quality.gates : []).map((gate) => h('div', { className: 'orch-note', key: `quality:${String(gate.id)}` },
-                `${labelOf[gate.id] ?? String(gate.id)}：${pct(gate.actual)} ${gate.ok === true ? '✓' : '✗'}（阈值 ${gate.direction === 'min' ? '≥' : '≤'} ${pct(gate.threshold)}）`))))
+                `${labelOf[gate.id] ?? String(gate.id)}：${pct(gate.actual)} ${gate.ok === true ? '✓' : '✗'}（阈值 ${gate.direction === 'min' ? '≥' : '≤'} ${pct(gate.threshold)}）`))),
+            h('div', { className: 'orch-note' },
+              `${t('detail.qualityMissRate')}：${pct(quality.metrics?.missRate)} · ${t('detail.qualityImpactRecall')}：${pct(quality.metrics?.impactRecall)} · ${t('detail.qualityConfidence')}：${pct(quality.metrics?.autoAcceptanceConfidence)}`))
         })()
         : null
       const versionsBlock = node !== null && node !== undefined && node.kind === 'project' && versionsData !== null
@@ -2477,8 +2526,38 @@ window.__ModuleLoader__.load({
             h('span', { className: 'v' }, versionsData.progress === null || versionsData.progress === undefined
               ? t('detail.unknown')
               : `${String(Math.round((versionsData.progress.ratio ?? 0) * 100))}%${versionsData.progress.legacy === true ? '（按状态）' : ''}${versionsData.progress.staleEvidence > 0 ? ` · ${String(versionsData.progress.staleEvidence)} 条失效证据` : ''}`)),
-          versionListBlock(t('detail.treeVersions'), (versionsData.treeVersions ?? []).map((item) => `v${String(item.version)} · ${shortHash(item.hash)} · ${item.approval === null || item.approval === undefined ? t('detail.unapproved') : t('detail.approved')} · ${String(item.nodeCount ?? '?')} 节点`)),
-          versionListBlock(t('detail.changesets'), (versionsData.changesets ?? []).map((item) => `${String(item.changesetId)} · ${String(item.status)} · v${String(item.baseVersion)}→v${String(item.toVersion)} · ${String(item.counts?.updated ?? 0)} 更新 · 风险 ${String(item.risk?.class ?? 'low')}${typeof item.decisionId === 'string' && item.decisionId !== '' ? ` · ${item.decisionId}` : ''}`)),
+          (versionsData.treeVersions ?? []).length === 0 ? null : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+            h('div', { className: 'orch-subh' }, t('detail.treeVersions')),
+            (versionsData.treeVersions ?? []).map((item) => h('div', { className: 'orch-note', key: `axis:v${String(item.version)}` },
+              h('button', {
+                type: 'button',
+                className: 'orch-btn',
+                'data-orch-act': 'version-snapshot',
+                'aria-expanded': expandedVersion === item.version ? 'true' : 'false',
+                style: { width: '100%', textAlign: 'left' },
+                onClick: () => setExpandedVersion(expandedVersion === item.version ? null : item.version),
+              }, `v${String(item.version)} · ${shortHash(item.hash)} · ${item.approval === null || item.approval === undefined ? t('detail.unapproved') : t('detail.approved')} · ${String(item.nodeCount ?? '?')} 节点`),
+              expandedVersion === item.version
+                ? h('div', { className: 'orch-note', 'data-orch-version-snapshot': String(item.version) },
+                  `${t('detail.versionSnapshot')}：${(Array.isArray(item.nodes) ? item.nodes : []).map((n) => `${String(n.name || n.id)}(${String(n.status ?? '')})`).join('、').slice(0, 300) || '—'}`)
+                : null))),
+          (versionsData.changesets ?? []).length === 0 ? null : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+            h('div', { className: 'orch-subh' }, t('detail.changesets')),
+            (versionsData.changesets ?? []).map((item) => h('div', { className: 'orch-note', key: `cs-axis:${String(item.changesetId)}` },
+              h('button', {
+                type: 'button',
+                className: 'orch-btn',
+                'data-orch-act': 'changeset-diff',
+                'aria-expanded': expandedChangeset === item.changesetId ? 'true' : 'false',
+                style: { width: '100%', textAlign: 'left' },
+                onClick: () => setExpandedChangeset(expandedChangeset === item.changesetId ? null : item.changesetId),
+              }, `${String(item.changesetId)} · ${String(item.status)} · v${String(item.baseVersion)}→v${String(item.toVersion)} · ${String(item.counts?.updated ?? 0)} 更新 · 风险 ${String(item.risk?.class ?? 'low')}`),
+              expandedChangeset === item.changesetId
+                ? h('div', { className: 'orch-note', 'data-orch-changeset-diff': String(item.changesetId) },
+                  `${t('detail.changesetOps')}：${(Array.isArray(item.ops) ? item.ops : []).map((op) => `${String(op.op)} ${String(op.nodeId ?? '')}`).join('、') || '—'}`
+                  + `${item.progress !== null && item.progress !== undefined ? ` · 进度 ${String(Math.round((item.progress.before ?? 0) * 100))}%→${String(Math.round((item.progress.after ?? 0) * 100))}%` : ''}`
+                  + `${Array.isArray(item.invalidation?.stale) && item.invalidation.stale.length > 0 ? ` · 需重开 ${String(item.invalidation.stale.length)}` : ''}`)
+                : null))),
           versionListBlock(t('detail.decisions'), (versionsData.decisions ?? []).map((item) => `${String(item.decisionId)} · ${String(item.verdict)} · ${String(item.approver?.kind ?? '?')} · ${String(item.status)}${typeof item.consumedBy === 'string' && item.consumedBy !== '' ? ` · ${item.consumedBy}` : ''}`)),
           versionListBlock(t('detail.requirementsList'), (versionsData.requirements ?? []).map((item) => `${String(item.requirementId)} · ${String(item.status)} · ${String(item.statement).slice(0, 60)} · ${String((item.nodes ?? []).length)} 节点`)))
         : null
@@ -2640,7 +2719,7 @@ window.__ModuleLoader__.load({
         projectChatSessionId,
         target, nativeTarget, opening, error,
         sessions: sessionsService, SessionProvider, renderFactorySlot, panelRef,
-        onSetTab, onCollapse, onOpenChat, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode, onChangesetAction,
+        onSetTab, onCollapse, onOpenChat, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode, onChangesetAction, onAuditAction, onEvidenceReplay,
       } = props
       const noSelection = panel.selectedNodeId === null
       const meta = selectedNode === null ? DEFAULT_KIND_META : kindMeta(selectedNode.kind)
@@ -2844,7 +2923,7 @@ window.__ModuleLoader__.load({
           role: 'tabpanel',
           id: 'orch-tabpanel-detail',
           'aria-labelledby': 'orch-tab-detail',
-        }, h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, versions, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode, onChangesetAction }))
+        }, h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, versions, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode, onChangesetAction, onAuditAction, onEvidenceReplay }))
         : null
 
       return h('section', {
@@ -6227,7 +6306,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         h('div', { className: 'orch-head-actions' },
           inProject
             ? h('span', { className: 'orch-head-counts' },
-              `${nodeCounts.nodes} ${t('hub.nodes')} · ${nodeCounts.done} ${t('hub.done')}`)
+              `${nodeCounts.nodes} ${t('hub.nodes')} · ${nodeCounts.done} ${t('hub.done')}${nodeCounts.mergeQueue > 0 ? ` · ${t('detail.mergeQueue')} ${String(nodeCounts.mergeQueue)}` : ''}`)
             : h('button', {
               type: 'button',
               className: 'orch-btn orch-btn-primary',
@@ -6957,6 +7036,38 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         showToast(decision === 'approve' ? '变更集已批准并应用（树版本 +1，受影响节点标 stale）' : '变更集已驳回')
       }, [data.project, silentRefresh, showToast])
 
+      /** S5：抽样复核（approve=复核通过，reject=误放）。 */
+      const runAuditAction = React.useCallback(async (decisionId, verdict) => {
+        const project = data.project
+        if (project === null || typeof decisionId !== 'string') return
+        const body = await postJson(API.audit, {
+          action: 'review',
+          projectId: project.id,
+          decisionId,
+          verdict,
+          ...(verdict === 'reject' ? { reason: 'UI 标记误放' } : { reason: 'UI 复核通过' }),
+        })
+        if (body.ok !== true) {
+          showToast(errorText(body))
+          return
+        }
+        await silentRefresh()
+        showToast(verdict === 'reject' ? '已记录抽样误放（reject）' : '抽样复核通过')
+      }, [data.project, silentRefresh, showToast])
+
+      /** S6：证据重放（只读校验记录哈希/命令哈希/验收项/依赖锁）。 */
+      const runEvidenceReplay = React.useCallback(async (evidenceId) => {
+        const project = data.project
+        if (project === null || typeof evidenceId !== 'string') return
+        const body = await postJson(API.evidence, { action: 'replay', projectId: project.id, evidenceId })
+        if (body.ok !== true) {
+          showToast(errorText(body))
+          return
+        }
+        const replay = body.data?.replay
+        showToast(replay?.ok === true ? `证据重放一致（${evidenceId}）` : `证据重放不一致：${String((replay?.mismatches ?? []).join(', ') || '未知')}`)
+      }, [data.project, showToast])
+
       /** P4-05：影响门禁决策（批准 → 分支解阻并 stale 重排）。 */
       const runGateAction = React.useCallback(async (gateId, action) => {
         const project = data.project
@@ -7240,6 +7351,10 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
       const nodes = data.nodes
       const inOverview = data.view === 'overview'
       const counts = data.project === null ? null : countsOfNodes(data.nodes)
+      if (counts !== null) {
+        const merges = data.versions !== null && data.versions !== undefined && Array.isArray(data.versions.merges) ? data.versions.merges : []
+        counts.mergeQueue = merges.filter((item) => item.status === 'queued' || item.status === 'merging').length
+      }
       // 有节点才挂载 shadow 画布；项目加载中 / 无节点显示空态（画布骨架不挂载）。
       // fixture（显式调试开关下的 `orchestratorDebug.perf`）不依赖真实项目数据；有画布数据就挂载。
       const canvasReady = !inOverview && (data.phase === 'ready' || fixture !== null) && canvasNodes.length > 0
@@ -7387,6 +7502,8 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             onGateAction: (gateId, action) => { void runGateAction(gateId, action) },
             onRetryNode: (nodeId) => { void runRetryNode(nodeId) },
             onChangesetAction: (changesetId, decision) => { void runChangesetAction(changesetId, decision) },
+            onAuditAction: (decisionId, verdict) => { void runAuditAction(decisionId, verdict) },
+            onEvidenceReplay: (evidenceId) => { void runEvidenceReplay(evidenceId) },
             target: selectedTarget,
             nativeTarget: selectedNativeTarget,
             opening: selectedOpening ? panel.selectedNodeId : null,

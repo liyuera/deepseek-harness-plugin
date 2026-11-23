@@ -50,16 +50,17 @@ import {
 export const DOMAIN_NAME = 'orchestrator'
 /** P4-02：v3 = 影响传播的 proposals 表（P3-01 的 v2 已含 attempts/notifications）。
  *  S1：v4 = 需求/变更集/树版本/证据/决策五张表（旧表结构不变）。
- *  S4：v5 = 验收锁 acceptance_locks + 合并记录 merges。 */
-export const DOMAIN_VERSION = 5
-/** v1–v4 记录必须仍可打开；新表由 backend 初始化为空。 */
-export const COMPATIBLE_VERSIONS = Object.freeze([1, 2, 3, 4])
+ *  S4：v5 = 验收锁 acceptance_locks + 合并记录 merges。
+ *  S4/S7：v6 = 副作用效果表 effects + 异常队列 exceptions。 */
+export const DOMAIN_VERSION = 6
+/** v1–v5 记录必须仍可打开；新表由 backend 初始化为空。 */
+export const COMPATIBLE_VERSIONS = Object.freeze([1, 2, 3, 4, 5])
 
 /** Declared table names, in declaration order. */
 export const TABLE_NAMES = Object.freeze([
   'projects', 'nodes', 'edges', 'attempts', 'notifications', 'proposals',
   'requirements', 'changesets', 'tree_versions', 'evidence', 'decisions',
-  'acceptance_locks', 'merges', 'meta',
+  'acceptance_locks', 'merges', 'effects', 'exceptions', 'meta',
 ])
 
 const EDGE_TYPES = Object.freeze(['depends', 'informs', 'blocks', 'verifies', 'consumes'])
@@ -323,6 +324,25 @@ export function buildValueSchemas({ z } = {}) {
       createdAt: z.number(),
       updatedAt: z.number().optional(),
     }),
+    // v6/S4：副作用 effect log（键 `${projectId}/${effectId}`）。
+    effectValueSchema: z.looseObject({
+      effectId: z.string().min(1),
+      projectId: z.string().min(1),
+      key: z.string().min(1),
+      kind: z.enum(['merge', 'integration', 'migration', 'deploy', 'external', 'other']).optional(),
+      status: z.enum(['started', 'done', 'failed', 'skipped']).optional(),
+      createdAt: z.number(),
+    }),
+    // v6/S4：异常队列（键 `${projectId}/${exceptionId}`）。
+    exceptionValueSchema: z.looseObject({
+      exceptionId: z.string().min(1),
+      projectId: z.string().min(1),
+      nodeId: z.string().min(1),
+      class: z.string().min(1),
+      code: z.string().min(1),
+      status: z.enum(['open', 'resolved', 'dismissed']),
+      createdAt: z.number(),
+    }),
     // v5/S4：合并记录（键 `${projectId}/${mergeId}`）。
     mergeValueSchema: z.looseObject({
       mergeId: z.string().min(1),
@@ -392,6 +412,8 @@ export function buildDomainSpec({ z, defineDomain, schemas } = {}) {
       decisions: { valueSchema: built.decisionValueSchema },
       acceptance_locks: { valueSchema: built.acceptanceLockValueSchema },
       merges: { valueSchema: built.mergeValueSchema },
+      effects: { valueSchema: built.effectValueSchema },
+      exceptions: { valueSchema: built.exceptionValueSchema },
       meta: { valueSchema: built.metaValueSchema },
     },
   })

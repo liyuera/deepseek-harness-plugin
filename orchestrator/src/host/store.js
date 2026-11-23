@@ -5,7 +5,9 @@ import {
   CHANGESET_SCHEMA,
   DECISION_SCHEMA,
   EDGE_SCHEMA,
+  EFFECT_SCHEMA,
   EVIDENCE_SCHEMA,
+  EXCEPTION_SCHEMA,
   MERGE_SCHEMA,
   NODE_SCHEMA,
   NOTIFICATION_SCHEMA,
@@ -84,6 +86,9 @@ export function createStore(domain, options = {}) {
   // v5/S4：验收锁与合并记录。
   const acceptanceLocks = domain.table('acceptance_locks')
   const merges = domain.table('merges')
+  // v6/S4：副作用日志与异常队列。
+  const effects = domain.table('effects')
+  const exceptions = domain.table('exceptions')
   // meta 表在真实 storageDomain 里可能尚未注册（table('meta') 会 throw）。
   // write:seq 只是观测用序号：meta 不可用则整体跳过，store 其余功能不受影响。
   let meta = null
@@ -174,6 +179,21 @@ export function createStore(domain, options = {}) {
     .filter((record) => record.projectId === projectId)
     .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.mergeId.localeCompare(b.mergeId))
   const getMerge = (projectId, mergeId) => merges.get(nodeKey(projectId, mergeId))
+  const listEffects = (projectId, nodeId) => rows(effects)
+    .map(([, value]) => value)
+    .filter((record) => record.projectId === projectId && (nodeId === undefined || nodeId === null || record.nodeId === nodeId))
+    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
+  const getEffect = (projectId, effectId) => effects.get(nodeKey(projectId, effectId))
+  const findEffect = (projectId, key) => listEffects(projectId).find((record) => record.key === key)
+  const listExceptions = (projectId, filter = {}) => rows(exceptions)
+    .map(([, value]) => value)
+    .filter((record) => record.projectId === projectId
+      && (filter.status === undefined || record.status === filter.status)
+      && (filter.nodeId === undefined || record.nodeId === filter.nodeId))
+    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
+  const getException = (projectId, exceptionId) => exceptions.get(nodeKey(projectId, exceptionId))
+  const findOpenException = (projectId, nodeId, code) => listExceptions(projectId, { status: 'open' })
+    .find((record) => record.nodeId === nodeId && record.code === code)
 
   const bumpWriteSeq = async () => {
     if (meta === null) return
@@ -405,6 +425,8 @@ export function createStore(domain, options = {}) {
       const decisionKeys = projectRecordKeys(decisions)
       const lockKeys = projectRecordKeys(acceptanceLocks)
       const mergeKeys = projectRecordKeys(merges)
+      const effectKeys = projectRecordKeys(effects)
+      const exceptionKeys = projectRecordKeys(exceptions)
       try {
         for (const key of nodeKeys) await nodes.delete(key)
         for (const key of edgeKeys) await edges.delete(key)
@@ -418,6 +440,8 @@ export function createStore(domain, options = {}) {
         for (const key of decisionKeys) await decisions.delete(key)
         for (const key of lockKeys) await acceptanceLocks.delete(key)
         for (const key of mergeKeys) await merges.delete(key)
+        for (const key of effectKeys) await effects.delete(key)
+        for (const key of exceptionKeys) await exceptions.delete(key)
         await projects.delete(projectId)
       } catch (error) {
         return storageFailed(error)
@@ -691,6 +715,57 @@ export function createStore(domain, options = {}) {
   // 只追加——树版本同 version 不同 hash 拒绝；证据/决策同 id 只允许生命周期字段变化，
   // 内容哈希不同即拒绝。证据追加时自动补 prevHash 与单调 createdAt，保证链顺序可校验。
   // -------------------------------------------------------------------------
+
+  async function putEffect(input) {
+    const parsed = EFFECT_SCHEMA.parse(input)
+    if (!parsed.ok) return parsed
+    return withWrite(async () => {
+      if (getProject(parsed.value.projectId) === undefined) {
+        return fail('unknown-project', `项目不存在：${parsed.value.projectId}`)
+      }
+      const key = nodeKey(parsed.value.projectId, parsed.value.effectId)
+      const existing = effects.get(key)
+      const next = existing === undefined
+        ? parsed.value
+        : { ...existing, ...parsed.value, createdAt: existing.createdAt, updatedAt: Date.now() }
+      try {
+        await effects.put(key, next)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, effect: next, created: existing === undefined }
+    })
+  }
+
+  async function putException(input) {
+    const parsed = EXCEPTION_SCHEMA.parse(input)
+    if (!parsed.ok) return parsed
+    return withWrite(async () => {
+      if (getProject(parsed.value.projectId) === undefined) {
+        return fail('unknown-project', `项目不存在：${parsed.value.projectId}`)
+      }
+      const key = nodeKey(parsed.value.projectId, parsed.value.exceptionId)
+      const existing = exceptions.get(key)
+      const next = existing === undefined
+        ? parsed.value
+        : {
+          ...existing,
+          ...parsed.value,
+          createdAt: existing.createdAt,
+          attempts: Math.max(existing.attempts ?? 0, parsed.value.attempts ?? 0),
+          resolvedAt: parsed.value.resolvedAt ?? existing.resolvedAt,
+          resolution: parsed.value.resolution ?? existing.resolution,
+        }
+      try {
+        await exceptions.put(key, next)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, exception: next, created: existing === undefined }
+    })
+  }
 
   async function putAcceptanceLock(input) {
     const parsed = ACCEPTANCE_LOCK_SCHEMA.parse(input)
@@ -1059,6 +1134,8 @@ export function createStore(domain, options = {}) {
     putDecision, getDecision, listDecisions,
     putAcceptanceLock, getAcceptanceLock, listAcceptanceLocks,
     putMerge, getMerge, listMerges,
+    putEffect, getEffect, listEffects, findEffect,
+    putException, getException, listExceptions, findOpenException,
     transition,
     health: () => ({
       openedAt,
@@ -1074,6 +1151,8 @@ export function createStore(domain, options = {}) {
       decisions: rows(decisions).length,
       acceptanceLocks: rows(acceptanceLocks).length,
       merges: rows(merges).length,
+      effects: rows(effects).length,
+      exceptions: rows(exceptions).length,
     }),
   }
 }

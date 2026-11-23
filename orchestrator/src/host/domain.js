@@ -1066,3 +1066,76 @@ export const MERGE_SCHEMA = {
   },
 }
 
+// ===========================================================================
+// v6/S4-S7：副作用 effect log（幂等键）与异常队列
+// ===========================================================================
+
+/** 副作用日志：迁移/发布/外部调用等不可回滚步骤，按 key 幂等。 */
+export const EFFECT_SCHEMA = {
+  parse(value) {
+    if (!isObject(value)) return fail('invalid-effect', 'effect 必须是对象')
+    if (!nonEmpty(value.projectId)) return fail('invalid-effect', 'projectId 必填')
+    if (!nonEmpty(value.key)) return fail('invalid-effect', 'effect key 必填')
+    return {
+      ok: true,
+      value: {
+        effectId: nonEmpty(value.effectId) ? value.effectId : `eff-${sha256Fallback(`${value.projectId}:${value.key}`)}`,
+        projectId: value.projectId,
+        nodeId: nonEmpty(value.nodeId) ? value.nodeId : null,
+        attemptId: nonEmpty(value.attemptId) ? value.attemptId : null,
+        key: value.key,
+        kind: ['merge', 'integration', 'migration', 'deploy', 'external', 'other'].includes(value.kind) ? value.kind : 'other',
+        status: ['started', 'done', 'failed', 'skipped'].includes(value.status) ? value.status : 'started',
+        detail: isObject(value.detail) ? value.detail : null,
+        createdAt: Number.isFinite(value.createdAt) ? value.createdAt : Date.now(),
+        updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : Date.now(),
+      },
+    }
+  },
+}
+
+/** 异常队列：失败/受阻节点按类聚合，人工可批量处理；不卡调度、不烧预算。 */
+export const EXCEPTION_CLASSES = Object.freeze(['env', 'dependency', 'acceptance', 'ambiguity', 'scope-conflict', 'budget', 'merge-conflict', 'integration-failed', 'unsafe-check', 'other'])
+export const EXCEPTION_SCHEMA = {
+  parse(value) {
+    if (!isObject(value)) return fail('invalid-exception', 'exception 必须是对象')
+    if (!nonEmpty(value.projectId)) return fail('invalid-exception', 'projectId 必填')
+    if (!nonEmpty(value.nodeId)) return fail('invalid-exception', 'nodeId 必填')
+    if (!nonEmpty(value.code)) return fail('invalid-exception', 'code 必填')
+    const code = value.code
+    const klass = EXCEPTION_CLASSES.includes(value.class)
+      ? value.class
+      : (['scope-violation', 'merge-conflict'].includes(code) ? 'scope-conflict'
+        : (['checks-failed', 'acceptance-tampered', 'bad-output'].includes(code) ? 'acceptance'
+          : (['budget-exhausted'].includes(code) ? 'budget'
+            : (['unsafe-check'].includes(code) ? 'unsafe-check'
+              : (['integration-failed'].includes(code) ? 'integration-failed' : 'other')))))
+    return {
+      ok: true,
+      value: {
+        exceptionId: nonEmpty(value.exceptionId) ? value.exceptionId : `exc-${value.nodeId}-${code}`,
+        projectId: value.projectId,
+        nodeId: value.nodeId,
+        attemptId: nonEmpty(value.attemptId) ? value.attemptId : null,
+        class: klass,
+        code,
+        status: ['open', 'resolved', 'dismissed'].includes(value.status) ? value.status : 'open',
+        message: typeof value.message === 'string' ? value.message.slice(0, 2000) : '',
+        attempts: Number.isInteger(value.attempts) && value.attempts >= 0 ? value.attempts : 0,
+        createdAt: Number.isFinite(value.createdAt) ? value.createdAt : Date.now(),
+        resolvedAt: Number.isFinite(value.resolvedAt) ? value.resolvedAt : null,
+        resolution: nonEmpty(value.resolution) ? value.resolution : null,
+      },
+    }
+  },
+}
+
+/** effect 键兜底哈希（domain.js 无 crypto 依赖，用简单稳定散列；仅用于默认 id）。 */
+function sha256Fallback(input) {
+  let hash = 0
+  for (let index = 0; index < input.length; index += 1) {
+    hash = ((hash << 5) - hash + input.charCodeAt(index)) | 0
+  }
+  return Math.abs(hash).toString(16).padStart(8, '0')
+}
+

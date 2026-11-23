@@ -125,7 +125,7 @@ test('tool definitions resolve the workspace from exec.agent and reject unknown 
       return typeof cwd === 'string' && cwd !== '' ? { cwd, sessionId: agent.id } : undefined
     },
   })
-  assert.deepEqual(definitions.map((definition) => definition.name).sort(), ['orch_audit', 'orch_change', 'orch_evidence', 'orch_impact', 'orch_metrics', 'orch_node', 'orch_plan', 'orch_project', 'orch_propose', 'orch_quality', 'orch_require', 'orch_retry', 'orch_review', 'orch_scan', 'orch_security', 'orch_status', 'orch_submit_result'])
+  assert.deepEqual(definitions.map((definition) => definition.name).sort(), ['orch_audit', 'orch_change', 'orch_effect', 'orch_evidence', 'orch_exception', 'orch_impact', 'orch_metrics', 'orch_node', 'orch_plan', 'orch_project', 'orch_propose', 'orch_quality', 'orch_require', 'orch_retry', 'orch_review', 'orch_scan', 'orch_security', 'orch_status', 'orch_submit_result'])
   for (const definition of definitions) {
     assert.equal(definition.parameters.additionalProperties, false)
     assert.equal(typeof definition.execute, 'function')

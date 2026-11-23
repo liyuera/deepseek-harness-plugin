@@ -53,6 +53,7 @@ import { changesetView, taskTreeOf } from './engine/changeset.js'
 import { computeProgress } from './engine/traceability.js'
 import { computeQualityReport } from './engine/quality.js'
 import { computeAuditMetrics } from './engine/metrics.js'
+import { replayManifest } from './engine/evidence-replay.js'
 import { buildSecurityReport } from './engine/security.js'
 
 import { buildPlanDraftPrompt } from './plan-prompt.js'
@@ -233,6 +234,7 @@ export function makeRouteHandlers({
   propagationService,
   gateService,
   changesetService,
+  auditReviewService,
   pubsub,
   audit,
 } = {}) {
@@ -338,6 +340,9 @@ export function makeRouteHandlers({
       approval: item.approval ?? null,
       nodeCount: item.nodeCount ?? null,
       leafCount: item.leafCount ?? null,
+      nodes: (Array.isArray(item.snapshot?.nodes) ? item.snapshot.nodes : []).slice(0, 200).map((node) => ({
+        id: node.id, name: node.name ?? '', kind: node.kind ?? null, status: node.status ?? null,
+      })),
       createdAt: item.createdAt,
     }))
     const currentVersion = treeVersions.find((item) => item.version === project.planVersion) ?? treeVersions[0] ?? null
@@ -376,6 +381,11 @@ export function makeRouteHandlers({
       capturedAt: item.capturedAt ?? null,
       producer: item.producer ?? null,
       staleReason: item.staleReason ?? null,
+      envLock: item.envLock ?? null,
+      trustLevel: item.envLock !== null && item.envLock !== undefined
+        ? (item.envLock.depsHash !== undefined && item.envLock.depsHash !== null ? 'E3' : 'E2')
+        : 'E1',
+      replayable: true,
     }))
     // S4：合并记录与验收锁（最近记录；UI 只读展示）。
     const merges = (callStore('listMerges', projectId) ?? []).slice(-12).reverse().map((item) => ({
@@ -420,6 +430,7 @@ export function makeRouteHandlers({
       attempts: callStore('listAttempts', projectId) ?? [],
       evidence: callStore('listEvidence', projectId) ?? [],
       merges: callStore('listMerges', projectId) ?? [],
+      decisions: callStore('listDecisions', projectId) ?? [],
     })
     const quality = computeQualityReport({
       project,
@@ -800,6 +811,63 @@ export function makeRouteHandlers({
         return staticError(400, 'invalid-action', '未知 action')
       } catch {
         return staticError(500, 'internal-error', '变更集动作失败')
+      }
+    },
+
+    /**
+     * 抽样审计复核（S5/S3）：POST { action:'review', projectId, decisionId, verdict, reason? }。
+     *
+     * @param {{sessionId?: string, body?: object}} input
+     */
+    async audit({ sessionId, body } = {}) {
+      const payload = isPlainObject(body) ? body : {}
+      const owned = globalProject(payload.projectId)
+      if (owned.error !== undefined) return owned.error
+      if (auditReviewService === undefined || auditReviewService === null || typeof auditReviewService.review !== 'function') {
+        return staticError(500, 'audit-service-unavailable', '审计服务不可用')
+      }
+      const action = typeof payload.action === 'string' ? payload.action : 'review'
+      if (action !== 'review') return staticError(400, 'invalid-action', '未知 action')
+      const decisionId = typeof payload.decisionId === 'string' && payload.decisionId !== '' ? payload.decisionId : ''
+      if (decisionId === '') return staticError(400, 'invalid-arguments', 'decisionId 必填')
+      const verdict = payload.verdict === 'reject' ? 'reject' : 'approve'
+      const actor = { kind: 'user', id: typeof sessionId === 'string' && sessionId !== '' ? sessionId : 'ui-auditor' }
+      try {
+        const reviewed = await auditReviewService.review({
+          projectId: owned.project.id,
+          decisionId,
+          verdict,
+          reason: typeof payload.reason === 'string' ? payload.reason : '',
+          actor,
+        })
+        if (reviewed.ok !== true) return json(409, { ok: false, code: reviewed.code ?? 'review-failed', message: reviewed.message ?? '复核失败' })
+        return ok(reviewed.data)
+      } catch {
+        return staticError(500, 'internal-error', '审计复核失败')
+      }
+    },
+
+    /**
+     * 证据只读操作（S2/S6）：POST { action:'replay', projectId, evidenceId }。
+     *
+     * @param {{body?: object}} input
+     */
+    async evidence({ body } = {}) {
+      const payload = isPlainObject(body) ? body : {}
+      const owned = globalProject(payload.projectId)
+      if (owned.error !== undefined) return owned.error
+      const action = typeof payload.action === 'string' ? payload.action : 'replay'
+      if (action !== 'replay') return staticError(400, 'invalid-action', '未知 action')
+      const evidenceId = typeof payload.evidenceId === 'string' && payload.evidenceId !== '' ? payload.evidenceId : ''
+      if (evidenceId === '') return staticError(400, 'invalid-arguments', 'evidenceId 必填')
+      const evidence = store.getEvidence(owned.project.id, evidenceId)
+      if (evidence === undefined) return staticError(404, 'unknown-evidence', '证据不存在')
+      const node = store.getNode(owned.project.id, evidence.nodeId)
+      try {
+        const replay = replayManifest({ evidence, node: node ?? null, cwd: owned.project.cwd })
+        return ok({ replay, evidence: { evidenceId: evidence.evidenceId, nodeId: evidence.nodeId, status: evidence.status, contentHash: evidence.contentHash } })
+      } catch {
+        return staticError(500, 'internal-error', '证据重放失败')
       }
     },
 
@@ -1194,6 +1262,8 @@ export function makeRouteHandlers({
       gate: raw.gate ?? api.gate,
       retry: raw.retry ?? api.retry,
       changeset: raw.changeset ?? api.changeset,
+      audit: raw.audit ?? api.audit,
+      evidence: raw.evidence ?? api.evidence,
     }
     const payload = isPlainObject(body.payload) ? body.payload : {}
     // 画布人工按钮：只记日志（不改变宿主状态）。
@@ -1436,6 +1506,8 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
     ['/api/orchestrator/gate', ['POST'], 'gate'],
     ['/api/orchestrator/retry', ['POST'], 'retry'],
     ['/api/orchestrator/changeset', ['POST'], 'changeset'],
+    ['/api/orchestrator/audit', ['POST'], 'audit'],
+    ['/api/orchestrator/evidence', ['POST'], 'evidence'],
     ['/api/orchestrator/subscribe', ['GET'], 'subscribe'],
     ['/api/orchestrator/command', ['POST'], 'command'],
   ]

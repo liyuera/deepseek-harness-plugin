@@ -8,17 +8,17 @@ DSH 的「编码长任务编排」可视化面：左栏一级面板「编排台�
 
 ## 当前状态（2026-11-23）
 
-S1–S7 主线已实现并真机验证（领域 **v5**，`npm test` **607/607**，schema 校验 **24/24**）：
+S1–S7 按 spec §11 全量表验收通过（领域 **v6**，`npm test` **611/611**，schema 校验 **26/26**，审计链校验通过）：
 
 | 阶段 | 交付 | 真机证据 |
 | --- | --- | --- |
 | S1 | 版本化任务树 + 变更集 + 需求追踪 + 失效传播 | 树哈希稳定、变更集 apply 推进 planVersion、stale/证据失效 |
 | S2 | 证据链 + 只读验收 + 失效入口 | 内容寻址证据、`orch_evidence replay`、篡改检测 |
 | S3 | 策略分级审批 + 双人复核 + 抽样审计 + 盲评 + 度量 | critical 1/2 票→2 票、audit review 误放、子代理盲评 |
-| S4 | 合并队列（延迟/拓扑排序）+ 集成检查 + 验收锁 + 漂移重验 | 改文件 6s 内 `stale(merged-drift)` 自动重验、合并记录/锁 UI |
-| S5 | 质量门禁 + 质量报告 | 门禁失败自动 paused、另一项目 quality-gate-passed 自动 done |
-| S6 | 总览汇总条 + 质量徽标 + 审计复核段 | 总览显示 16 项目/8 运行/1 完成/1 暂停/1 质量失败/5 待人工 |
-| S7 | 危险命令硬拦截 + 通知脱敏 + 安全报告 | `cat ~/.ssh/id_rsa` 节点 blocked(unsafe-check)、0 attempt |
+| S4 | 合并队列（延迟/拓扑排序）+ 集成检查 + 验收锁 + 漂移重验 + **异常队列/effect log** | 并行冲突→merge-conflict→异常队列→重试→applied 闭环真机；改文件 6s 内 `stale(merged-drift)` 自动重验 |
+| S5 | 质量门禁 + 完整度量（漏检/影响召回/自动验收置信）+ 抽样复核 UI/回写 | 门禁失败自动 paused、另一项目自动 done；指标在详情可见；audit review UI 回写 |
+| S6 | 总览汇总条 + 质量徽标 + 审计复核 + **版本轴/快照、变更集 diff、证据重放、合并队列指示** | 详情区块真机走查；总览 16 项目/8 运行/1 完成/1 暂停/1 质量失败/5 待人工 |
+| S7 | 危险命令硬拦截 + 通知脱敏 + 安全报告/清单 + **审计哈希链** | `cat ~/.ssh/id_rsa` 节点 blocked(unsafe-check)、0 attempt；审计链 80 文件/23734 行 0 broken |
 
 逐阶段证据、关键文件与提交见 [`VERIFICATION.md`](VERIFICATION.md)；**验收结论见 [`ACCEPTANCE-S1-S7.md`](ACCEPTANCE-S1-S7.md)**（S1–S3 通过，S4–S7 有条件通过，偏差 D1–D5）；设计/计划文档在 `../docs/superpowers/`。
 
@@ -64,7 +64,7 @@ dsh plugin --profile desktop add link:/Users/liyu/Documents/www/DeepSeek/deepsee
 - **全局项目总览（P2.5）**：`GET /api/orchestrator/projects` 读所有项目与工作区；按工作区分组、项目卡显示节点/完成/待人工统计；新建项目显式选 workspace cwd；进入项目不需要 session，项目读写也不再按 on-screen 会话的 workspace 过滤。空项目提供「生成计划」：为项目创建/复用一个**项目主控会话**（cwd-only 独立 Session，cwd=项目目录，显式 pin workspace-write；不加入 workspace 会话列表）。点击「开始规划」后留在画布：画布立即绘制并选中项目节点，悬浮窗「对话」内嵌该项目主控会话；项目节点打开的对话就是主控对话，其余节点仍是子代理会话。审批仍回编排台。空项目（无计划）不显示悬浮窗与 FAB。
 - **原生 Chat 悬浮面板**：404px、right16/top70/bottom16；「对话」tab 体是 `sessions.retain(SubagentAddress)` + `SessionProvider` + `renderFactorySlot('conversation.content', {variant:'embedded'})` 的 **100% 宿主 Chat**（消息列表/composer/停止/Markdown/工具卡片都由 DSH 渲染，插件不自绘）；「详情」tab 是本节点只读详情；选中 `sys:plan-approval-v*` 时展示 **P2 计划审批面**（checks / scope / 首波 / 预算 + 批准/驳回）。
 - **节点会话**：选中节点后「对话」/双击 → `POST /api/orchestrator/session/open` 懒创建；宿主用 `subagents.startActivation` 建 `workspace-write` 子会话并显式 pin 沙箱，`chatSessionId/chatParentSessionId/chatSandboxPinned` 落库复用。收起面板 → FAB（`data-orch-panel` 保持 mounted，不 release）；关闭/离开面板才 release。
-- **工具面**：`orch_project`（create/list/open）、`orch_node`（create/update/delete；既有节点的结构/范围/human-only 字段 → `needs-human`）、`orch_status`（紧凑树）、`orch_scan`（工作区画像）、`orch_plan`（v0.5 计划提交）、`orch_submit_result`（P3-07：claim，只绑定当前 attempt、不直接写 done）、`orch_impact`（P4-03：只读影响面预演）、`orch_propose`（P4-03：写提议 + 返回 blastRadius）。全部按调用会话 cwd 校验归属；`chat*` 会话字段只允许 session/open 服务写；终态只能引擎写、既有节点结构/契约变更只能提议。S2–S7 增加 `orch_require`/`orch_change`/`orch_metrics`/`orch_audit`/`orch_review`/`orch_quality`/`orch_security`。
+- **工具面**：`orch_project`（create/list/open）、`orch_node`（create/update/delete；既有节点的结构/范围/human-only 字段 → `needs-human`）、`orch_status`（紧凑树）、`orch_scan`（工作区画像）、`orch_plan`（v0.5 计划提交）、`orch_submit_result`（P3-07：claim，只绑定当前 attempt、不直接写 done）、`orch_impact`（P4-03：只读影响面预演）、`orch_propose`（P4-03：写提议 + 返回 blastRadius）。全部按调用会话 cwd 校验归属；`chat*` 会话字段只允许 session/open 服务写；终态只能引擎写、既有节点结构/契约变更只能提议。S2–S7 增加 `orch_require`/`orch_change`/`orch_metrics`/`orch_audit`/`orch_review`/`orch_quality`/`orch_security`；S4 增加 `orch_effect`/`orch_exception`。
 - **P2 计划闭环**：`orch_plan` 先跑 V1–V21 子集校验（kind/cat/父子/scope/验收/边/环/上限）；校验失败**不写任何节点**。通过后 planVersion+1、节点落为 draft、项目 `awaiting-approval`，并生成 `sys:plan-approval-vN`（awaiting-human，画布会强提醒）。人工在详情 tab 批准 → 全部非系统叶子 `ready`、项目 `running`、写 `approvedPlanVersion`；驳回 → 门禁 `cancelled`、项目回 `planning`。
 - **DX/AX/i18n**：`window.orchestratorUI`（0.5.0，见下；`getSurface().depthGuides === false`、`getReminders()`）；画布 shadow DOM 内 `role=tree/treeitem`、roving tabindex、方向键导航、aria-live、边 `aria-hidden`；面板 tabs `tablist/tab/tabpanel` 键盘可达；`locale.register('orchestrator', {zh,en})`，语言切换画布/详情同步。
 
@@ -93,7 +93,7 @@ orchestrator/
     store.js               storageDomain 适配 + 写队列 + 项目/节点/边 CRUD（唯一 writer）
     tools.js               orch_project / orch_node / orch_status
     plan.js                P2 计划服务：工作区勘察、计划校验/落库、审批状态机
-    routes.js              connection.fetch 八条 exact 路由：全局项目/状态/新建 + 节点 + 审批 + 节点会话 driver/open + 规划会话 draft
+    routes.js              connection.fetch **19 条** exact 路由（全局项目/状态/新建/命令/订阅 + 节点/变更集/审计/证据 + 门禁/影响/重试 + 会话 driver/open/ensure + 规划 draft）
     sessions.js            节点会话创建/复用 + workspace-write pin + chatSessionId 落库
     driver.js              全局节点对话的 driver 解析/创建（节点对话兜底；P3 会切到项目主控会话）
     project-agent.js       每项目主控 Session：cwd-only、sandbox pin、persist plannerSessionId
@@ -118,7 +118,7 @@ orchestrator/
 - **重试工具（P6-08）**：`orch_retry({projectId,nodeId,reason?})` 把 `blocked` 节点解除阻塞回 `ready`（与画布「重试」同义），agent 可自行修复后继续，不必等人工点 UI。
 - **容量口径（P6-10）**：调度容量只统计叶子节点；P6-05 之后容器会聚合成 `running`，但它们不派发、也不占 worker 名额。
 - **订阅发布（P6-01）**：读走 `GET /api/orchestrator/subscribe`（SSE，`hello → projects → state`，写操作触发 `project-dirty/projects-dirty` 后服务端合并重建快照再推 `state/projects`）；写走 `POST /api/orchestrator/command`（`{clientId, commandId, type, payload}`），结果经同一订阅连接以 `command-result` 回传。客户端不再轮询（原 2s/10s 轮询已移除）；仅在订阅不可用/断线时降级为一次性 GET 快照。订阅生命周期由 `psConnect/psClose` 管理，连接断开自动重连。
-- **存储域**：`orchestrator` **v5**（`compatibleVersions:[1,2,3,4]`，旧文件兼容打开、下次写入升 stamp），表 `projects`/`nodes`/`edges`/`attempts`/`notifications`/`proposals`/`requirements`/`changesets`/`tree_versions`/`evidence`/`decisions`/`acceptance_locks`/`merges`/`meta`（keys 见 `domain-schema.js`），单文件全量重写，写队列串行化；`acceptance_locks` 键 `${projectId}/${nodeId}`、`merges` 键 `${projectId}/${mergeId}`。
+- **存储域**：`orchestrator` **v6**（`compatibleVersions:[1,2,3,4,5]`，旧文件兼容打开、下次写入升 stamp），表 `projects`/`nodes`/`edges`/`attempts`/`notifications`/`proposals`/`requirements`/`changesets`/`tree_versions`/`evidence`/`decisions`/`acceptance_locks`/`merges`/`effects`/`exceptions`/`meta`（keys 见 `domain-schema.js`），单文件全量重写，写队列串行化；`effects` 键 `${projectId}/${effectId}`、`exceptions` 键 `${projectId}/${exceptionId}`。
 - **状态机（P3-02）**：`src/host/engine/state.js` 定义 `draft/ready/queued/running/verifying/awaiting-human/blocked/done/failed/cancelled/stale` 与事件迁移表；`store.transition()` 在写队列内做「迁移表 + `expectedStatus/expectedVersion/attemptId` 三键 CAS」，迟到事件返回 `late` 不写节点、重复对账返回 `noop`、非法迁移返回 `invalid-transition`。画布把 `queued` 映射为 ready 档、`verifying` 映射为 running 档。
 - **安全边界**：所有 host 读写走官方 `connection.fetch`（`/api` 前缀，宿主 carrier 已完成 cookie/Host/Origin/peer 校验）。P2.5 起项目/节点/审批是全局面，不再按请求方 session 的 workspace 过滤；`session/open` 仍要求 live driver 且其 `header.cwd` 等于项目 cwd；`session/ensure` 只接受项目 cwd 并只返回 driver id。错误文案静态化；节点会话创建后显式 pin `workspace-write`。
 - **调试面**：正式 DX 是 `window.orchestratorUI`（0.5.0）——`state/getPanel/getSurface/getReminders/getNodes/getNodeState/getSelected/getView/measure` 与 `openPanel/minimizePanel/closeOverlay/backToConversation/select/clearSelection/fit/focus/initialView/theme`；不含会话 id、不写 console。P0/U5 的 `window.__orchP1`/`__orchP0`/`__orchU5` 与 `orch_p0_probe`、`/orchestrator-p0/*` 已删除。
