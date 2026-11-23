@@ -36,13 +36,14 @@ import { replayManifest } from './engine/evidence-replay.js'
 import { computeMetrics } from './engine/metrics.js'
 import { createAuditReviewService } from './engine/audit-review.js'
 import { computeQualityReport } from './engine/quality.js'
+import { buildSecurityReport } from './engine/security.js'
 import { taskTreeOf } from './engine/changeset.js'
 import path from 'node:path'
 
 const NODE_KIND_NAMES = [...NODE_KINDS]
 const NODE_STATUS_NAMES = [...NODE_STATUSES]
 /** 既有节点上只能走 orch_propose + 人工审批的字段（spec §9.4 / V20）。 */
-const HUMAN_ONLY_FIELDS = Object.freeze(['parentId', 'kind', 'scope', 'executor', 'system'])
+const HUMAN_ONLY_FIELDS = Object.freeze(['parentId', 'kind', 'scope', 'executor', 'system', 'checks'])
 /** proposal.patch 的大小上限（有界入库）。 */
 const PATCH_MAX_BYTES = 16 * 1024
 
@@ -91,6 +92,18 @@ const nodeInputSchema = objectSchema({
   acceptanceItems: { type: 'array', items: { type: 'object' }, description: '带 id/权重的验收项（可选）' },
   requirementIds: { type: 'array', items: { type: 'string' }, description: '关联需求 id（可选）' },
   scope: { type: 'array', items: { type: 'string' }, description: '涉及文件/范围' },
+  checks: {
+    type: 'array',
+    items: objectSchema({
+      id: { type: 'string' },
+      name: { type: 'string' },
+      command: { type: 'string' },
+      kind: { type: 'string' },
+      expectedExit: { type: 'number' },
+      timeoutMs: { type: 'number' },
+    }),
+    description: '确定性检查（命令/期望退出码）',
+  },
   system: { type: 'boolean', description: '是否系统节点' },
   collapsed: { type: 'boolean', description: '画布折叠状态' },
   order: { type: 'number', description: '同级排序' },
@@ -156,6 +169,7 @@ export const TOOL_PARAMETERS = Object.freeze({
       mergeQueue: { type: 'boolean', description: '开启延迟合并队列：验收通过先入队，由引擎合并并跑集成检查后再落 done' },
       integrationChecks: { type: 'array', items: { type: 'string' }, description: '项目级集成检查命令（合并后执行，≤10 条）' },
       qualityGate: { type: 'boolean', description: '开启质量门禁：叶子全部 done 后评估，通过 done / 失败 paused' },
+      allowDangerousChecks: { type: 'boolean', description: '放行危险 checks（默认 false；不建议，仅紧急排障）' },
       qualityThresholds: {
         type: 'object',
         description: '质量阈值（0–1）：minEvidenceCoverage/maxStaleEvidenceRate/maxAuditRejectRate/maxIntegrationFailureRate',
@@ -228,6 +242,9 @@ export const TOOL_PARAMETERS = Object.freeze({
     verdict: { type: 'string', enum: ['approve', 'reject'], description: '复核结论（reject=误放信号）' },
     reason: { type: 'string', description: '复核理由（≤2000 字）' },
   }, ['action', 'projectId']),
+  security: objectSchema({
+    projectId: { type: 'string', description: '所属项目 id' },
+  }, ['projectId']),
   quality: objectSchema({
     projectId: { type: 'string', description: '所属项目 id' },
   }, ['projectId']),
@@ -310,6 +327,7 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   retry: '编排台重试：把 blocked 节点解除阻塞回 ready（引擎会重新派发）；非 blocked 节点拒绝。与画布「重试」按钮同义。',
   review: '编排台盲评审查（S2/S3）：blind 用独立子代理只看节点契约/改动面/checks/证据做盲评（不看开发自述），结论落 blind-review 决策；list 只读。',
   audit: '编排台抽样审计（S3）：list 返回按风险抽中的决策与复核状态；review 对一条决策记录 human 复核结论（append-only audit-review decision，reject 作为误放信号）。',
+  security: '编排台安全报告（S7）：危险命令/凭据访问扫描、scope 覆盖、隔离/合并/质量门禁开关、证据篡改/越界统计与建议；只读，不执行命令。',
   quality: '编排台质量报告（S5）：证据覆盖率、失效证据率、抽样误放率、合并集成失败率、审批/重开指标，以及按项目阈值判定的门禁结果；只读。',
   metrics: '编排台度量（S3）：决策/变更集/证据统计、自动审批率、人工介入率、重开成本，以及按风险等级确定性抽样的人工复核清单；只读。',
   evidence: '编排台证据（S2）：list 列出项目的可复现证据（内容哈希/环境锁/命令哈希/验收项）并校验哈希链；verify 只校验链；replay 复核单条证据（记录哈希/命令哈希/验收项/依赖锁）与当前状态是否一致。',
@@ -413,7 +431,7 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
         const raw = isPlainObject(input.settings) ? input.settings : null
         if (raw === null) return fail('invalid-arguments', 'update 需要 settings 对象')
         const patch = {}
-        const unknown = Object.keys(raw).filter((key) => !['isolateWorktrees', 'maxWorkers', 'mergeQueue', 'integrationChecks', 'qualityGate', 'qualityThresholds'].includes(key))
+        const unknown = Object.keys(raw).filter((key) => !['isolateWorktrees', 'maxWorkers', 'mergeQueue', 'integrationChecks', 'qualityGate', 'qualityThresholds', 'allowDangerousChecks'].includes(key))
         if (unknown.length > 0) return fail('invalid-arguments', `未知设置项：${unknown.join(', ')}`)
         if (raw.isolateWorktrees !== undefined) {
           if (typeof raw.isolateWorktrees !== 'boolean') return fail('invalid-arguments', 'isolateWorktrees 必须是布尔值')
@@ -437,6 +455,10 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
             return fail('invalid-arguments', 'integrationChecks 每条必须是非空字符串（≤500 字）')
           }
           patch.integrationChecks = raw.integrationChecks.map((item) => item.trim())
+        }
+        if (raw.allowDangerousChecks !== undefined) {
+          if (typeof raw.allowDangerousChecks !== 'boolean') return fail('invalid-arguments', 'allowDangerousChecks 必须是布尔值')
+          patch.allowDangerousChecks = raw.allowDangerousChecks
         }
         if (raw.qualityGate !== undefined) {
           if (typeof raw.qualityGate !== 'boolean') return fail('invalid-arguments', 'qualityGate 必须是布尔值')
@@ -932,6 +954,29 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
     },
 
     /**
+     * 安全报告（S7）：危险命令/凭据访问、scope 覆盖、隔离/合并开关、证据篡改与越界统计；
+     * 只读，不执行任何命令。
+     *
+     * @param {{projectId?: string}} args
+     * @param {{cwd: string, sessionId?: string}} workspace
+     */
+    async security(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const input = isPlainObject(args) ? args : {}
+      const guard = assertProject(input.projectId, current)
+      if (!guard.ok) return guard
+      const report = buildSecurityReport({
+        project: guard.project,
+        nodes: store.listNodes(guard.project.id),
+        attempts: store.listAttempts(guard.project.id),
+        evidence: store.listEvidence(guard.project.id),
+        merges: store.listMerges(guard.project.id),
+      })
+      return { ok: true, data: report }
+    },
+
+    /**
      * 质量报告（S5）：证据覆盖率/失效证据率/误放率/集成失败率 + 门禁判定；只读。
      *
      * @param {{projectId?: string}} args
@@ -1113,6 +1158,8 @@ export function makeToolDefinitions({ store, workspaceOf, planService, proposalS
       (args, workspace) => handlers.metrics(args, workspace)),
     define('orch_quality', TOOL_DESCRIPTIONS.quality, TOOL_PARAMETERS.quality,
       (args, workspace) => handlers.quality(args, workspace)),
+    define('orch_security', TOOL_DESCRIPTIONS.security, TOOL_PARAMETERS.security,
+      (args, workspace) => handlers.security(args, workspace)),
     define('orch_audit', TOOL_DESCRIPTIONS.audit, TOOL_PARAMETERS.audit,
       (args, workspace) => handlers.audit(args, workspace)),
     define('orch_review', TOOL_DESCRIPTIONS.review, TOOL_PARAMETERS.review,

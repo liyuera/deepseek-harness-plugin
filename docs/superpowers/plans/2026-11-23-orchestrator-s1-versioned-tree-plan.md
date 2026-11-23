@@ -50,6 +50,14 @@
 - `versions` 增加 `audit`（抽样队列统计）/`auditReviews`/`blindReviews`；项目详情「审计与复核」段展示待复核数、已复核/误放、复核决策与盲评结论。
 - 真机：总览汇总条显示 `16 项目 · 运行中 8 · 已完成 1 · 已暂停 1 · 质量未通过 1 · 待人工 5`；卡片徽标与 S5 门禁状态一致。
 
+## S7 进展（2026-11-23，安全隔离）
+
+- `engine/security.js`：15 类危险命令模式（凭据/私钥读取、删根、格式化、提权、远端脚本、强推、删库、反弹 shell 等）+ 敏感 token 脱敏 + 项目安全报告。
+- 执行前硬拦截：attempt 开始先 `assessNodeSecurity`，命中 high/critical → 节点 `blocked(unsafe-check)`，**不创建会话、不跑命令、不产生 attempt**；隔离副本也不会准备。项目级集成检查同样过扫描（merge 队列里 blocked(unsafe-check)）。
+- 通知脱敏：`notifications` 写 outbox 前统一 `redactSecrets`（AWS/GitHub/OpenAI token、私钥块、Authorization、password/secret 赋值）。
+- `orch_security` 只读报告 + 项目详情「安全策略」段；`settings.allowDangerousChecks` 显式放行（默认 false）。
+- 真机：在「策略审批验证二」建含 `cat ~/.ssh/id_rsa` 检查的 ready 节点 → 5s 内 `blocked(unsafe-check)`、attempts=0、通知 2 条；`orch_security` 返回 riskLevel=critical、unsafeChecks=1（ssh-key-read）、建议 3 条。
+
 ## 任务
 
 | ID | 交付 | 文件 | 验收 |

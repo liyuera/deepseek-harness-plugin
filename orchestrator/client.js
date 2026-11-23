@@ -663,6 +663,12 @@ window.__ModuleLoader__.load({
       "detail.qualityPass": "通过",
       "detail.qualityFail": "未通过",
       "detail.audit": "审计与复核",
+      "detail.security": "安全策略",
+      "detail.securityRisk": "风险等级",
+      "detail.securityScope": "scope 覆盖",
+      "detail.securityUnsafe": "危险检查",
+      "detail.securityUnscoped": "未配置 scope",
+      "detail.securityAdvice": "建议",
       "detail.auditPending": "抽样待复核",
       "detail.auditReviewed": "已复核",
       "detail.auditBlind": "盲评",
@@ -845,6 +851,12 @@ window.__ModuleLoader__.load({
       "detail.qualityPass": "passed",
       "detail.qualityFail": "failed",
       "detail.audit": "Audit & reviews",
+      "detail.security": "Security",
+      "detail.securityRisk": "Risk level",
+      "detail.securityScope": "Scope coverage",
+      "detail.securityUnsafe": "Unsafe checks",
+      "detail.securityUnscoped": "Unscoped",
+      "detail.securityAdvice": "Recommendations",
       "detail.auditPending": "Sampled pending",
       "detail.auditReviewed": "Reviewed",
       "detail.auditBlind": "Blind review",
@@ -2390,6 +2402,30 @@ window.__ModuleLoader__.load({
               `${String(item.nodeId)} · ${String((item.files ?? []).length)} 文件 · tree v${String(item.treeVersion ?? '?')}`
               + `${Number.isFinite(item.updatedAt) ? ` · ${formatDetailTimestamp(item.updatedAt) ?? ''}` : ''}`))))
         : null
+      const securityData = versionsData !== null && versionsData !== undefined ? versionsData.security : null
+      const securityBlock = node !== null && node !== undefined && node.kind === 'project' && securityData !== null && securityData !== undefined
+        ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'security' },
+          h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, t('detail.security')),
+          h('div', { className: 'orch-kv' },
+            h('span', { className: 'k' }, t('detail.securityRisk')),
+            h('span', { className: 'v' }, String(securityData.riskLevel ?? 'low')),
+            h('span', { className: 'k' }, t('detail.securityScope')),
+            h('span', { className: 'v' }, `${String(Math.round((Number(securityData.scopeCoverage) || 0) * 100))}%`),
+            h('span', { className: 'k' }, t('detail.securityUnsafe')),
+            h('span', { className: 'v' }, String((securityData.unsafeChecks ?? []).length)),
+            h('span', { className: 'k' }, t('detail.securityUnscoped')),
+            h('span', { className: 'v' }, String((securityData.unscopedWritable ?? []).length))),
+          h('div', { className: 'orch-note' },
+            `隔离：${securityData.settings?.isolateWorktrees === true ? '开' : '关'} · 合并队列：${securityData.settings?.mergeQueue === true ? '开' : '关'} · 质量门禁：${securityData.settings?.qualityGate === true ? '开' : '关'}`
+            + `${securityData.settings?.allowDangerousChecks === true ? ' · 危险命令放行：开' : ''}`),
+          (Array.isArray(securityData.unsafeChecks) ? securityData.unsafeChecks : []).slice(0, 5).map((item) => h('div', { className: 'orch-note', key: `unsafe:${String(item.checkId ?? '')}:${String(item.nodeId ?? '')}` },
+            `${String(item.nodeId ?? '项目级')} · ${String(item.checkId ?? '')} · ${item.blocked === true ? '已拦截' : '警告'} · ${(item.findings ?? []).map((finding) => finding.reason).join('；')}`)),
+          (Array.isArray(securityData.recommendations) && securityData.recommendations.length > 0)
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+              h('div', { className: 'orch-subh' }, t('detail.securityAdvice')),
+              securityData.recommendations.map((text, index) => h('div', { className: 'orch-note', key: `sec-advice:${String(index)}` }, text)))
+            : null)
+        : null
       const auditData = versionsData !== null && versionsData !== undefined ? versionsData.audit : null
       const auditReviewRows = versionsData !== null && versionsData !== undefined && Array.isArray(versionsData.auditReviews) ? versionsData.auditReviews : []
       const blindReviewRows = versionsData !== null && versionsData !== undefined && Array.isArray(versionsData.blindReviews) ? versionsData.blindReviews : []
@@ -2578,6 +2614,7 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'orch-btn orch-btn-danger', 'data-orch-act': 'reject-gate', onClick: () => { if (typeof onGateAction === 'function') onGateAction(model.id, 'reject') } }, '驳回')))
         : null,
       versionsBlock,
+      securityBlock,
       auditBlock,
       qualityBlock,
       mergesBlock,

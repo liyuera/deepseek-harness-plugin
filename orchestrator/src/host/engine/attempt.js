@@ -29,6 +29,7 @@ import { baseline, compare } from './baseline.js'
 import { compileScope } from './glob.js'
 import { runChecks } from './checks.js'
 import { recordAttemptEvidence } from './evidence-collector.js'
+import { assessNodeSecurity } from './security.js'
 import { validateClaim } from './claim.js'
 import { buildApprovalPrompt, buildAttemptPrompt, buildContinuationPrompt } from './prompt.js'
 import { MAX_ATTEMPTS, decideRetry } from './retry.js'
@@ -96,6 +97,49 @@ export function createAttemptExecutor({
       .reduce((max, attempt) => Math.max(max, attempt.attemptNo), 0) + 1
     const attemptId = createAttemptId()
     const startedAt = now()
+
+    // S7：安全边界——含危险命令的 checks 默认拒绝执行（blocked(unsafe-check)），
+    // 避免把凭据读取/销毁/提权等命令交给 worker 执行。项目可显式 allowDangerousChecks 放行。
+    const security = assessNodeSecurity({ project, node })
+    if (security.ok !== true) {
+      await store.transition(project.id, nodeId, { to: 'running', event: 'start', expectedStatus: 'queued' })
+      await store.transition(project.id, nodeId, {
+        to: 'blocked',
+        event: 'block',
+        reason: { code: 'unsafe-check', message: security.message },
+      })
+      if (typeof store.putNotification === 'function') {
+        try {
+          await store.putNotification({
+            projectId: project.id,
+            nodeId,
+            kind: 'node-blocked',
+            dedupeKey: `unsafe:${nodeId}`,
+            message: `节点「${node.name ?? nodeId}」包含危险命令，已拒绝执行：${security.message}`,
+          })
+        } catch { /* ignore */ }
+      }
+      if (audit !== null && audit !== undefined && typeof audit.record === 'function') {
+        try {
+          await audit.record({
+            source: 'engine',
+            actor: { kind: 'engine', id: 'security-guard' },
+            action: 'security:unsafe-check-blocked',
+            projectId: project.id,
+            target: { kind: 'node', nodeId },
+            detail: { blocked: security.blocked, findings: security.findings },
+          })
+        } catch { /* ignore */ }
+      }
+      return {
+        ok: false,
+        status: 'blocked',
+        code: 'unsafe-check',
+        message: security.message,
+        attemptId: null,
+        attemptNo,
+      }
+    }
 
     // P6-16：可写节点在隔离副本里执行（settings.isolateWorktrees）。准备失败则降级为
     // 共享工作区执行（记录 isolationFallback 证据），不阻塞主流程。

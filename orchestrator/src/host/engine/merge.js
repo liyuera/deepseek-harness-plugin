@@ -16,6 +16,7 @@ import { invalidateEvidenceFor } from './evidence-invalidation.js'
 import { evaluateAcceptance, DEFAULT_THRESHOLD } from './acceptance.js'
 import { runChecks } from './checks.js'
 import { computeWaves } from './scheduler.js'
+import { scanChecks } from './security.js'
 import { recordAttemptEvidence } from './evidence-collector.js'
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024
@@ -352,6 +353,19 @@ export function createMergeService({ store, audit, notifications, now = Date.now
       const checkResult = await runChecks(nodeChecks, { cwd: project.cwd, changedFiles: merged.files })
       const acceptance = evaluateAcceptance({ checks: nodeChecks, results: checkResult.results, threshold })
       const integrationList = integrationChecksOf(project)
+      // S7：项目级集成检查同样过安全扫描（危险命令拒绝执行）。
+      const integrationScan = scanChecks(integrationList, {
+        allowDangerous: isRecord(project.settings) && project.settings.allowDangerousChecks === true,
+      })
+      if (integrationScan.ok !== true) {
+        const message = `集成检查包含危险命令，拒绝执行：${integrationScan.blocked.slice(0, 3).join(', ')}`
+        await store.transition(projectId, node.id, { to: 'blocked', event: 'fail', reason: { code: 'unsafe-check', message } })
+        await store.putMerge({ ...item, status: 'failed', integration: { code: 'unsafe-check', projectChecks: integrationList.length }, finishedAt: timestamp() })
+        await notify({ projectId, nodeId: node.id, kind: 'node-blocked', dedupeKey: `blocked:${node.id}`, message: `节点「${node.name ?? node.id}」${message}` })
+        await discard()
+        results.push({ mergeId: item.mergeId, nodeId: node.id, status: 'failed', code: 'unsafe-check' })
+        continue
+      }
       const integrationResult = await runChecks(integrationList, { cwd: project.cwd, changedFiles: merged.files })
       if (acceptance.ok !== true || integrationResult.ok !== true) {
         const code = integrationResult.ok !== true ? 'integration-failed' : 'checks-failed'

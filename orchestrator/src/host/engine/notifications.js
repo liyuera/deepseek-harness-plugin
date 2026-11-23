@@ -7,11 +7,22 @@
  * 宿主侧（P3-13）把 `followup` 接到 `agent.followup` / `subagents.sendMessage`。
  */
 
+import { redactSecrets } from './security.js'
+
 /** 每项目每分钟 followup 上限（spec §8.8）。 */
 export const FOLLOWUP_RATE_PER_MINUTE = 2
 const MINUTE_MS = 60_000
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+const redact = (text) => {
+  if (typeof text !== 'string' || text === '') return text
+  try {
+    // 延迟 require 避免循环依赖（security.js 不依赖 notifications）。
+    return redactSecrets(text)
+  } catch {
+    return text
+  }
+}
 
 /**
  * @param {object} deps
@@ -43,7 +54,7 @@ export function createNotificationService({ store, now = Date.now, followup, rat
       const existing = typeof store.getNotification === 'function'
         ? store.getNotification(projectId, dedupeKey)
         : undefined
-      const saved = await store.putNotification({ projectId, nodeId, kind, message, dedupeKey })
+      const saved = await store.putNotification({ projectId, nodeId, kind, message: redact(message), dedupeKey })
       if (saved.ok !== true) return saved
       return { ok: true, notification: saved.notification, duplicate: existing !== undefined }
     },

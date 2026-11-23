@@ -53,6 +53,7 @@ import { changesetView, taskTreeOf } from './engine/changeset.js'
 import { computeProgress } from './engine/traceability.js'
 import { computeQualityReport } from './engine/quality.js'
 import { computeAuditMetrics } from './engine/metrics.js'
+import { buildSecurityReport } from './engine/security.js'
 
 import { buildPlanDraftPrompt } from './plan-prompt.js'
 
@@ -413,6 +414,13 @@ export function makeRouteHandlers({
       reason: typeof item.reason === 'string' ? item.reason : '',
       createdAt: item.createdAt ?? null,
     }))
+    const security = buildSecurityReport({
+      project,
+      nodes,
+      attempts: callStore('listAttempts', projectId) ?? [],
+      evidence: callStore('listEvidence', projectId) ?? [],
+      merges: callStore('listMerges', projectId) ?? [],
+    })
     const quality = computeQualityReport({
       project,
       nodes,
@@ -447,6 +455,7 @@ export function makeRouteHandlers({
       audit,
       auditReviews,
       blindReviews,
+      security,
       progress: projectProgressOf(project),
     }
   }

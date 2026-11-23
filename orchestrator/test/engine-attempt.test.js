@@ -810,3 +810,21 @@ test('P6-17：审批通过/驳回写审计（含审批员会话 id）', async ()
   assert.equal(rejectEntry.result.ok, false)
   assert.equal(rejectEntry.detail.code, 'gate-rejected')
 })
+
+
+test('S7：危险 checks → blocked(unsafe-check)，不创建任何会话', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({
+    cwd,
+    checks: [{ id: 'c1', name: '读私钥', command: 'cat ~/.ssh/id_rsa', kind: 'cmd' }],
+  })
+  const { executor, calls } = executorFor(store)
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver' })
+  assert.equal(result.code, 'unsafe-check')
+  assert.equal(result.status, 'blocked')
+  assert.equal(calls.ensure, 0)
+  const node = store.getNode('p1', 't1')
+  assert.equal(node.status, 'blocked')
+  assert.equal(node.blockedReason.code, 'unsafe-check')
+  assert.equal(store.listAttempts('p1', 't1').length, 0)
+})
