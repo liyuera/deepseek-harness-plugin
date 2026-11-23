@@ -19,7 +19,9 @@ import { NODE_SCHEMA, REQUIREMENT_SCHEMA, validatePlan } from './domain.js'
 import { buildChangeset, markChangesetApplied, markChangesetClosed, subjectOfChangeset, taskTreeOf } from './engine/changeset.js'
 import { checksHashOf, treeHashOf } from './engine/tree-version.js'
 import { invalidateEvidenceFor } from './engine/evidence-invalidation.js'
-import { subjectHashOf } from './engine/decision.js'
+import { consumeDecision, issueDecision, revokeDecision, subjectHashOf } from './engine/decision.js'
+import { evaluatePolicy, POLICY_ID, POLICY_VERSION } from './engine/policy.js'
+import { budgetLimits } from './engine/budget.js'
 
 export const PLAN_GATE_PREFIX = 'sys:plan-approval-v'
 
@@ -369,7 +371,7 @@ export function createPlanService({ store } = {}) {
     }
   }
 
-  async function approvePlan({ projectId, expectedVersion, note, by } = {}) {
+  async function approvePlan({ projectId, expectedVersion, note, by, approverSessionId } = {}) {
     const project = store.getProject(projectId)
     if (project === undefined) return fail('unknown-project', '项目不存在')
     if (project.status !== 'awaiting-approval') return fail('not-awaiting-approval', '项目不在等待审批状态')
@@ -387,6 +389,78 @@ export function createPlanService({ store } = {}) {
       }
     }
     const pendingChangeset = latestPendingChangeset(projectId, project.planVersion)
+    // S3：策略引擎先判；agent 审批员只能批准 approve 的计划，escalate 必须升级人工。
+    const author = { kind: 'agent', id: project.plannerSessionId ?? 'planner' }
+    const approverId = by === 'agent' ? (approverSessionId ?? 'plan-approver') : (approverSessionId ?? 'human')
+    const approvalTree = taskTree(projectId)
+    const approvalRequirements = typeof store.listRequirements === 'function' ? store.listRequirements(projectId) : []
+    const evaluation = evaluatePolicy({
+      tree: approvalTree,
+      requirements: approvalRequirements,
+      author,
+      approverId,
+      budget: { maxTokens: budgetLimits(project).tokens },
+    })
+    if (evaluation.verdict === 'reject') {
+      return fail('policy-reject', `策略拒绝计划：${evaluation.reasons.join('；') || '硬规则未通过'}`, { policy: evaluation })
+    }
+    if (by === 'agent' && evaluation.verdict === 'escalate') {
+      // 记录一条 escalate 决策（审计/过期），等人工在 UI/审批通道裁决。
+      let escalationDecision = null
+      if (pendingChangeset !== null) {
+        const issued = issueDecision({
+          projectId,
+          kind: 'plan',
+          subject: subjectOfChangeset(pendingChangeset),
+          verdict: 'escalate',
+          risk: evaluation.risk,
+          policy: evaluation.policy,
+          approver: { kind: 'policy', id: 'orchestrator-policy-engine', label: '策略引擎' },
+          author,
+          reason: evaluation.reasons.join('；') || `风险等级 ${evaluation.risk.class}`,
+          now: Date.now(),
+        })
+        if (issued.ok) {
+          const saved = await store.putDecision(issued.decision)
+          if (saved.ok) escalationDecision = saved.decision
+        }
+      }
+      return {
+        ok: false,
+        code: 'needs-human',
+        message: `策略判定需人工审批：${evaluation.reasons.join('；') || `风险 ${evaluation.risk.class}`}`,
+        policy: evaluation,
+        ...(escalationDecision !== null ? { decisionId: escalationDecision.decisionId } : {}),
+      }
+    }
+    // 审批决策绑定 subjectHash（树版本/变更集/checks），执行前可复核。
+    let decisionRecord = null
+    if (pendingChangeset !== null) {
+      const issued = issueDecision({
+        projectId,
+        kind: 'plan',
+        subject: subjectOfChangeset(pendingChangeset),
+        verdict: 'approve',
+        risk: evaluation.risk,
+        policy: evaluation.policy,
+        approver: by === 'agent'
+          ? { kind: 'agent', id: approverId, label: '计划审批员' }
+          : { kind: 'human', id: approverId, label: '人工审批' },
+        author,
+        reason: typeof note === 'string' ? note.slice(0, 2000) : '',
+        now: Date.now(),
+      })
+      if (!issued.ok) return fail(issued.code ?? 'decision-failed', issued.message ?? '审批决策生成失败')
+      const savedDecision = await store.putDecision(issued.decision)
+      if (!savedDecision.ok) return fail(savedDecision.code ?? 'storage-failed', '审批决策写入失败')
+      decisionRecord = savedDecision.decision
+      // 人工/agent 已给出结论：撤销同一 subject 的旧 escalate 决策。
+      for (const old of store.listDecisions(projectId, { status: 'active' })) {
+        if (old.kind !== 'plan' || old.verdict !== 'escalate') continue
+        if (old.subjectHash !== decisionRecord.subjectHash) continue
+        await store.putDecision(revokeDecision(old, { supersededBy: decisionRecord.decisionId }))
+      }
+    }
     const nodes = listPlanNodes(projectId)
     // 批准后整张已批准树的 draft 都置 ready：容器也必须是 ready，否则 §8.1 的
     // 「祖先链没有 draft」会挡住全部叶子（引擎只对叶子派发，容器 ready 不派发）。
@@ -407,10 +481,13 @@ export function createPlanService({ store } = {}) {
         effect: { treeVersion: project.planVersion, staleNodes: [], deferred: [], evidenceInvalidated: [], source: 'plan-approval' },
         now: Date.now(),
       })
-      const savedChangeset = await store.putChangeset(applied)
+      const savedChangeset = await store.putChangeset({ ...applied, decisionId: decisionRecord?.decisionId ?? applied.decisionId })
       if (!savedChangeset.ok) return fail(savedChangeset.code ?? 'storage-failed', '变更集状态写入失败')
       if (boundTreeVersion !== undefined) {
-        const bound = await store.putTreeVersion({ ...boundTreeVersion, approval: { decisionId: null, contentHash: subjectHash } })
+        const bound = await store.putTreeVersion({
+          ...boundTreeVersion,
+          approval: { decisionId: decisionRecord?.decisionId ?? null, contentHash: subjectHash },
+        })
         if (!bound.ok) return fail(bound.code ?? 'storage-failed', '树版本审批绑定写入失败')
       }
     }
@@ -422,6 +499,7 @@ export function createPlanService({ store } = {}) {
       by: approvedBy,
       note: typeof note === 'string' ? note.slice(0, 500) : '',
       ...(subjectHash !== null ? { treeVersion: project.planVersion, subjectHash } : {}),
+      ...(decisionRecord !== null ? { decisionId: decisionRecord.decisionId } : {}),
     })
     let updated
     try {
@@ -440,12 +518,13 @@ export function createPlanService({ store } = {}) {
       planVersion: project.planVersion,
       approvedPlanVersion: project.planVersion,
       ...(pendingChangeset !== null ? { changesetId: pendingChangeset.changesetId, subjectHash } : {}),
+      ...(decisionRecord !== null ? { decisionId: decisionRecord.decisionId, decision: decisionRecord } : {}),
       nodes: freshNodes,
       edges: listPlanEdges(projectId),
     }
   }
 
-  async function rejectPlan({ projectId, expectedVersion, reason } = {}) {
+  async function rejectPlan({ projectId, expectedVersion, reason, by = 'user', approverSessionId } = {}) {
     const project = store.getProject(projectId)
     if (project === undefined) return fail('unknown-project', '项目不存在')
     if (project.status !== 'awaiting-approval') return fail('not-awaiting-approval', '项目不在等待审批状态')
@@ -454,6 +533,40 @@ export function createPlanService({ store } = {}) {
     const gateId = planGateId(project.planVersion)
     const gate = store.getNode(projectId, gateId)
     if (gate === undefined) return fail('unknown-gate', '审批门禁节点不存在')
+    // S3：驳回也留一条可复核的 reject 决策（绑定同一 subject）。
+    const pendingChangeset = latestPendingChangeset(projectId, project.planVersion)
+    let decisionRecord = null
+    if (pendingChangeset !== null) {
+      const author = { kind: 'agent', id: project.plannerSessionId ?? 'planner' }
+      const approverId = by === 'agent' ? (approverSessionId ?? 'plan-approver') : (approverSessionId ?? 'human')
+      const evaluation = evaluatePolicy({
+        tree: taskTree(projectId),
+        requirements: typeof store.listRequirements === 'function' ? store.listRequirements(projectId) : [],
+        author,
+        approverId,
+        budget: { maxTokens: budgetLimits(project).tokens },
+      })
+      const issued = issueDecision({
+        projectId,
+        kind: 'plan',
+        subject: subjectOfChangeset(pendingChangeset),
+        verdict: 'reject',
+        risk: evaluation.risk,
+        policy: evaluation.policy,
+        approver: by === 'agent'
+          ? { kind: 'agent', id: approverId, label: '计划审批员' }
+          : { kind: 'human', id: approverId, label: '人工审批' },
+        author,
+        reason: typeof reason === 'string' ? reason.slice(0, 2000) : '',
+        now: Date.now(),
+      })
+      if (!issued.ok) return fail(issued.code ?? 'decision-failed', issued.message ?? '驳回决策生成失败')
+      const savedDecision = await store.putDecision(issued.decision)
+      if (!savedDecision.ok) return fail(savedDecision.code ?? 'storage-failed', '驳回决策写入失败')
+      const consumed = consumeDecision(savedDecision.decision, { by: 'plan-reject', now: Date.now() })
+      if (consumed.ok) await store.putDecision(consumed.decision)
+      decisionRecord = savedDecision.decision
+    }
     const gateDone = await store.putNode({
       ...gate,
       status: 'cancelled',
@@ -462,7 +575,6 @@ export function createPlanService({ store } = {}) {
       updatedAt: Date.now(),
     })
     if (!gateDone.ok) return fail('storage-failed', '审批门禁落库失败')
-    const pendingChangeset = latestPendingChangeset(projectId, project.planVersion)
     if (pendingChangeset !== null) {
       const savedChangeset = await store.putChangeset(markChangesetClosed(pendingChangeset, {
         status: 'rejected',
@@ -477,7 +589,12 @@ export function createPlanService({ store } = {}) {
     } catch (error) {
       return fail('storage-failed', String(error?.message ?? error))
     }
-    return { ok: true, project: updated, planVersion: project.planVersion }
+    return {
+      ok: true,
+      project: updated,
+      planVersion: project.planVersion,
+      ...(decisionRecord !== null ? { decisionId: decisionRecord.decisionId, decision: decisionRecord } : {}),
+    }
   }
 
   async function planSummary(projectId) {

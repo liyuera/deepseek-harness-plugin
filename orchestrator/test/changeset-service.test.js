@@ -172,6 +172,55 @@ test('高风险（迁移）→ escalate；人工决策后可用 decisionId 应�
   assert.equal(store.getNode('p1', 'task-a').status, 'stale')
 })
 
+test('escalate → decide approve → apply：human 决策应用、旧 escalate 决策 revoke', async () => {
+  const { store, service } = await seeded()
+  const preview = await service.preview({
+    projectId: 'p1',
+    changes: { nodes: [{ op: 'update', nodeId: 'task-a', patch: { intent: '执行数据库迁移' } }] },
+    author: { kind: 'agent', id: 'sess-planner' },
+  })
+  assert.equal(preview.data.policy.verdict, 'escalate')
+  const escalated = await service.apply({ projectId: 'p1', changesetId: preview.data.changeset.changesetId })
+  assert.equal(escalated.ok, false)
+  assert.equal(escalated.code, 'needs-approval')
+  const escalationDecisionId = escalated.decision.decisionId
+  assert.ok(escalationDecisionId)
+  assert.equal(store.getDecision('p1', escalationDecisionId).verdict, 'escalate')
+
+  const decided = await service.decide({
+    projectId: 'p1', changesetId: preview.data.changeset.changesetId,
+    verdict: 'approve', reason: '已人工确认迁移方案', actor: { kind: 'agent', id: 'sess-human' },
+  })
+  assert.equal(decided.ok, true, decided.message)
+  const humanDecisionId = decided.data.decision.decisionId
+  assert.equal(store.getDecision('p1', humanDecisionId).approver.kind, 'human')
+  assert.equal(store.getDecision('p1', escalationDecisionId).status, 'revoked')
+
+  const applied = await service.apply({ projectId: 'p1', changesetId: preview.data.changeset.changesetId, decisionId: humanDecisionId })
+  assert.equal(applied.ok, true, applied.message)
+  assert.equal(store.getDecision('p1', humanDecisionId).status, 'consumed')
+  assert.equal(store.getChangeset('p1', preview.data.changeset.changesetId).status, 'applied')
+})
+
+test('decide reject：生成 reject 决策并标记变更集 rejected', async () => {
+  const { store, service } = await seeded()
+  const preview = await service.preview({
+    projectId: 'p1',
+    changes: { nodes: [{ op: 'update', nodeId: 'task-a', patch: { intent: '执行数据库迁移' } }] },
+    author: { kind: 'agent', id: 'sess-planner' },
+  })
+  await service.apply({ projectId: 'p1', changesetId: preview.data.changeset.changesetId })
+  const rejected = await service.decide({
+    projectId: 'p1', changesetId: preview.data.changeset.changesetId,
+    verdict: 'reject', reason: '迁移风险太高', actor: { kind: 'agent', id: 'sess-human' },
+  })
+  assert.equal(rejected.ok, true, rejected.message)
+  assert.equal(store.getChangeset('p1', preview.data.changeset.changesetId).status, 'rejected')
+  const decision = store.getDecision('p1', rejected.data.decision.decisionId)
+  assert.equal(decision.verdict, 'reject')
+  assert.equal(decision.status, 'consumed')
+})
+
 test('新增节点 + 依赖边：应用后节点 ready、树哈希与快照一致', async () => {
   const { store, service } = await seeded()
   const preview = await service.preview({

@@ -127,6 +127,43 @@ test('第二次提交：plan-revision 变更集基于已批准树（v1→v2）',
   assert.equal(store.getTreeVersion('p1', 2).approval.contentHash, second.subjectHash)
 })
 
+test('agent 审批生成 plan 决策并绑定到 treeVersion/planApprovals', async () => {
+  const { store, service } = await harness()
+  const submitted = await service.submitPlan({ projectId: 'p1', input: fixture() })
+  assert.equal(submitted.ok, true)
+  const approved = await service.approvePlan({ projectId: 'p1', expectedVersion: 1, by: 'agent', approverSessionId: 'session-approver', note: 'agent-approver: ok' })
+  assert.equal(approved.ok, true, approved.code)
+  const decision = store.getDecision('p1', approved.decisionId)
+  assert.equal(decision.kind, 'plan')
+  assert.equal(decision.verdict, 'approve')
+  assert.equal(decision.approver.kind, 'agent')
+  assert.equal(decision.approver.id, 'session-approver')
+  assert.equal(store.getTreeVersion('p1', 1).approval.decisionId, approved.decisionId)
+  assert.equal(store.getProject('p1').planApprovals.at(-1).decisionId, approved.decisionId)
+})
+
+test('高风险计划（deploy）agent 审批升级人工；human 批准可落决策', async () => {
+  const { store, service } = await harness()
+  const input = fixture()
+  input.nodes.push({
+    id: 'prod-deploy', parent: 'phase-1', kind: 'task', cat: 'doc', title: '部署到生产',
+    acceptance: ['部署成功'], scope: ['deploy/README.md'], checks: [],
+  })
+  const submitted = await service.submitPlan({ projectId: 'p1', input })
+  assert.equal(submitted.ok, true, submitted.code)
+  const escalated = await service.approvePlan({ projectId: 'p1', expectedVersion: 1, by: 'agent', approverSessionId: 'session-approver' })
+  assert.equal(escalated.ok, false)
+  assert.equal(escalated.code, 'needs-human')
+  assert.ok(escalated.decisionId)
+  assert.equal(store.getDecision('p1', escalated.decisionId).verdict, 'escalate')
+  assert.equal(store.getProject('p1').status, 'awaiting-approval')
+  const human = await service.approvePlan({ projectId: 'p1', expectedVersion: 1, by: 'user', note: '人工确认部署窗口' })
+  assert.equal(human.ok, true, human.code)
+  assert.equal(store.getDecision('p1', human.decisionId).approver.kind, 'human')
+  assert.equal(store.getDecision('p1', escalated.decisionId).status, 'revoked')
+  assert.equal(store.getProject('p1').status, 'running')
+})
+
 test('计划可登记需求项并写入变更集 requirementDelta', async () => {
   const { store, service } = await harness()
   const input = {

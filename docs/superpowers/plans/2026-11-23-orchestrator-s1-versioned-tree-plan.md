@@ -12,6 +12,13 @@
 - 真机：项目「变更集计划验证」两次变更集应用 → 旧证据 stale（内容哈希不变）→ 重跑生成新证据（prevHash 链接）→ `orch_evidence verify` 2 条链校验通过；详情证据链可读。
 - 只读验收守卫（`checks.paths` 文件被改 → `acceptance-tampered`）、证据 replay（记录/命令/验收项/依赖锁一致性）、统一失效入口（changeset apply / propagation / plan 重提）已实现；真机 replay：有效证据 ok，stale 证据返回 `status/nodeVersion` mismatch。
 
+## S3 进展（2026-11-23）
+
+- 计划审批：`approvePlan/rejectPlan` 先跑 `evaluatePolicy`；agent 审批员遇 escalate → `needs-human` + escalate 决策落库；human 批准生成 human 决策并 revoke 旧 escalate，`tree_versions.approval.decisionId`/`planApprovals.decisionId` 绑定。
+- 变更集：apply escalate → escalate 决策 + `pending-approval`；新增 `orch_change decide`（approve/reject，P-07 拒绝自批，revoke 旧 escalate），approve 后 `apply(decisionId)`。
+- 真机：项目「策略审批验证」高风险计划（部署节点）→ 审批员评审通过但策略拦截 `needs-human`；存储核对：project awaiting-approval、treeVersion approval null、decision `escalate · policy`、changeset pending-approval。
+- 待做：UI 决策卡、双人复核、抽样/误放率。
+
 ## 任务
 
 | ID | 交付 | 文件 | 验收 |

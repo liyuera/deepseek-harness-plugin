@@ -225,10 +225,12 @@ export const TOOL_PARAMETERS = Object.freeze({
     }),
   }, ['action', 'projectId']),
   change: objectSchema({
-    action: { type: 'string', enum: ['preview', 'apply', 'list', 'get'], description: 'preview 生成草案/影响面/策略判定；apply 应用；list/get 只读' },
+    action: { type: 'string', enum: ['preview', 'apply', 'decide', 'list', 'get'], description: 'preview 生成草案/影响面/策略判定；decide 人工审批（approve/reject）；apply 应用；list/get 只读' },
+    decision: { type: 'string', enum: ['approve', 'reject'], description: 'decide 的判决' },
     projectId: { type: 'string', description: '所属项目 id' },
     changesetId: { type: 'string', description: 'apply/get 的变更集 id（preview 返回）' },
-    decisionId: { type: 'string', description: 'apply 可附审批决策 id（省略则由策略引擎判定）' },
+    decisionId: { type: 'string', description: 'apply 可附审批决策 id（省略则由策略引擎判定；escalate 后先 decide 再 apply）' },
+    reason: { type: 'string', description: 'decide 的理由（≤2000 字）' },
     status: { type: 'string', description: 'list 的状态过滤' },
     changes: objectSchema({
       kind: { type: 'string', enum: ['requirement-change', 'plan-revision', 'manual-edit'] },
@@ -279,7 +281,7 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   retry: '编排台重试：把 blocked 节点解除阻塞回 ready（引擎会重新派发）；非 blocked 节点拒绝。与画布「重试」按钮同义。',
   evidence: '编排台证据（S2）：list 列出项目的可复现证据（内容哈希/环境锁/命令哈希/验收项）并校验哈希链；verify 只校验链；replay 复核单条证据（记录哈希/命令哈希/验收项/依赖锁）与当前状态是否一致。',
   require: '编排台需求（v2）：list/create/update/drop 需求项（statement/priority/acceptance）；需求→节点→验收→证据可追踪，策略会检查覆盖。',
-  change: '编排台变更集（v2）：preview 生成草案并返回影响面/策略判定/进度预估；apply 经决策或策略自动批准后应用，标 stale/失效证据/写新树版本；list/get 只读。',
+  change: '编排台变更集（v2）：preview 生成草案并返回影响面/策略判定/进度预估；decide 人工审批（approve/reject，生成 human 决策并 revoke 旧 escalate）；apply 经决策或策略自动批准后应用，标 stale/失效证据/写新树版本；list/get 只读。',
 })
 
 /**
@@ -723,6 +725,15 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
           projectId: guard.project.id,
           changes: isPlainObject(input.changes) ? input.changes : {},
           author,
+        })
+      }
+      if (action === 'decide') {
+        return changesetService.decide({
+          projectId: guard.project.id,
+          changesetId: input.changesetId,
+          verdict: input.decision,
+          reason: input.reason,
+          actor: author,
         })
       }
       if (action === 'apply') {

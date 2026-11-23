@@ -86,6 +86,31 @@ test('orch_change 工具：preview 返回策略判定，apply 应用并推进版
   assert.equal(single.data.changeset.toVersion, 2)
 })
 
+test('orch_change decide：escalate 变更集人工批准后再 apply', async () => {
+  const store = await seeded()
+  const handlers = makeToolHandlers({ store })
+  const preview = await handlers.change({
+    action: 'preview', projectId: 'p1',
+    changes: { nodes: [{ op: 'update', nodeId: 'task-a', patch: { intent: '执行数据库迁移' } }] },
+  }, workspace)
+  assert.equal(preview.data.policy.verdict, 'escalate')
+  const escalated = await handlers.change({ action: 'apply', projectId: 'p1', changesetId: preview.data.changeset.changesetId }, workspace)
+  assert.equal(escalated.ok, false)
+  assert.equal(escalated.code, 'needs-approval')
+  // 审批者必须是另一个身份（同一会话自批会被 P-07 硬规则拒绝）。
+  const decided = await handlers.change({
+    action: 'decide', projectId: 'p1', changesetId: preview.data.changeset.changesetId,
+    decision: 'approve', reason: '人工确认迁移方案',
+  }, { ...workspace, sessionId: 'sess-human' })
+  assert.equal(decided.ok, true, decided.message)
+  const decisionId = decided.data.decision.decisionId
+  const applied = await handlers.change({
+    action: 'apply', projectId: 'p1', changesetId: preview.data.changeset.changesetId, decisionId,
+  }, workspace)
+  assert.equal(applied.ok, true, applied.message)
+  assert.equal(store.getChangeset('p1', preview.data.changeset.changesetId).status, 'applied')
+})
+
 test('orch_evidence 工具：list 返回证据+链校验，verify 只校验链', async () => {
   const store = await seeded()
   const handlers = makeToolHandlers({ store })

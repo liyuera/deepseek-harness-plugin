@@ -240,7 +240,7 @@
 
 ## 10.5 实现状态（2026-11-23）
 
-S1 的 M1/M2/M3 已实现：领域 v4、树版本/变更集/需求/证据/决策数据与纯模块、`orch_require`/`orch_change`、计划提交接变更集、审批绑定 `subjectHash`、apply 失效传播与进度重算；真机双项目验证见 [`../plans/2026-11-23-orchestrator-s1-versioned-tree-plan.md`](../plans/2026-11-23-orchestrator-s1-versioned-tree-plan.md)「状态」。S2 已实现证据采集器（attempt 验收通过 → 内容寻址证据 + 环境锁 + 命令哈希 + 哈希链）、`orch_evidence` list/verify/replay、只读验收守卫（checks.paths 被改 → acceptance-tampered）、统一证据失效入口（changeset/propagation/plan）与 UI 证据链展示；盲评 reviewer 与命令级重放仍待做。S3–S7 未开始。
+S1 的 M1/M2/M3 已实现：领域 v4、树版本/变更集/需求/证据/决策数据与纯模块、`orch_require`/`orch_change`、计划提交接变更集、审批绑定 `subjectHash`、apply 失效传播与进度重算；真机双项目验证见 [`../plans/2026-11-23-orchestrator-s1-versioned-tree-plan.md`](../plans/2026-11-23-orchestrator-s1-versioned-tree-plan.md)「状态」。S2 已实现证据采集器、`orch_evidence` list/verify/replay、只读验收守卫与统一证据失效入口。S3 第一阶段已接：计划审批/变更集 apply 先过策略引擎；agent 审批员遇 escalate 升级人工；escalate 决策落库，`orch_change decide` 生成 human 决策并 revoke 旧 escalate，再 apply(decisionId)；真机高风险计划（部署节点）被策略拦截为 `needs-human`。待做：审批 UI 决策卡、双人复核通道、抽样审计/误放率指标、盲评 reviewer、命令级重放。S3–S7 未开始。
 
 ## 11. 落地路线
 

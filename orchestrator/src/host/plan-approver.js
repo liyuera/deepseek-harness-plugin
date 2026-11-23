@@ -263,7 +263,7 @@ export function createPlanApprover({
       projectId,
       expectedVersion,
       ...(decision.approved
-        ? { note: `agent-approver: ${reason}`.slice(0, 2000), by: 'agent' }
+        ? { note: `agent-approver: ${reason}`.slice(0, 2000), by: 'agent', approverSessionId: childSessionId }
         : { reason: reason === '' ? '审批员驳回（未给出理由）' : reason }),
     }
     let applied

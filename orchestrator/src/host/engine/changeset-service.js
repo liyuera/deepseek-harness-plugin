@@ -18,7 +18,7 @@ import { checksHashOf, treeHashOf } from './tree-version.js'
 import { computeProgress } from './traceability.js'
 import { budgetLimits } from './budget.js'
 import { evaluatePolicy, POLICY_ID, POLICY_VERSION } from './policy.js'
-import { consumeDecision, issueDecision, verifyDecision } from './decision.js'
+import { consumeDecision, issueDecision, revokeDecision, verifyDecision } from './decision.js'
 import { invalidateEvidenceFor } from './evidence-invalidation.js'
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -444,13 +444,42 @@ export function createChangesetService({ store, audit, startEngine, now = Date.n
         return { ok: false, code: 'policy-reject', message: `策略拒绝：${evaluation.reasons.join('；')}`, policy: evaluation }
       }
       if (evaluation.verdict === 'escalate') {
+        // 落一条 escalate 决策（审计 + 过期），等待人工用 orch_change decide 审批。
+        const escalated = issueDecision({
+          projectId,
+          kind: 'changeset',
+          subject: subjectOfChangeset(changeset),
+          verdict: 'escalate',
+          risk: evaluation.risk,
+          policy: evaluation.policy,
+          approver: { kind: 'policy', id: POLICY_APPROVER_ID, label: '策略引擎' },
+          author: changeset.author,
+          reason: evaluation.reasons.join('；') || `风险等级 ${evaluation.risk.class}`,
+          now: timestamp(),
+        })
+        if (!escalated.ok) return fail(escalated.code, escalated.message)
+        await store.putDecision(escalated.decision)
         const pending = { ...changeset, status: 'pending-approval', updatedAt: timestamp() }
         await store.putChangeset(pending)
+        auditOf({
+          actor: { kind: 'system', id: POLICY_APPROVER_ID },
+          action: 'approval:changeset:escalate',
+          source: 'engine',
+          projectId,
+          target: { kind: 'changeset', changesetId: changeset.changesetId },
+          detail: { decisionId: escalated.decision.decisionId, reasons: evaluation.reasons, risk: evaluation.risk },
+        })
         return {
           ok: false,
           code: 'needs-approval',
           message: `策略判定需人工/独立审批：${evaluation.reasons.join('；') || '风险等级过高'}`,
           policy: { verdict: evaluation.verdict, risk: evaluation.risk, reasons: evaluation.reasons, rules: evaluation.policy.rules },
+          decision: {
+            decisionId: escalated.decision.decisionId,
+            verdict: 'escalate',
+            risk: escalated.decision.risk,
+            expiresAt: escalated.decision.expiresAt,
+          },
         }
       }
       const issued = issueDecision({
@@ -691,6 +720,110 @@ export function createChangesetService({ store, audit, startEngine, now = Date.n
     }
   }
 
+  /**
+   * 人工审批一个 pending-approval 变更集（S3）：生成 human 决策（approve/reject），
+   * 并把旧的 escalate 决策 revoke。approve 后调用 apply({decisionId}) 真正应用。
+   *
+   * @param {{projectId:string, changesetId:string, verdict:'approve'|'reject', reason?:string, actor?:object}} input
+   */
+  async function decide({ projectId, changesetId, verdict = 'approve', reason = '', actor } = {}) {
+    if (!nonEmpty(projectId)) return fail('invalid-arguments', 'projectId 必填')
+    if (!nonEmpty(changesetId)) return fail('invalid-arguments', 'changesetId 必填')
+    if (!['approve', 'reject'].includes(verdict)) return fail('invalid-arguments', `未知判决：${String(verdict)}`)
+    const project = store.getProject(projectId)
+    if (project === undefined) return fail('unknown-project', `项目不存在：${projectId}`)
+    const changeset = store.getChangeset(projectId, changesetId)
+    if (changeset === undefined) return fail('unknown-changeset', `变更集不存在：${changesetId}`)
+    if (changeset.status !== 'pending-approval') {
+      return fail('changeset-not-pending', `变更集状态 ${changeset.status} 不在待审批`)
+    }
+    const liveTree = treeOf(projectId)
+    if (treeHashOf(liveTree) !== changeset.baseHash) {
+      return fail('changeset-stale', '当前树与变更集基线不一致，请重新 preview')
+    }
+    const appliedPreview = applyChangesetOps({ nodes: liveTree.nodes, edges: liveTree.edges, changeset })
+    if (!appliedPreview.ok) return appliedPreview
+    const afterMap = new Map(store.listRequirements(projectId).map((item) => [item.requirementId, item]))
+    for (const item of changeset.requirementDelta.added) afterMap.set(item.requirementId, item)
+    for (const item of changeset.requirementDelta.updated) afterMap.set(item.requirementId, item.after)
+    for (const item of changeset.requirementDelta.removed) {
+      const base = afterMap.get(item.requirementId)
+      if (base !== undefined) afterMap.set(item.requirementId, { ...base, status: 'dropped', droppedReason: item.reason ?? '' })
+    }
+    const approverId = nonEmpty(actor?.id) ? actor.id : 'human'
+    const evaluation = evaluatePolicy({
+      tree: { nodes: appliedPreview.nodes, edges: appliedPreview.edges },
+      requirements: [...afterMap.values()],
+      author: changeset.author,
+      approverId,
+      budget: { maxTokens: budgetLimits(project).tokens },
+    })
+    if (verdict === 'approve' && evaluation.verdict === 'reject') {
+      return fail('policy-reject', `策略硬规则未通过，不能人工放行：${evaluation.reasons.join('；')}`, { policy: evaluation })
+    }
+    const issued = issueDecision({
+      projectId,
+      kind: 'changeset',
+      subject: subjectOfChangeset(changeset),
+      verdict,
+      risk: evaluation.risk,
+      policy: evaluation.policy,
+      approver: { kind: 'human', id: approverId, label: '人工审批' },
+      author: changeset.author,
+      reason: typeof reason === 'string' ? reason.slice(0, 2000) : '',
+      now: timestamp(),
+    })
+    if (!issued.ok) return fail(issued.code, issued.message)
+    const savedDecision = await store.putDecision(issued.decision)
+    if (!savedDecision.ok) return fail(savedDecision.code ?? 'storage-failed', '审批决策写入失败')
+    // 同一 subject 的旧 escalate 决策 revoke（人工已给出结论）。
+    const subjectHash = savedDecision.decision.subjectHash
+    for (const old of store.listDecisions(projectId, { status: 'active' })) {
+      if (old.kind !== 'changeset' || old.verdict !== 'escalate') continue
+      if (old.subjectHash !== subjectHash) continue
+      await store.putDecision(revokeDecision(old, { supersededBy: savedDecision.decision.decisionId }))
+    }
+    if (verdict === 'reject') {
+      const consumed = consumeDecision(savedDecision.decision, { by: 'changeset-reject', now: timestamp() })
+      if (consumed.ok) await store.putDecision(consumed.decision)
+      const rejected = markChangesetClosed(changeset, {
+        status: 'rejected',
+        reason: typeof reason === 'string' && reason !== '' ? reason : '人工驳回',
+        now: timestamp(),
+      })
+      const saved = await store.putChangeset({ ...rejected, decisionId: savedDecision.decision.decisionId })
+      if (!saved.ok) return fail(saved.code ?? 'storage-failed', '变更集状态写入失败')
+      auditOf({
+        actor: { kind: 'agent', id: approverId },
+        action: 'approval:changeset:reject',
+        source: 'tool',
+        projectId,
+        target: { kind: 'changeset', changesetId: changeset.changesetId },
+        detail: { decisionId: savedDecision.decision.decisionId, reason },
+      })
+      return {
+        ok: true,
+        data: { changeset: changesetView(saved.changeset), decision: { decisionId: savedDecision.decision.decisionId, verdict: 'reject' } },
+      }
+    }
+    auditOf({
+      actor: { kind: 'agent', id: approverId },
+      action: 'approval:changeset:approve',
+      source: 'tool',
+      projectId,
+      target: { kind: 'changeset', changesetId: changeset.changesetId },
+      detail: { decisionId: savedDecision.decision.decisionId, reason },
+    })
+    return {
+      ok: true,
+      data: {
+        decision: { decisionId: savedDecision.decision.decisionId, verdict: 'approve', risk: savedDecision.decision.risk, expiresAt: savedDecision.decision.expiresAt },
+        changeset: changesetView(changeset),
+        next: `人工已批准，执行 orch_change apply（decisionId=${savedDecision.decision.decisionId}）应用变更集`,
+      },
+    }
+  }
+
   /** 需求登记/更新/废弃（独立于变更集，供 orch_require）。 */
   async function require_(args = {}) {
     const projectId = args.projectId
@@ -786,6 +919,7 @@ export function createChangesetService({ store, audit, startEngine, now = Date.n
   return {
     preview,
     apply,
+    decide,
     require: require_,
     ensureBaseline,
     /** 只读：列出项目变更集（新→旧）。 */
