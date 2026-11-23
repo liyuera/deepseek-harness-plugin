@@ -150,3 +150,79 @@ test('lockAcceptance 检出其它节点交叉漂移', async () => {
   assert.deepEqual(second.drifted, ['task-b'])
   assert.equal(store.getNode('p1', 'task-b').status, 'stale')
 })
+
+
+test('延迟合并队列：enqueue → processQueued 合并 + 节点/集成 checks → done + 锁', async () => {
+  const cwd = workspace()
+  const { store, service } = await seeded(cwd)
+  // 节点进入 verifying（模拟 attempt 已 claim done、等待合并）
+  await store.putNode({ ...store.getNode('p1', 'task-a'), status: 'verifying', intent: 'x' })
+  await store.putAttempt({
+    attemptId: 'attempt-q1', projectId: 'p1', nodeId: 'task-a', attemptNo: 1,
+    trigger: 'initial', startedAt: 1000, retention: 'full',
+    claim: { status: 'done', summary: '完成' },
+  })
+  const isoDir = path.join(cwd, 'iso')
+  fs.mkdirSync(path.join(isoDir, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(isoDir, 'src/a.js'), 'export const a = 9\n')
+  const beforeHash = hashFileOf(cwd, 'src/a.js')
+  const queued = await service.enqueue({
+    projectId: 'p1', nodeId: 'task-a', attemptId: 'attempt-q1', attemptNo: 1,
+    prepared: { dir: isoDir, root: cwd, files: new Map([['src/a.js', beforeHash]]) },
+    scope: ['src/a.js'], changedFiles: ['src/a.js'], deletedFiles: [], workspaceDir: cwd,
+    nodeVersion: 2, treeVersion: 2,
+  })
+  assert.equal(queued.ok, true, queued.code)
+  assert.equal(store.getMerge('p1', queued.merge.mergeId).status, 'queued')
+
+  const isolationService = {
+    apply: async ({ changedFiles }) => {
+      for (const relativePath of changedFiles) fs.writeFileSync(path.join(cwd, relativePath), fs.readFileSync(path.join(isoDir, relativePath)))
+      return { ok: true, files: [...changedFiles], deleted: [] }
+    },
+    discard: async () => ({ ok: true }),
+  }
+  const processed = await service.processQueued({ projectId: 'p1', isolationService })
+  assert.equal(processed.processed, 1)
+  assert.equal(processed.results[0].status, 'applied')
+  assert.equal(store.getNode('p1', 'task-a').status, 'done')
+  const merge = store.listMerges('p1').find((item) => item.mergeId === queued.merge.mergeId)
+  assert.equal(merge.status, 'applied')
+  assert.ok(store.getAcceptanceLock('p1', 'task-a'))
+  assert.equal(store.getAcceptanceLock('p1', 'task-a').files[0].hash, hashFileOf(cwd, 'src/a.js'))
+  assert.equal(store.listEvidence('p1', 'task-a').length, 2) // seeded ev-1 + 合并后采集的新证据
+})
+
+test('集成检查失败：节点 blocked(integration-failed)、合并 failed', async () => {
+  const cwd = workspace()
+  const { store, service } = await seeded(cwd)
+  await store.updateProject('p1', { settings: { integrationChecks: ['node -e "process.exit(1)"'] } })
+  await store.putNode({ ...store.getNode('p1', 'task-a'), status: 'verifying' })
+  await store.putAttempt({
+    attemptId: 'attempt-q2', projectId: 'p1', nodeId: 'task-a', attemptNo: 1,
+    trigger: 'initial', startedAt: 1000, retention: 'full', claim: { status: 'done', summary: '完成' },
+  })
+  const isoDir = path.join(cwd, 'iso')
+  fs.mkdirSync(path.join(isoDir, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(isoDir, 'src/a.js'), 'export const a = 8\n')
+  await service.enqueue({
+    projectId: 'p1', nodeId: 'task-a', attemptId: 'attempt-q2', attemptNo: 1,
+    prepared: { dir: isoDir, root: cwd, files: new Map([['src/a.js', hashFileOf(cwd, 'src/a.js')]]) },
+    scope: ['src/a.js'], changedFiles: ['src/a.js'], deletedFiles: [], workspaceDir: cwd,
+    nodeVersion: 2, treeVersion: 2,
+  })
+  const isolationService = {
+    apply: async ({ changedFiles }) => {
+      for (const relativePath of changedFiles) fs.writeFileSync(path.join(cwd, relativePath), fs.readFileSync(path.join(isoDir, relativePath)))
+      return { ok: true, files: [...changedFiles], deleted: [] }
+    },
+    discard: async () => ({ ok: true }),
+  }
+  const processed = await service.processQueued({ projectId: 'p1', isolationService })
+  assert.equal(processed.results[0].status, 'failed')
+  assert.equal(processed.results[0].code, 'integration-failed')
+  assert.equal(store.getNode('p1', 'task-a').status, 'blocked')
+  const merge = store.listMerges('p1')[0]
+  assert.equal(merge.status, 'failed')
+  assert.equal(merge.integration.code, 'integration-failed')
+})

@@ -726,8 +726,15 @@ export function createStore(domain, options = {}) {
       const key = nodeKey(parsed.value.projectId, parsed.value.mergeId)
       const existing = merges.get(key)
       if (existing !== undefined) {
-        // 合并记录只允许补 integration（回写后的漂移结论），其余字段不可变。
-        const next = { ...existing, integration: parsed.value.integration ?? existing.integration }
+        // 合并记录允许推进状态机/补集成结论（queued→merging→applied/failed），其余字段保留。
+        const next = {
+          ...existing,
+          status: parsed.value.status,
+          conflicts: parsed.value.conflicts.length > 0 ? parsed.value.conflicts : existing.conflicts,
+          integration: parsed.value.integration ?? existing.integration,
+          startedAt: parsed.value.startedAt ?? existing.startedAt,
+          finishedAt: parsed.value.finishedAt ?? existing.finishedAt,
+        }
         try {
           await merges.put(key, next)
         } catch (error) {

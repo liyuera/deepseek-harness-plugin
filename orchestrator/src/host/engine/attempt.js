@@ -117,6 +117,8 @@ export function createAttemptExecutor({
       else isolationFallback = { code: prepared.code ?? 'isolation-failed', message: prepared.message ?? '' }
     }
     const workspaceCwd = isolation !== null ? isolation.dir : project.cwd
+    // S4：延迟合并（先验收 → 入队 → 引擎合并 + 集成验证）。失败/异常路径仍立即清理隔离副本。
+    let deferredMerge = false
     const isolationEvidence = () => ({
       ...(isolation !== null ? { isolation: { isolated: true, dir: isolation.rel } } : {}),
       ...(isolationFallback !== null ? { isolationFallback } : {}),
@@ -365,6 +367,58 @@ export function createAttemptExecutor({
 
       if (passed) {
         if (isApproval) await recordApproval({ status: 'done', code: null, summary: currentClaim.summary })
+        // S4：项目开启 mergeQueue 时，验收通过只入队，节点保持 verifying，等合并+集成验证后落 done。
+        if (isolation !== null && isRecord(project.settings) && project.settings.mergeQueue === true
+          && typeof mergeService?.enqueue === 'function') {
+          const queued = await mergeService.enqueue({
+            projectId: project.id,
+            nodeId,
+            attemptId,
+            attemptNo,
+            prepared: isolation,
+            scope: Array.isArray(node.scope) ? node.scope : [],
+            changedFiles: evidence.files,
+            deletedFiles: evidence.deleted,
+            workspaceDir: project.cwd,
+            nodeVersion: node.version,
+            treeVersion: project.planVersion,
+          })
+          if (queued.ok !== true) {
+            return finishBlocked({
+              project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
+              code: 'merge-queue-failed', stopReason: 'completed',
+              reason: { code: 'merge-queue-failed', message: queued.message ?? '合并入队失败' },
+              turn: currentTurn, result: currentClaim, evidence, event: 'fail',
+            })
+          }
+          deferredMerge = true
+          await store.putAttempt({
+            ...attempt,
+            turnStart,
+            turnEnd,
+            endedAt: now(),
+            stopReason: 'completed',
+            result: currentClaim,
+            evidence,
+            correctionRounds,
+          })
+          return {
+            ok: true,
+            status: 'merge-queued',
+            code: null,
+            attemptId,
+            attemptNo,
+            sessionId: session.sessionId,
+            claim: currentClaim,
+            evidence,
+            checks: checkResult,
+            acceptance,
+            correctionRounds,
+            turnStart,
+            turnEnd,
+            mergeId: queued.merge.mergeId,
+          }
+        }
         // P6-16：把隔离副本里 scope 内的改动回写主工作区（冲突 → merge-conflict）。
         if (isolation !== null && typeof isolationService.apply === 'function') {
           const merged = typeof mergeService?.applyIsolated === 'function'
@@ -573,8 +627,8 @@ export function createAttemptExecutor({
       currentTurn = nextTurn
     }
     } finally {
-      // 隔离副本无论成功/失败/中止都清理（回写已在 pass 分支完成）。
-      if (isolation !== null && typeof isolationService.discard === 'function') {
+      // 隔离副本无论成功/失败/中止都清理；延迟合并的副本留给合并 worker。
+      if (isolation !== null && !deferredMerge && typeof isolationService.discard === 'function') {
         await isolationService.discard({ prepared: isolation }).catch(() => undefined)
       }
     }

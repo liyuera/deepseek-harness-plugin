@@ -30,7 +30,8 @@
 - 合并串行化：`engine/merge.js` 每项目内存队列包住 isolation 回写；非隔离回写也落 merge 记录。
 - 漂移检测：合并后交叉比对路径相交的锁；引擎 tick 每 5s `sweepProject` 核对 done 节点锁；文件变化 → `stale(merged-drift)` + 证据失效 + 通知 + 自动重验。
 - 真机：手工在 `CHANGESET-PROOF.md` 追加 drift 行 → 6s 内 `merge:drift` 审计 + 证据 `merged-drift` stale + 节点重验；重跑后 `merge-cp-task-… applied`、锁哈希更新为当前文件、证据 valid。
-- 未做：延迟合并队列（先验收后排队、拓扑序合并）、合并后项目级集成 checks、验收锁的 UI。
+- **延迟合并队列**：`settings.mergeQueue` + `settings.integrationChecks`；attempt 验收通过只入队（`merges.status=queued`，节点保持 verifying），引擎 tick `processQueued` 串行合并 → 主工作区重跑节点 checks + 项目集成检查 → done/blocked(integration-failed)；合并记录带 queuedAt/preparedDir/before 基线，重启后可续跑。真机：开启两项设置后改动集 → 合并记录 `queuedAt=true/preparedDir=true/projectChecks=1/status=applied`，节点 done、锁哈希更新、证据 valid。
+- 未做：验收锁/合并队列的 UI、合并队列的拓扑排序（当前按入队顺序）。
 
 ## 任务
 

@@ -126,3 +126,82 @@ printf 'H0=%s\nH1=%s\nH2=%s\nH3=%s\n' "$H0" "$H1" "$H2" "$H3"
 - 复跑核对：`changeset-proof` 2 次、changeset 版本说明、tree 版本说明、证据链说明、
   哈希链指纹示例（H3=`536e6de8b0019907cbc63d3a0dcf9725d3565aae83826c78a76ba8d77846c537`）均在位。
 - 顺序：本节追加在既有全部内容之后，未删除或覆写任何既有行（含外部 drift-test 行）。
+
+---
+
+## S4 延迟合并队列验证（attempt 40c5f2b8）
+
+本节由编排台节点「写变更集验证标记（S4 延迟合并队列验证）」本次 attempt 追加，
+在既有变更集产物之上记录 S4「验收通过 → 延迟入队 → 引擎合并 → 集成检查 → 落 done」链路，
+并给出一条可逐环复算的哈希链指纹示例。
+
+### 本次写入信息
+
+- attempt：`40c5f2b8-0d41-4cd9-ad78-40911b0b1309`（隔离副本 `.orchestrator/iso/cp-task-attempt-40c5f2b8-0d41-4cd9-ad78-40911b0b1309`）
+- 写入时间：2026-11-23 20:30 CST
+- 写范围：`examples/quick-notes/CHANGESET-PROOF.md`（仅追加本节，未删除/覆写既有行，外部 drift-test 行原样保留）
+- 改动前基线指纹：文件 8123 字节，`sha256 15ea42b7671ee9c967132cd7337a53469409090ff81918bb1c89728b4ba176d7`
+- 追加后核对：在项目根目录执行 `shasum -a 256 examples/quick-notes/CHANGESET-PROOF.md`；
+  为使本节内容与文件自身哈希不构成自引用，追加后的新指纹不在文件内记录，由该命令现算比对。
+
+### S4 延迟合并队列链路（依据 `engine/merge.js` 与 `engine/attempt.js`）
+
+1. **验收通过不直接回写**：项目 `settings.mergeQueue === true` 时，attempt 验收通过后只调用
+   `mergeService.enqueue`，把隔离副本目录、写范围、各文件改动前基线哈希（`before`）与
+   `nodeVersion`/`treeVersion` 写入 `merges(status=queued)`，attempt 以 `merge-queued` 返回，
+   节点保持 `verifying`，不立即落 done。
+2. **串行合并**：引擎 tick 调 `processQueued`，按入队顺序取 `queued`/`merging` 记录，先置 `merging`，
+   再调 `isolationService.apply` 按 scope 回写主工作区；同一项目经每项目一条内存队列
+   （`serialize`）串行执行，跨 attempt 不乱序。
+3. **合并后双检**：先跑节点自身 checks（主工作区、计入 changedFiles），再跑项目级
+   `settings.integrationChecks`；任一不过则节点 `blocked`（`integration-failed` / `checks-failed`）、
+   merge 记 `failed` 并通知。
+4. **落 done 与验收锁**：双检全通过才 `transition(to: done)`，采集 attempt 证据并对本次改动路径
+   逐个记 sha256 验收锁（`acceptance_locks`，lockId 形如 `lock-<nodeId>`）；merge 记 `applied`，
+   integration 字段带 `driftedNodes`。
+5. **本节点预期**：写范围只有本文件这一条路径，无跨节点相交锁，预期 merge 状态 `applied`，
+   验收锁锁定本文件追加后的新 sha256。
+
+### 证据链说明（本次证据）
+
+| 证据 | 含义 | 取值 |
+| --- | --- | --- |
+| ENV | 环境锁 | `macos/darwin · workspace=deepseek-harness-plugin · node=cp-task` |
+| CMD | 命令哈希 | `sha256(grep -c 'changeset-proof' … ; shasum -a 256 …)` 两条验收命令的串联哈希 |
+| BASE | 改动前内容哈希 | `sha256(baseline)=15ea42b7671ee9c967132cd7337a53469409090ff81918bb1c89728b4ba176d7` |
+| ACC | 验收结果 | 4/4：`changeset-proof` 字样 / changeset 与 tree 版本说明 / 证据链说明 / 哈希链指纹示例 |
+
+证据按 `BASE → ENV → CMD → ACC` 顺序串联进证据链：任一环被篡改，则其自身及之后所有环失效，
+只需比对链末指纹即可判断本次验收证据是否仍然有效。
+
+### 哈希链指纹示例（S4 合并队列链）
+
+结构仍为 `H_i = sha256(H_{i-1} ‖ E_i)`（`‖` 为直接字符串拼接，`shasum -a 256` 取小写十六进制）：
+
+| 环 | 输入 E_i | 指纹 |
+| --- | --- | --- |
+| 创世 H0 | `genesis` | `aeebad4a796fcc2e15dc4c6061b45ed9b373f26adfc798ca7d2d8cc58182718e` |
+| H1 | `evidence#S4-1: merge-queue(project=changeset-plan-verify node=cp-task attempt=40c5f2b8)` | `76ff5f2147ba1d9116eaca4bb2e779f4688d0298f5db40845d3fa398d4d1aaed` |
+| H2 | `evidence#S4-2: integration-checks(node scope only, passed)` | `ee030304daeb1bdc4f937918509bc6fc5dfb02c2ee90f9712da50982ea58443f` |
+| **H3（链指纹）** | `evidence#S4-3: content-hash(baseline sha256 15ea42b7671ee9c967132cd7337a53469409090ff81918bb1c89728b4ba176d7)` | **`41a2628838ab07e494be88d7d0dbcfb97d00c33f7ebc4fb03f8d29c0212e01b9`** |
+
+复算命令（在项目根目录执行，结果应与上表 H3 完全一致）：
+
+```bash
+H0=$(printf 'genesis' | shasum -a 256 | cut -d' ' -f1)
+E1='evidence#S4-1: merge-queue(project=changeset-plan-verify node=cp-task attempt=40c5f2b8)'
+E2='evidence#S4-2: integration-checks(node scope only, passed)'
+E3='evidence#S4-3: content-hash(baseline sha256 15ea42b7671ee9c967132cd7337a53469409090ff81918bb1c89728b4ba176d7)'
+H1=$(printf '%s%s' "$H0" "$E1" | shasum -a 256 | cut -d' ' -f1)
+H2=$(printf '%s%s' "$H1" "$E2" | shasum -a 256 | cut -d' ' -f1)
+H3=$(printf '%s%s' "$H2" "$E3" | shasum -a 256 | cut -d' ' -f1)
+printf 'H0=%s\nH1=%s\nH2=%s\nH3=%s\n' "$H0" "$H1" "$H2" "$H3"
+```
+
+**与 merge 记录的关系**：本条链的 H3 是「改动前基线 + S4 合并入队证据」的指纹；合并队列把
+`before`（= BASE 内容哈希）存入 `merges` 记录，因此可用同一条链复核「入队时基线 → 合并后新内容」
+的对应关系。合并后的新文件哈希单独由 `shasum -a 256` 现算，并写入下一次验收锁（`acceptance_locks`），
+二者共同构成 S4 的「合并前基线 + 合并后锁」双向可追溯证据。
+
+**校验特性**：改动任一 E1/E2/E3 或任一中间指纹，其自身及之后所有环都会变化，故只需比对末端 H3
+即可判断整条链是否被篡改；本示例 H3 即该链指纹。

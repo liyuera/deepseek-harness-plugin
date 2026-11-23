@@ -270,6 +270,12 @@ export function createHostEngine({
           }
         }
       }
+      // S4：延迟合并队列（queued → 合并 → 节点 checks + 项目集成 checks → done/blocked）。
+      try {
+        await mergeService.processQueued({ projectId, isolationService: isolation })
+      } catch {
+        // 合并失败不阻塞调度；记录留在 merges 表
+      }
       // S4：验收后漂移 sweep（外部改动/他人合并 → done 节点 stale 重验）。
       const lastSweep = mergeSweepAt.get(projectId) ?? 0
       if (timestamp() - lastSweep >= 5_000) {

@@ -152,6 +152,8 @@ export const TOOL_PARAMETERS = Object.freeze({
     settings: objectSchema({
       isolateWorktrees: { type: 'boolean', description: '是否开启隔离工作区（可写节点在 .orchestrator/iso 副本执行，成功后按 scope 回写）' },
       maxWorkers: { type: 'integer', minimum: 1, maximum: 3, description: '项目并发 worker 上限（≤3）' },
+      mergeQueue: { type: 'boolean', description: '开启延迟合并队列：验收通过先入队，由引擎合并并跑集成检查后再落 done' },
+      integrationChecks: { type: 'array', items: { type: 'string' }, description: '项目级集成检查命令（合并后执行，≤10 条）' },
     }),
   }, ['action']),
   node: objectSchema({
@@ -400,7 +402,7 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
         const raw = isPlainObject(input.settings) ? input.settings : null
         if (raw === null) return fail('invalid-arguments', 'update 需要 settings 对象')
         const patch = {}
-        const unknown = Object.keys(raw).filter((key) => !['isolateWorktrees', 'maxWorkers'].includes(key))
+        const unknown = Object.keys(raw).filter((key) => !['isolateWorktrees', 'maxWorkers', 'mergeQueue', 'integrationChecks'].includes(key))
         if (unknown.length > 0) return fail('invalid-arguments', `未知设置项：${unknown.join(', ')}`)
         if (raw.isolateWorktrees !== undefined) {
           if (typeof raw.isolateWorktrees !== 'boolean') return fail('invalid-arguments', 'isolateWorktrees 必须是布尔值')
@@ -411,6 +413,19 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
             return fail('invalid-arguments', 'maxWorkers 必须是 1–3 的整数')
           }
           patch.maxWorkers = raw.maxWorkers
+        }
+        if (raw.mergeQueue !== undefined) {
+          if (typeof raw.mergeQueue !== 'boolean') return fail('invalid-arguments', 'mergeQueue 必须是布尔值')
+          patch.mergeQueue = raw.mergeQueue
+        }
+        if (raw.integrationChecks !== undefined) {
+          if (!Array.isArray(raw.integrationChecks) || raw.integrationChecks.length > 10) {
+            return fail('invalid-arguments', 'integrationChecks 必须是最多 10 条命令的数组')
+          }
+          if (raw.integrationChecks.some((item) => typeof item !== 'string' || item.trim() === '' || item.length > 500)) {
+            return fail('invalid-arguments', 'integrationChecks 每条必须是非空字符串（≤500 字）')
+          }
+          patch.integrationChecks = raw.integrationChecks.map((item) => item.trim())
         }
         const updated = await store.updateProject(guard.project.id, { settings: { ...guard.project.settings, ...patch } })
         if (updated.ok !== true) return updated

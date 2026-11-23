@@ -13,6 +13,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { sha256 } from './tree-version.js'
 import { invalidateEvidenceFor } from './evidence-invalidation.js'
+import { evaluateAcceptance, DEFAULT_THRESHOLD } from './acceptance.js'
+import { runChecks } from './checks.js'
+import { recordAttemptEvidence } from './evidence-collector.js'
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -231,5 +234,192 @@ export function createMergeService({ store, audit, notifications, now = Date.now
     })
   }
 
-  return { applyIsolated, recordDirect, lockAcceptance, reconcile, sweepProject, hashFileOf }
+  /**
+   * 延迟合并入队：attempt 验收通过后不立即回写，把隔离副本与基线哈希存进 merges(status=queued)。
+   * 由 `processQueued` 在引擎 tick 里按入队顺序串行合并。
+   */
+  async function enqueue({ projectId, nodeId, attemptId, attemptNo, prepared, scope, changedFiles, deletedFiles, workspaceDir, nodeVersion, treeVersion }) {
+    return serialize(projectId, async () => {
+      const before = {}
+      if (prepared?.files instanceof Map) {
+        for (const relativePath of [...new Set([...(changedFiles ?? []), ...(deletedFiles ?? [])])]) {
+          before[relativePath] = prepared.files.get(relativePath) ?? null
+        }
+      }
+      const saved = await store.putMerge({
+        mergeId: `merge-${nodeId}-${attemptId}`,
+        projectId,
+        nodeId,
+        attemptId: attemptId ?? null,
+        attemptNo: Number.isInteger(attemptNo) ? attemptNo : null,
+        nodeVersion: Number.isInteger(nodeVersion) ? nodeVersion : null,
+        treeVersion: Number.isInteger(treeVersion) ? treeVersion : null,
+        status: 'queued',
+        files: Array.isArray(changedFiles) ? changedFiles : [],
+        deleted: Array.isArray(deletedFiles) ? deletedFiles : [],
+        conflicts: [],
+        integration: null,
+        scope: Array.isArray(scope) ? scope : [],
+        preparedDir: typeof prepared?.dir === 'string' ? prepared.dir : null,
+        workspaceDir: typeof workspaceDir === 'string' ? workspaceDir : null,
+        before,
+        queuedAt: timestamp(),
+        createdAt: timestamp(),
+      })
+      if (saved.ok !== true) return saved
+      await recordAudit({
+        actor: { kind: 'engine', id: 'merge-queue' },
+        action: 'merge:queued',
+        source: 'engine',
+        projectId,
+        target: { kind: 'node', nodeId },
+        detail: { mergeId: saved.merge.mergeId, files: (changedFiles ?? []).length },
+      })
+      return { ok: true, merge: saved.merge }
+    })
+  }
+
+  /** 项目级集成检查：settings.integrationChecks（命令字符串/对象）。 */
+  function integrationChecksOf(project) {
+    const settings = isRecord(project?.settings) ? project.settings : {}
+    const raw = Array.isArray(settings.integrationChecks) ? settings.integrationChecks : []
+    return raw
+      .map((entry, index) => {
+        if (typeof entry === 'string') return { id: `integration-${index + 1}`, name: `集成检查 ${index + 1}`, command: entry, kind: 'cmd', expectedExit: 0 }
+        if (isRecord(entry) && typeof entry.command === 'string' && entry.command !== '') {
+          return { id: nonEmpty(entry.id) ? entry.id : `integration-${index + 1}`, name: String(entry.name ?? `集成检查 ${index + 1}`), command: entry.command, kind: 'cmd', expectedExit: Number.isInteger(entry.expectedExit) ? entry.expectedExit : 0, ...(Number.isFinite(entry.timeoutMs) ? { timeoutMs: entry.timeoutMs } : {}) }
+        }
+        return null
+      })
+      .filter((entry) => entry !== null)
+  }
+
+  /** 处理 queued 合并（引擎 tick 调用）：串行合并 → 节点 checks + 项目集成 checks → done/blocked。 */
+  async function processQueued({ projectId, isolationService, limit = 5 } = {}) {
+    const project = store.getProject(projectId)
+    if (project === undefined) return { ok: false, code: 'unknown-project', processed: 0 }
+    const results = []
+    const queued = store.listMerges(projectId)
+      .filter((merge) => merge.status === 'queued' || merge.status === 'merging')
+      .slice(0, limit)
+    for (const merge of queued) {
+      const running = await store.putMerge({ ...merge, status: 'merging', startedAt: timestamp() })
+      const item = running.ok === true ? running.merge : merge
+      const node = store.getNode(projectId, item.nodeId)
+      const prepared = {
+        dir: item.preparedDir,
+        root: item.workspaceDir,
+        files: new Map(Object.entries(isRecord(item.before) ? item.before : {})),
+      }
+      const discard = async () => {
+        if (isolationService && typeof isolationService.discard === 'function' && typeof item.preparedDir === 'string') {
+          try { await isolationService.discard({ prepared }) } catch { /* ignore */ }
+        }
+      }
+      if (node === undefined || node.status !== 'verifying' || typeof isolationService?.apply !== 'function') {
+        await store.putMerge({ ...item, status: 'skipped', finishedAt: timestamp() })
+        await discard()
+        results.push({ mergeId: item.mergeId, nodeId: item.nodeId, status: 'skipped', reason: 'node-not-verifying' })
+        continue
+      }
+      const merged = await isolationService.apply({
+        prepared,
+        scope: Array.isArray(item.scope) ? item.scope : [],
+        changedFiles: Array.isArray(item.files) ? item.files : [],
+        deletedFiles: Array.isArray(item.deleted) ? item.deleted : [],
+      })
+      if (merged.ok !== true) {
+        await store.transition(projectId, node.id, { to: 'blocked', event: 'fail', reason: { code: 'merge-conflict', message: merged.message ?? '合并冲突' } })
+        await store.putMerge({ ...item, status: 'conflict', conflicts: Array.isArray(merged.files) ? merged.files : [], finishedAt: timestamp() })
+        await notify({ projectId, nodeId: node.id, kind: 'node-blocked', dedupeKey: `blocked:${node.id}`, message: `节点「${node.name ?? node.id}」合并冲突：${merged.message ?? ''}` })
+        await discard()
+        results.push({ mergeId: item.mergeId, nodeId: node.id, status: 'conflict' })
+        continue
+      }
+      // 合并后：节点 checks（主工作区）+ 项目级集成 checks
+      const nodeChecks = Array.isArray(node.checks) ? node.checks : []
+      const threshold = Number.isFinite(project.settings?.checksThreshold) && project.settings.checksThreshold > 0
+        ? project.settings.checksThreshold
+        : DEFAULT_THRESHOLD
+      const checkResult = await runChecks(nodeChecks, { cwd: project.cwd, changedFiles: merged.files })
+      const acceptance = evaluateAcceptance({ checks: nodeChecks, results: checkResult.results, threshold })
+      const integrationList = integrationChecksOf(project)
+      const integrationResult = await runChecks(integrationList, { cwd: project.cwd, changedFiles: merged.files })
+      if (acceptance.ok !== true || integrationResult.ok !== true) {
+        const code = integrationResult.ok !== true ? 'integration-failed' : 'checks-failed'
+        const detail = integrationResult.ok !== true ? '项目级集成检查未通过' : '合并后节点验收未通过'
+        await store.transition(projectId, node.id, { to: 'blocked', event: 'fail', reason: { code, message: detail } })
+        await store.putMerge({
+          ...item,
+          status: 'failed',
+          integration: { nodeChecks: checkResult.results.length, projectChecks: integrationList.length, code },
+          finishedAt: timestamp(),
+        })
+        await notify({ projectId, nodeId: node.id, kind: 'node-blocked', dedupeKey: `blocked:${node.id}`, message: `节点「${node.name ?? node.id}」${detail}（${code}）` })
+        await discard()
+        results.push({ mergeId: item.mergeId, nodeId: node.id, status: 'failed', code })
+        continue
+      }
+      const done = await store.transition(projectId, node.id, {
+        to: 'done',
+        event: 'pass',
+        attemptId: item.attemptId ?? undefined,
+        expectedStatus: 'verifying',
+      })
+      if (done.ok !== true) {
+        await store.putMerge({ ...item, status: 'failed', integration: { code: done.code ?? 'transition-failed' }, finishedAt: timestamp() })
+        await discard()
+        results.push({ mergeId: item.mergeId, nodeId: node.id, status: 'failed', code: done.code })
+        continue
+      }
+      const doneNode = store.getNode(projectId, node.id)
+      const attempt = typeof store.listAttempts === 'function'
+        ? store.listAttempts(projectId, node.id).find((entry) => entry.attemptId === item.attemptId)
+        : undefined
+      try {
+        await recordAttemptEvidence({
+          store,
+          project,
+          node: doneNode ?? node,
+          attempt: { attemptId: item.attemptId ?? `merge-${item.mergeId}`, attemptNo: item.attemptNo ?? 1 },
+          claim: attempt?.claim ?? attempt?.result ?? { status: 'done', summary: '合并队列完成' },
+          checkResult,
+          evidence: { files: merged.files, deleted: merged.deleted, applied: { files: merged.files, deleted: merged.deleted } },
+          acceptance,
+          cwd: project.cwd,
+          sessionId: attempt?.sessionId,
+        })
+      } catch {
+        // 证据采集失败不阻塞 done
+      }
+      const locked = await lockAcceptance({
+        projectId,
+        node: doneNode ?? node,
+        attemptId: item.attemptId,
+        treeVersion: item.treeVersion ?? project.planVersion,
+        cwd: project.cwd,
+        files: merged.files,
+        deleted: merged.deleted,
+      })
+      await store.putMerge({
+        ...item,
+        status: 'applied',
+        integration: { nodeChecks: checkResult.results.length, projectChecks: integrationList.length, driftedNodes: locked?.drifted ?? [] },
+        finishedAt: timestamp(),
+      })
+      await recordAudit({
+        actor: { kind: 'engine', id: 'merge-queue' },
+        action: 'merge:integrated',
+        source: 'engine',
+        projectId,
+        target: { kind: 'node', nodeId: node.id },
+        detail: { mergeId: item.mergeId, projectChecks: integrationList.length, drifted: locked?.drifted ?? [] },
+      })
+      await discard()
+      results.push({ mergeId: item.mergeId, nodeId: node.id, status: 'applied', drifted: locked?.drifted ?? [] })
+    }
+    return { ok: true, processed: results.length, results }
+  }
+
+  return { applyIsolated, recordDirect, enqueue, processQueued, lockAcceptance, reconcile, sweepProject, hashFileOf, integrationChecksOf }
 }

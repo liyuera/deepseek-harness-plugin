@@ -146,6 +146,22 @@ test('orch_evidence 工具：list 返回证据+链校验，verify 只校验链',
   assert.equal(missing.code, 'unknown-evidence')
 })
 
+test('orch_project update：mergeQueue/integrationChecks 校验与落库', async () => {
+  const store = await seeded()
+  const handlers = makeToolHandlers({ store })
+  const updated = await handlers.project({
+    action: 'update', projectId: 'p1',
+    settings: { mergeQueue: true, integrationChecks: ['node -e "process.exit(0)"'] },
+  }, workspace)
+  assert.equal(updated.ok, true, updated.message)
+  assert.equal(store.getProject('p1').settings.mergeQueue, true)
+  assert.deepEqual(store.getProject('p1').settings.integrationChecks, ['node -e "process.exit(0)"'])
+  const badQueue = await handlers.project({ action: 'update', projectId: 'p1', settings: { mergeQueue: 'yes' } }, workspace)
+  assert.equal(badQueue.code, 'invalid-arguments')
+  const badChecks = await handlers.project({ action: 'update', projectId: 'p1', settings: { integrationChecks: [''] } }, workspace)
+  assert.equal(badChecks.code, 'invalid-arguments')
+})
+
 test('orch_review 工具：blind/list 经注入的盲评服务', async () => {
   const store = await seeded()
   const calls = []
