@@ -28,6 +28,8 @@
  *   requirements  key = `${projectId}/${requirementId}` (v4/S1)
  *   changesets    key = `${projectId}/${changesetId}`   (v4/S1)
  *   tree_versions key = `${projectId}/${version}`       (v4/S1；表名必须匹配 [a-z][a-z0-9_]*)
+ *   acceptance_locks key = `${projectId}/${nodeId}`     (v5/S4 验收后文件哈希锁)
+ *   merges        key = `${projectId}/${mergeId}`        (v5/S4 合并记录/集成漂移)
  *   evidence      key = `${projectId}/${evidenceId}`    (v4/S1)
  *   decisions     key = `${projectId}/${decisionId}`    (v4/S1)
  *   meta          key = 'write:seq'                  value = a bare number (see below)
@@ -47,15 +49,17 @@ import {
 
 export const DOMAIN_NAME = 'orchestrator'
 /** P4-02：v3 = 影响传播的 proposals 表（P3-01 的 v2 已含 attempts/notifications）。
- *  S1：v4 = 需求/变更集/树版本/证据/决策五张表（旧表结构不变）。 */
-export const DOMAIN_VERSION = 4
-/** v1/v2/v3 记录必须仍可打开；新表由 backend 初始化为空。 */
-export const COMPATIBLE_VERSIONS = Object.freeze([1, 2, 3])
+ *  S1：v4 = 需求/变更集/树版本/证据/决策五张表（旧表结构不变）。
+ *  S4：v5 = 验收锁 acceptance_locks + 合并记录 merges。 */
+export const DOMAIN_VERSION = 5
+/** v1–v4 记录必须仍可打开；新表由 backend 初始化为空。 */
+export const COMPATIBLE_VERSIONS = Object.freeze([1, 2, 3, 4])
 
 /** Declared table names, in declaration order. */
 export const TABLE_NAMES = Object.freeze([
   'projects', 'nodes', 'edges', 'attempts', 'notifications', 'proposals',
-  'requirements', 'changesets', 'tree_versions', 'evidence', 'decisions', 'meta',
+  'requirements', 'changesets', 'tree_versions', 'evidence', 'decisions',
+  'acceptance_locks', 'merges', 'meta',
 ])
 
 const EDGE_TYPES = Object.freeze(['depends', 'informs', 'blocks', 'verifies', 'consumes'])
@@ -304,6 +308,33 @@ export function buildValueSchemas({ z } = {}) {
       })).optional(),
       createdAt: z.number(),
     }),
+    // v5/S4：验收锁（键 `${projectId}/${nodeId}`）。
+    acceptanceLockValueSchema: z.looseObject({
+      lockId: z.string().min(1),
+      projectId: z.string().min(1),
+      nodeId: z.string().min(1),
+      treeVersion: z.number().int().nonnegative().nullable().optional(),
+      nodeVersion: z.number().int().positive().nullable().optional(),
+      scope: z.array(z.string()).optional(),
+      files: z.array(z.looseObject({
+        path: z.string().min(1),
+        hash: z.string().min(1),
+      })).optional(),
+      createdAt: z.number(),
+      updatedAt: z.number().optional(),
+    }),
+    // v5/S4：合并记录（键 `${projectId}/${mergeId}`）。
+    mergeValueSchema: z.looseObject({
+      mergeId: z.string().min(1),
+      projectId: z.string().min(1),
+      nodeId: z.string().min(1),
+      status: z.enum(['applied', 'conflict', 'skipped']),
+      createdAt: z.number(),
+      files: z.array(z.string()).optional(),
+      deleted: z.array(z.string()).optional(),
+      conflicts: z.array(z.string()).optional(),
+      integration: z.unknown().optional(),
+    }),
     // `store.js` records the write sequence as a BARE NUMBER
     // (`meta.put('write:seq', n + 1)`). The brief sketched `{ seq: z.number() }`;
     // declaring only that object would make the domain unopenable
@@ -350,6 +381,8 @@ export function buildDomainSpec({ z, defineDomain, schemas } = {}) {
       tree_versions: { valueSchema: built.treeVersionValueSchema },
       evidence: { valueSchema: built.evidenceValueSchema },
       decisions: { valueSchema: built.decisionValueSchema },
+      acceptance_locks: { valueSchema: built.acceptanceLockValueSchema },
+      merges: { valueSchema: built.mergeValueSchema },
       meta: { valueSchema: built.metaValueSchema },
     },
   })

@@ -65,6 +65,7 @@ export function createAttemptExecutor({
   baselineSnapshot = baseline,
   compareSnapshot = compare,
   isolation: isolationService,
+  mergeService,
   audit,
   now = Date.now,
   createAttemptId = () => `attempt-${randomUUID()}`,
@@ -366,12 +367,23 @@ export function createAttemptExecutor({
         if (isApproval) await recordApproval({ status: 'done', code: null, summary: currentClaim.summary })
         // P6-16：把隔离副本里 scope 内的改动回写主工作区（冲突 → merge-conflict）。
         if (isolation !== null && typeof isolationService.apply === 'function') {
-          const merged = await isolationService.apply({
-            prepared: isolation,
-            scope: Array.isArray(node.scope) ? node.scope : [],
-            changedFiles: evidence.files,
-            deletedFiles: evidence.deleted,
-          })
+          const merged = typeof mergeService?.applyIsolated === 'function'
+            ? await mergeService.applyIsolated({
+              projectId: project.id,
+              nodeId,
+              attemptId,
+              isolationService,
+              prepared: isolation,
+              scope: Array.isArray(node.scope) ? node.scope : [],
+              changedFiles: evidence.files,
+              deletedFiles: evidence.deleted,
+            })
+            : await isolationService.apply({
+              prepared: isolation,
+              scope: Array.isArray(node.scope) ? node.scope : [],
+              changedFiles: evidence.files,
+              deletedFiles: evidence.deleted,
+            })
           if (merged.ok !== true) {
             evidence.applyFailure = { code: merged.code ?? 'merge-conflict', files: merged.files ?? [] }
             return finishBlocked({
@@ -408,6 +420,36 @@ export function createAttemptExecutor({
           })
         } catch {
           // best-effort
+        }
+        // S4：非隔离工作区也落一条合并记录（隔离路径已在 applyIsolated 里记）。
+        if (isolation === null && typeof mergeService?.recordDirect === 'function') {
+          try {
+            await mergeService.recordDirect({
+              projectId: project.id,
+              nodeId,
+              attemptId,
+              files: evidence.files,
+              deleted: evidence.deleted,
+            })
+          } catch {
+            // 合并记录失败不阻塞 done
+          }
+        }
+        // S4：验收后锁定 + 交叉漂移检测（把本次改动影响的其它 done 节点标 stale）。
+        if (typeof mergeService?.lockAcceptance === 'function') {
+          try {
+            await mergeService.lockAcceptance({
+              projectId: project.id,
+              node: store.getNode(project.id, nodeId) ?? node,
+              attemptId,
+              treeVersion: project.planVersion,
+              cwd: project.cwd,
+              files: Array.isArray(evidence.applied?.files) ? evidence.applied.files : evidence.files,
+              deleted: Array.isArray(evidence.applied?.deleted) ? evidence.applied.deleted : evidence.deleted,
+            })
+          } catch {
+            // 锁写失败不阻塞 done；下一次 sweep/attempt 重试
+          }
         }
         await store.putAttempt({
           ...attempt,

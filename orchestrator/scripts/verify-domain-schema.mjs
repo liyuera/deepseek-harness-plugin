@@ -306,6 +306,33 @@ const decisionRecord = {
   createdAt: 1793994000000,
 }
 
+/** v5/S4：验收锁。 */
+const acceptanceLockRecord = {
+  lockId: 'lock-root',
+  projectId: 'proj-ab12-1',
+  nodeId: 'root',
+  treeVersion: 2,
+  nodeVersion: 1,
+  scope: ['src/**'],
+  files: [{ path: 'src/a.js', hash: 'a'.repeat(64) }],
+  createdAt: 1793994000000,
+  updatedAt: 1793994000000,
+}
+
+/** v5/S4：合并记录。 */
+const mergeRecord = {
+  mergeId: 'merge-root-attempt-1',
+  projectId: 'proj-ab12-1',
+  nodeId: 'root',
+  attemptId: 'attempt-1',
+  status: 'applied',
+  files: ['src/a.js'],
+  deleted: [],
+  conflicts: [],
+  integration: { driftedNodes: [] },
+  createdAt: 1793994000000,
+}
+
 function expectRejected(schema, value, label) {
   const result = schema.safeParse(value)
   assert.equal(result.success, false, `${label} must be rejected`)
@@ -319,18 +346,18 @@ const spec = buildDomainSpec({ z, defineDomain, schemas })
 
 check('domain spec: name/version/tables', () => {
   assert.equal(spec.name, 'orchestrator')
-  assert.equal(spec.version, 4)
+  assert.equal(spec.version, 5)
   assert.deepEqual(Object.keys(spec.tables).sort(), [
-    'attempts', 'changesets', 'decisions', 'edges', 'evidence', 'meta', 'nodes',
-    'notifications', 'projects', 'proposals', 'requirements', 'tree_versions',
+    'acceptance_locks', 'attempts', 'changesets', 'decisions', 'edges', 'evidence',
+    'merges', 'meta', 'nodes', 'notifications', 'projects', 'proposals', 'requirements', 'tree_versions',
   ])
   for (const name of Object.keys(spec.tables)) {
     assert.equal(typeof spec.tables[name].valueSchema?.parse, 'function', `${name}.valueSchema.parse must exist`)
   }
 })
 
-check('domain spec accepts v1/v2/v3 files (compatibleVersions)', () => {
-  assert.deepEqual([...(spec.compatibleVersions ?? [])], [1, 2, 3])
+check('domain spec accepts v1–v4 files (compatibleVersions)', () => {
+  assert.deepEqual([...(spec.compatibleVersions ?? [])], [1, 2, 3, 4])
 })
 
 check('defineDomain accepts the spec', () => {
@@ -505,6 +532,20 @@ check('proposal record parses and rejects a broken shape', () => {
   const applied = proposal.parse({ ...proposalRecord, appliedAt: 1793994000000, effect: { mode: 'auto', markedStale: ['root'] } })
   assert.equal(applied.effect.mode, 'auto')
   assert.equal(applied.appliedAt, 1793994000000)
+})
+
+check('v5 acceptance lock parses; missing files shape rejected', () => {
+  const schema = spec.tables.acceptance_locks.valueSchema
+  assert.deepEqual(schema.parse(acceptanceLockRecord), acceptanceLockRecord)
+  expectRejected(schema, { ...acceptanceLockRecord, files: [{ hash: 'x' }] }, 'lock file without path')
+  expectRejected(schema, { ...acceptanceLockRecord, nodeId: '' }, 'lock without nodeId')
+})
+
+check('v5 merge record parses; bad status rejected', () => {
+  const schema = spec.tables.merges.valueSchema
+  assert.deepEqual(schema.parse(mergeRecord), mergeRecord)
+  expectRejected(schema, { ...mergeRecord, status: 'wat' }, 'merge bad status')
+  expectRejected(schema, { ...mergeRecord, nodeId: '' }, 'merge without nodeId')
 })
 
 check('meta schema accepts the store write sequence', () => {

@@ -24,6 +24,14 @@
 - **盲评 reviewer**：`engine/blind-review.js` 构造不含开发自述的盲评输入 + outputSchema；`host/blind-reviewer.js` 一次性子代理盲评，结论落 `blind-review` 决策；`orch_review blind/list`。真机：cp-task 盲评 approve（子代理会话 `36e20597…`，只看到 1 改动文件 / 3 条证据，结论引用 stale/valid 证据）；`orch_audit review` 对 critical partial 决策记 reject 复核（rejectRate 1）。
 - 待做：抽样复核的 UI、误放率长期统计、命令级重放。
 
+## S4 进展（2026-11-23）
+
+- 领域 v5：`acceptance_locks`（节点 done 时的改动文件 sha256 锁）+ `merges`（applied/conflict + integration 漂移结论）；v4 数据打开无损（真机 unit v4→v5）。
+- 合并串行化：`engine/merge.js` 每项目内存队列包住 isolation 回写；非隔离回写也落 merge 记录。
+- 漂移检测：合并后交叉比对路径相交的锁；引擎 tick 每 5s `sweepProject` 核对 done 节点锁；文件变化 → `stale(merged-drift)` + 证据失效 + 通知 + 自动重验。
+- 真机：手工在 `CHANGESET-PROOF.md` 追加 drift 行 → 6s 内 `merge:drift` 审计 + 证据 `merged-drift` stale + 节点重验；重跑后 `merge-cp-task-… applied`、锁哈希更新为当前文件、证据 valid。
+- 未做：延迟合并队列（先验收后排队、拓扑序合并）、合并后项目级集成 checks、验收锁的 UI。
+
 ## 任务
 
 | ID | 交付 | 文件 | 验收 |

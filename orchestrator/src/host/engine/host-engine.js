@@ -11,6 +11,7 @@
  * 路由层：由 index.js 决定是否装配（未装配时路由返回 503 engine-unavailable）。
  */
 import { createAttemptExecutor } from './attempt.js'
+import { createMergeService } from './merge.js'
 import { createWorkspaceIsolation } from './isolation.js'
 import { createEngineController } from './controller.js'
 import { createGovernor } from './governance.js'
@@ -96,9 +97,13 @@ export function createHostEngine({
     notify: (input) => notifications.notify(input),
   })
 
+  const mergeService = createMergeService({ store, audit, notifications, now })
+  /** 漂移 sweep 节流（tick 2s，每 5s 扫一次即可）。 */
+  const mergeSweepAt = new Map()
   const executor = createAttemptExecutor({
     store,
     isolation,
+    mergeService,
     audit,
     ensureSession: async ({ projectId, nodeId, driverSessionId, forceNewSession, cwd }) => {
       if (forceNewSession === true && typeof store.setNodeChat === 'function') {
@@ -263,6 +268,16 @@ export function createHostEngine({
           } catch {
             // 续租失败：下一次 tick 或人工动作时重试
           }
+        }
+      }
+      // S4：验收后漂移 sweep（外部改动/他人合并 → done 节点 stale 重验）。
+      const lastSweep = mergeSweepAt.get(projectId) ?? 0
+      if (timestamp() - lastSweep >= 5_000) {
+        mergeSweepAt.set(projectId, timestamp())
+        try {
+          await mergeService.sweepProject({ projectId })
+        } catch {
+          // sweep 失败不影响调度
         }
       }
       await watchdog.tick()

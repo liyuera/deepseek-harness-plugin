@@ -995,3 +995,62 @@ export const DECISION_SCHEMA = {
     }
   },
 }
+
+// ===========================================================================
+// v5/S4：验收后锁定（文件哈希）与合并记录
+// ===========================================================================
+
+/** 验收锁：节点 done 时锁定 scope 内改动文件的哈希；漂移由 merge sweep 检出。 */
+export const ACCEPTANCE_LOCK_SCHEMA = {
+  parse(value) {
+    if (!isObject(value)) return fail('invalid-acceptance-lock', 'acceptance lock 必须是对象')
+    if (!nonEmpty(value.projectId)) return fail('invalid-acceptance-lock', 'projectId 必填')
+    if (!nonEmpty(value.nodeId)) return fail('invalid-acceptance-lock', 'nodeId 必填')
+    const files = Array.isArray(value.files)
+      ? value.files.filter(isObject).map((entry) => ({
+        path: nonEmpty(entry.path) ? entry.path : '',
+        hash: nonEmpty(entry.hash) ? entry.hash : 'missing',
+      })).filter((entry) => entry.path !== '')
+      : []
+    const now = Date.now()
+    return {
+      ok: true,
+      value: {
+        lockId: nonEmpty(value.lockId) ? value.lockId : `lock-${value.nodeId}`,
+        projectId: value.projectId,
+        nodeId: value.nodeId,
+        treeVersion: Number.isInteger(value.treeVersion) ? value.treeVersion : null,
+        nodeVersion: Number.isInteger(value.nodeVersion) ? value.nodeVersion : null,
+        scope: Array.isArray(value.scope) ? value.scope.filter(nonEmpty) : [],
+        files,
+        createdAt: Number.isFinite(value.createdAt) ? value.createdAt : now,
+        updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : now,
+      },
+    }
+  },
+}
+
+/** 合并记录：一次回写（含冲突/集成漂移结果），供审计/合并队列 UI。 */
+export const MERGE_SCHEMA = {
+  parse(value) {
+    if (!isObject(value)) return fail('invalid-merge', 'merge 必须是对象')
+    if (!nonEmpty(value.projectId)) return fail('invalid-merge', 'projectId 必填')
+    if (!nonEmpty(value.nodeId)) return fail('invalid-merge', 'nodeId 必填')
+    return {
+      ok: true,
+      value: {
+        mergeId: nonEmpty(value.mergeId) ? value.mergeId : `merge-${value.nodeId}`,
+        projectId: value.projectId,
+        nodeId: value.nodeId,
+        attemptId: nonEmpty(value.attemptId) ? value.attemptId : null,
+        status: ['applied', 'conflict', 'skipped'].includes(value.status) ? value.status : 'applied',
+        files: Array.isArray(value.files) ? value.files.filter(nonEmpty) : [],
+        deleted: Array.isArray(value.deleted) ? value.deleted.filter(nonEmpty) : [],
+        conflicts: Array.isArray(value.conflicts) ? value.conflicts.filter(nonEmpty) : [],
+        integration: isObject(value.integration) ? value.integration : null,
+        createdAt: Number.isFinite(value.createdAt) ? value.createdAt : Date.now(),
+      },
+    }
+  },
+}
+

@@ -1,10 +1,12 @@
 /** storageDomain 适配 + 写队列 + 项目/节点/边/attempt/通知 CRUD（唯一 writer；不 import @deepseek-ai/*）。 */
 import {
+  ACCEPTANCE_LOCK_SCHEMA,
   ATTEMPT_SCHEMA,
   CHANGESET_SCHEMA,
   DECISION_SCHEMA,
   EDGE_SCHEMA,
   EVIDENCE_SCHEMA,
+  MERGE_SCHEMA,
   NODE_SCHEMA,
   NOTIFICATION_SCHEMA,
   PROPOSAL_SCHEMA,
@@ -79,6 +81,9 @@ export function createStore(domain, options = {}) {
   const treeVersions = domain.table('tree_versions')
   const evidenceTable = domain.table('evidence')
   const decisions = domain.table('decisions')
+  // v5/S4：验收锁与合并记录。
+  const acceptanceLocks = domain.table('acceptance_locks')
+  const merges = domain.table('merges')
   // meta 表在真实 storageDomain 里可能尚未注册（table('meta') 会 throw）。
   // write:seq 只是观测用序号：meta 不可用则整体跳过，store 其余功能不受影响。
   let meta = null
@@ -159,6 +164,16 @@ export function createStore(domain, options = {}) {
       && (filter?.status === undefined || record.status === filter.status))
     .sort((a, b) => (a.issuedAt ?? 0) - (b.issuedAt ?? 0) || a.decisionId.localeCompare(b.decisionId))
   const getDecision = (projectId, decisionId) => decisions.get(nodeKey(projectId, decisionId))
+  const listAcceptanceLocks = (projectId) => rows(acceptanceLocks)
+    .map(([, value]) => value)
+    .filter((record) => record.projectId === projectId)
+    .sort((a, b) => String(a.nodeId).localeCompare(String(b.nodeId)))
+  const getAcceptanceLock = (projectId, nodeId) => acceptanceLocks.get(nodeKey(projectId, nodeId))
+  const listMerges = (projectId) => rows(merges)
+    .map(([, value]) => value)
+    .filter((record) => record.projectId === projectId)
+    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.mergeId.localeCompare(b.mergeId))
+  const getMerge = (projectId, mergeId) => merges.get(nodeKey(projectId, mergeId))
 
   const bumpWriteSeq = async () => {
     if (meta === null) return
@@ -388,6 +403,8 @@ export function createStore(domain, options = {}) {
       const treeVersionKeys = projectRecordKeys(treeVersions)
       const evidenceKeys = projectRecordKeys(evidenceTable)
       const decisionKeys = projectRecordKeys(decisions)
+      const lockKeys = projectRecordKeys(acceptanceLocks)
+      const mergeKeys = projectRecordKeys(merges)
       try {
         for (const key of nodeKeys) await nodes.delete(key)
         for (const key of edgeKeys) await edges.delete(key)
@@ -399,6 +416,8 @@ export function createStore(domain, options = {}) {
         for (const key of treeVersionKeys) await treeVersions.delete(key)
         for (const key of evidenceKeys) await evidenceTable.delete(key)
         for (const key of decisionKeys) await decisions.delete(key)
+        for (const key of lockKeys) await acceptanceLocks.delete(key)
+        for (const key of mergeKeys) await merges.delete(key)
         await projects.delete(projectId)
       } catch (error) {
         return storageFailed(error)
@@ -672,6 +691,59 @@ export function createStore(domain, options = {}) {
   // 只追加——树版本同 version 不同 hash 拒绝；证据/决策同 id 只允许生命周期字段变化，
   // 内容哈希不同即拒绝。证据追加时自动补 prevHash 与单调 createdAt，保证链顺序可校验。
   // -------------------------------------------------------------------------
+
+  async function putAcceptanceLock(input) {
+    const parsed = ACCEPTANCE_LOCK_SCHEMA.parse(input)
+    if (!parsed.ok) return parsed
+    return withWrite(async () => {
+      if (getProject(parsed.value.projectId) === undefined) {
+        return fail('unknown-project', `项目不存在：${parsed.value.projectId}`)
+      }
+      const key = nodeKey(parsed.value.projectId, parsed.value.nodeId)
+      const existing = acceptanceLocks.get(key)
+      const next = {
+        ...parsed.value,
+        createdAt: existing === undefined ? parsed.value.createdAt : existing.createdAt,
+        updatedAt: Date.now(),
+      }
+      try {
+        await acceptanceLocks.put(key, next)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, lock: next }
+    })
+  }
+
+  async function putMerge(input) {
+    const parsed = MERGE_SCHEMA.parse(input)
+    if (!parsed.ok) return parsed
+    return withWrite(async () => {
+      if (getProject(parsed.value.projectId) === undefined) {
+        return fail('unknown-project', `项目不存在：${parsed.value.projectId}`)
+      }
+      const key = nodeKey(parsed.value.projectId, parsed.value.mergeId)
+      const existing = merges.get(key)
+      if (existing !== undefined) {
+        // 合并记录只允许补 integration（回写后的漂移结论），其余字段不可变。
+        const next = { ...existing, integration: parsed.value.integration ?? existing.integration }
+        try {
+          await merges.put(key, next)
+        } catch (error) {
+          return storageFailed(error)
+        }
+        return { ok: true, merge: next, created: false }
+      }
+      try {
+        await merges.put(key, parsed.value)
+      } catch (error) {
+        return storageFailed(error)
+      }
+      await bumpWriteSeq()
+      return { ok: true, merge: parsed.value, created: true }
+    })
+  }
 
   async function putRequirement(input) {
     const parsed = REQUIREMENT_SCHEMA.parse(input)
@@ -978,6 +1050,8 @@ export function createStore(domain, options = {}) {
     putTreeVersion, getTreeVersion, listTreeVersions,
     putEvidence, getEvidence, listEvidence,
     putDecision, getDecision, listDecisions,
+    putAcceptanceLock, getAcceptanceLock, listAcceptanceLocks,
+    putMerge, getMerge, listMerges,
     transition,
     health: () => ({
       openedAt,
@@ -991,6 +1065,8 @@ export function createStore(domain, options = {}) {
       treeVersions: rows(treeVersions).length,
       evidence: rows(evidenceTable).length,
       decisions: rows(decisions).length,
+      acceptanceLocks: rows(acceptanceLocks).length,
+      merges: rows(merges).length,
     }),
   }
 }
