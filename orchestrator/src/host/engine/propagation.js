@@ -13,6 +13,7 @@
  * 结构删减（patch.deletes）不自动执行：这类 patch 只走人工影响门禁（P4-05 处理）。
  */
 import { computeImpact, decidePropagation } from './impact.js'
+import { invalidateEvidenceFor } from './evidence-invalidation.js'
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const fail = (code, message) => ({ ok: false, code, message })
@@ -204,11 +205,26 @@ export function createPropagationService({ store, now = Date.now, createGateId }
     }
     const doneGate = await store.transition(projectId, gateId, { to: 'done', event: 'human-approve' })
     if (doneGate.ok !== true) return doneGate
+    const invalidatedEvidence = await invalidateEvidenceFor({
+      store,
+      projectId,
+      nodeIds: [proposal.nodeId, ...stale],
+      code: 'propagation',
+      message: `影响门禁 ${gateId} 批准`,
+    })
     const saved = await store.putProposal({
       ...proposal,
       effect: { ...effect, gateDecision: { action: 'approved', by, at: timestampValue } },
     })
-    return { ok: true, gateId, approved: true, unblocked, stale, proposal: saved.ok ? saved.proposal : proposal }
+    return {
+      ok: true,
+      gateId,
+      approved: true,
+      unblocked,
+      stale,
+      evidenceInvalidated: invalidatedEvidence,
+      proposal: saved.ok ? saved.proposal : proposal,
+    }
   }
 
   return {
@@ -284,16 +300,24 @@ export function createPropagationService({ store, now = Date.now, createGateId }
 
       // auto：下游 stale（patch 已在上方应用）
       const stale = await markStale({ projectId: proposal.projectId, impact, changeClass: proposal.changeClass })
+      const invalidatedEvidence = await invalidateEvidenceFor({
+        store,
+        projectId: proposal.projectId,
+        nodeIds: [proposal.nodeId, ...stale.markedStale, ...stale.deferred.map((item) => item.nodeId)],
+        code: 'propagation',
+        message: `提议 ${proposal.proposalId} 传播`,
+      })
       const effect = {
         mode: 'auto',
         reasons: decision.reasons,
         appliedNode: { nodeId: node.id, version: applied.node.version },
         markedStale: stale.markedStale,
         deferred: stale.deferred,
+        evidenceInvalidated: invalidatedEvidence,
         affectedCount: targets.length,
       }
       const saved = await recordEffect(proposal, effect)
-      return { ok: true, already: false, mode: 'auto', effect, node: applied.node, proposal: saved }
+      return { ok: true, already: false, mode: 'auto', effect, node: applied.node, evidenceInvalidated: invalidatedEvidence, proposal: saved }
     },
   }
 }

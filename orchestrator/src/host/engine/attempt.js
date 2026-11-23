@@ -355,7 +355,10 @@ export function createAttemptExecutor({
       evidence.checks = checkResult.results
       const acceptance = evaluateAcceptance({ checks: checkList, results: checkResult.results, threshold })
       const mismatch = claimMismatch(currentClaim, evidence)
-      const passed = acceptance.ok && mismatch === null
+      // S2 只读验收：checks.paths 声明的验收文件被开发侧改动 → 直接判失败。
+      const acceptanceTamper = acceptanceTamperOf({ checks: checkList, evidence })
+      if (acceptanceTamper !== null) evidence.acceptanceTamper = acceptanceTamper
+      const passed = acceptance.ok && mismatch === null && acceptanceTamper === null
       const turnEnd = turnValues(currentTurn).turnEnd
       const turnStart = attemptTurnStart
 
@@ -433,9 +436,11 @@ export function createAttemptExecutor({
         }
       }
 
-      const reason = mismatch !== null && mismatch !== undefined
-        ? mismatch
-        : { code: 'checks-failed', message: acceptanceMessage(acceptance) }
+      const reason = acceptanceTamper !== null
+        ? { code: acceptanceTamper.code, message: acceptanceTamper.message }
+        : (mismatch !== null && mismatch !== undefined
+          ? mismatch
+          : { code: 'checks-failed', message: acceptanceMessage(acceptance) })
 
       // 审批节点：驳回 = 终态决定，不做 continuation（人工可在 UI 重新发起）。
       if (correctionRounds >= (isApproval ? 0 : maxCorrectionRounds)) {
@@ -765,6 +770,31 @@ function attributeOutOfScope({ store, project, nodeId, outOfScope, attemptStart 
     else violations.push(path)
   }
   return { violations, foreign, foreignFrom: [...concurrentIds].sort() }
+}
+
+/**
+ * 只读验收守卫（S2）：checks 里声明 `paths` 的验收脚本/夹具在 attempt 期间不得被开发侧改动。
+ * 命中返回 `{code:'acceptance-tampered', message}`；否则 null。
+ * `evidence` 为 collectEvidence 的 diff（files/deleted/outOfScope）。
+ */
+export function acceptanceTamperOf({ checks, evidence } = {}) {
+  const paths = (Array.isArray(checks) ? checks : [])
+    .flatMap((check) => (Array.isArray(check?.paths) ? check.paths : []))
+    .filter((glob) => typeof glob === 'string' && glob !== '')
+  if (paths.length === 0) return null
+  const matcher = compileScope(paths)
+  const touched = [
+    ...(Array.isArray(evidence?.files) ? evidence.files : []),
+    ...(Array.isArray(evidence?.deleted) ? evidence.deleted : []),
+    ...(Array.isArray(evidence?.outOfScope) ? evidence.outOfScope : []),
+  ].filter((path) => typeof path === 'string')
+  const hit = [...new Set(touched.filter((path) => matcher(path)))]
+  if (hit.length === 0) return null
+  return {
+    code: 'acceptance-tampered',
+    message: `验收文件被修改：${hit.slice(0, 3).join(', ')}${hit.length > 3 ? ' 等' : ''}`,
+    paths: hit,
+  }
 }
 
 async function collectEvidence({ cwd, project, node, snapshot, compareSnapshot }) {

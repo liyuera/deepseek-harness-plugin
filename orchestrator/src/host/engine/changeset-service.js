@@ -19,7 +19,7 @@ import { computeProgress } from './traceability.js'
 import { budgetLimits } from './budget.js'
 import { evaluatePolicy, POLICY_ID, POLICY_VERSION } from './policy.js'
 import { consumeDecision, issueDecision, verifyDecision } from './decision.js'
-import { markEvidenceStale } from './evidence.js'
+import { invalidateEvidenceFor } from './evidence-invalidation.js'
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const nonEmpty = (value) => typeof value === 'string' && value.trim() !== ''
@@ -588,17 +588,14 @@ export function createChangesetService({ store, audit, startEngine, now = Date.n
       ...deferred.map((item) => item.nodeId),
       ...(Array.isArray(changeset.invalidation?.affected) ? changeset.invalidation.affected : []),
     ])
-    const evidenceInvalidated = []
-    for (const evidence of store.listEvidence(projectId)) {
-      if (!affectedNodeIds.has(evidence.nodeId)) continue
-      if (evidence.status !== 'valid') continue
-      const saved = await store.putEvidence(markEvidenceStale(evidence, {
-        code: 'changeset',
-        message: `变更集 ${changeset.changesetId} 使证据失效`,
-        at: timestamp(),
-      }))
-      if (saved.ok) evidenceInvalidated.push(evidence.evidenceId)
-    }
+    const evidenceInvalidated = await invalidateEvidenceFor({
+      store,
+      projectId,
+      nodeIds: [...affectedNodeIds],
+      code: 'changeset',
+      message: `变更集 ${changeset.changesetId} 使证据失效`,
+      now: timestamp,
+    })
 
     // 新树版本（快照 = 应用后任务树；approval 绑定 decision）。
     const nextTree = treeOf(projectId)

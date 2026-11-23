@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createStore } from '../src/host/store.js'
 import { makeToolHandlers } from '../src/host/tools.js'
 import { makeEvidence } from '../src/host/engine/evidence.js'
+import { commandHashOf } from '../src/host/engine/evidence-collector.js'
 
 const fakeDomain = () => {
   const tables = new Map()
@@ -105,6 +106,18 @@ test('orch_evidence 工具：list 返回证据+链校验，verify 只校验链',
   const verified = await handlers.evidence({ action: 'verify', projectId: 'p1' }, workspace)
   assert.equal(verified.data.chain.ok, true)
   assert.equal(verified.data.count, 1)
+
+  // replay：与当前节点/环境一致才 ok。先造一条 commandHash 匹配的证据。
+  await store.putEvidence(makeEvidence({
+    evidenceId: 'ev-2', projectId: 'p1', nodeId: 'task-a', kind: 'test', content: 'ok-2',
+    nodeVersion: 1, treeVersion: 1, commandHash: commandHashOf([]),
+  }))
+  const replayed = await handlers.evidence({ action: 'replay', projectId: 'p1', evidenceId: 'ev-2' }, workspace)
+  assert.equal(replayed.ok, true, replayed.message)
+  assert.equal(replayed.data.replay.ok, true)
+  assert.deepEqual(replayed.data.replay.mismatches, [])
+  const missing = await handlers.evidence({ action: 'replay', projectId: 'p1', evidenceId: 'ev-nope' }, workspace)
+  assert.equal(missing.code, 'unknown-evidence')
 })
 
 test('orch_status 返回加权完成量（遗留项目按状态兜底）', async () => {

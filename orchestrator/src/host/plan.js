@@ -18,6 +18,7 @@ import path from 'node:path'
 import { NODE_SCHEMA, REQUIREMENT_SCHEMA, validatePlan } from './domain.js'
 import { buildChangeset, markChangesetApplied, markChangesetClosed, subjectOfChangeset, taskTreeOf } from './engine/changeset.js'
 import { checksHashOf, treeHashOf } from './engine/tree-version.js'
+import { invalidateEvidenceFor } from './engine/evidence-invalidation.js'
 import { subjectHashOf } from './engine/decision.js'
 
 export const PLAN_GATE_PREFIX = 'sys:plan-approval-v'
@@ -257,6 +258,18 @@ export function createPlanService({ store } = {}) {
     for (const edge of checked.edges) {
       const written = await store.putEdge({ ...edge, projectId })
       if (!written.ok) return fail(written.code ?? 'storage-failed', `边写入失败：${edge.id}`)
+    }
+    // 计划重提会把节点规格重置为 draft：旧证据全部失效（不变量：规格变了证据不可复用）。
+    try {
+      await invalidateEvidenceFor({
+        store,
+        projectId,
+        nodeIds: normalizedPlanNodes.map((node) => node.id),
+        code: 'plan-resubmit',
+        message: `计划 v${String(planVersion)} 重新提交`,
+      })
+    } catch {
+      // 证据失效失败不阻塞计划提交
     }
     for (const requirement of addedRequirements) {
       const written = await store.putRequirement(requirement)

@@ -10,6 +10,7 @@
 - `orch_evidence` 工具（list/verify）；state 载荷带最近 20 条证据；节点详情新增「证据链」区块。
 - 进度改为逐节点兜底（有证据按证据，无证据按 done 状态），项目卡显示 `按状态 N`。
 - 真机：项目「变更集计划验证」两次变更集应用 → 旧证据 stale（内容哈希不变）→ 重跑生成新证据（prevHash 链接）→ `orch_evidence verify` 2 条链校验通过；详情证据链可读。
+- 只读验收守卫（`checks.paths` 文件被改 → `acceptance-tampered`）、证据 replay（记录/命令/验收项/依赖锁一致性）、统一失效入口（changeset apply / propagation / plan 重提）已实现；真机 replay：有效证据 ok，stale 证据返回 `status/nodeVersion` mismatch。
 
 ## 任务
 

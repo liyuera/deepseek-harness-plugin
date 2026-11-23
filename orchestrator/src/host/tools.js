@@ -32,6 +32,7 @@ import { createPlanService, scanWorkspace } from './plan.js'
 import { createChangesetService } from './engine/changeset-service.js'
 import { computeProgress } from './engine/traceability.js'
 import { verifyEvidenceChain } from './engine/evidence.js'
+import { replayManifest } from './engine/evidence-replay.js'
 import { taskTreeOf } from './engine/changeset.js'
 import path from 'node:path'
 
@@ -205,7 +206,8 @@ export const TOOL_PARAMETERS = Object.freeze({
     },
   }, ['projectId', 'nodes']),
   evidence: objectSchema({
-    action: { type: 'string', enum: ['list', 'verify'], description: 'list 列出证据并校验链；verify 只校验链' },
+    action: { type: 'string', enum: ['list', 'verify', 'replay'], description: 'list 列出证据并校验链；verify 只校验链；replay 复核单条证据与当前节点/环境是否一致' },
+    evidenceId: { type: 'string', description: 'replay 的证据 id' },
     projectId: { type: 'string', description: '所属项目 id' },
     nodeId: { type: 'string', description: 'list 可按节点过滤' },
     status: { type: 'string', description: 'list 可按状态过滤（valid/stale/…）' },
@@ -275,7 +277,7 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   propose: '编排台变更提议：把既有节点的 spec/contract/structure/scope 变更写入 proposals（同 node+类别合并）、返回影响面；人工批准后由宿主执行传播，不直接改节点。',
   submitResult: '编排台节点执行结果：在 task/review 或普通审批节点（gate/human，非系统门禁）会话里提交 claim（status/summary/changedFiles…）。claim 只触达验收流程，不直接写 done；终态由引擎写。',
   retry: '编排台重试：把 blocked 节点解除阻塞回 ready（引擎会重新派发）；非 blocked 节点拒绝。与画布「重试」按钮同义。',
-  evidence: '编排台证据（S2）：list 列出项目的可复现证据（内容哈希/环境锁/命令哈希/验收项）并校验哈希链；verify 只校验链。',
+  evidence: '编排台证据（S2）：list 列出项目的可复现证据（内容哈希/环境锁/命令哈希/验收项）并校验哈希链；verify 只校验链；replay 复核单条证据（记录哈希/命令哈希/验收项/依赖锁）与当前状态是否一致。',
   require: '编排台需求（v2）：list/create/update/drop 需求项（statement/priority/acceptance）；需求→节点→验收→证据可追踪，策略会检查覆盖。',
   change: '编排台变更集（v2）：preview 生成草案并返回影响面/策略判定/进度预估；apply 经决策或策略自动批准后应用，标 stale/失效证据/写新树版本；list/get 只读。',
 })
@@ -765,6 +767,19 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
       const all = store.listEvidence(guard.project.id)
       const chain = verifyEvidenceChain(all)
       if (action === 'verify') return { ok: true, data: { chain, count: all.length } }
+      if (action === 'replay') {
+        if (!nonEmptyString(input.evidenceId)) return fail('invalid-arguments', 'replay 需要 evidenceId')
+        const evidence = store.getEvidence(guard.project.id, input.evidenceId)
+        if (evidence === undefined) return fail('unknown-evidence', `证据不存在：${input.evidenceId}`)
+        const node = store.getNode(guard.project.id, evidence.nodeId) ?? null
+        return {
+          ok: true,
+          data: {
+            replay: replayManifest({ evidence, node, cwd: guard.project.cwd }),
+            evidence: { evidenceId: evidence.evidenceId, nodeId: evidence.nodeId, status: evidence.status, contentHash: evidence.contentHash },
+          },
+        }
+      }
       if (action !== 'list') return fail('invalid-action', `未知 action：${String(action)}`)
       const filtered = all.filter((item) => (input.nodeId === undefined || item.nodeId === input.nodeId)
         && (input.status === undefined || item.status === input.status))
