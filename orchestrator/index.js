@@ -293,6 +293,7 @@ export function apply(ctx) {
           proposalService,
           propagationService,
           gateService: propagationService,
+          changesetService,
           pubsub: hub,
           audit,
         })

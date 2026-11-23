@@ -186,13 +186,14 @@ function fakeConnection() {
   }
 }
 
-test('channel registers sixteen exact routes and enforces the JSON body contract', async () => {
+test('channel registers seventeen exact routes and enforces the JSON body contract', async () => {
   const connection = fakeConnection()
   const warnings = []
   const dispose = registerChannelRoutes(connection, routes, { log: (message) => warnings.push(message) })
-  assert.equal(connection.registered.size, 16)
+  assert.equal(connection.registered.size, 17)
   assert.deepEqual([...connection.registered.keys()].sort(), [
     '/api/orchestrator/action',
+    '/api/orchestrator/changeset',
     '/api/orchestrator/command',
     '/api/orchestrator/engine',
     '/api/orchestrator/gate',
@@ -688,4 +689,64 @@ test('plan/draft ensures a project-workspace driver and queues a plan prompt', a
   const failed = await promptDown.planDraft({ body: { projectId: 'proj-draft', requirement: 'x' } })
   assert.equal(failed.status, 503)
   assert.equal((await failed.json()).code, 'prompt-failed')
+})
+
+
+// ── S3：变更集人工审批通道（UI 卡片 → decide+apply） ─────────────────────
+
+test('POST /changeset decide approve：human 决策 + 自动 apply；reject 直接关闭', async () => {
+  const { createChangesetService } = await import('../src/host/engine/changeset-service.js')
+  const store = createStore(fakeDomain())
+  const changesetService = createChangesetService({ store })
+  const handlers = makeRouteHandlers({
+    store,
+    lookupWorkspace: (sessionId) => live.get(sessionId),
+    changesetService,
+  })
+  await store.openProject({ id: 'p3', name: '变更集审批', cwd: '/tmp/demo', status: 'running', planVersion: 1, approvedPlanVersion: 1 })
+  await store.putNode({ id: 'root', projectId: 'p3', parentId: null, kind: 'project', name: '变更集审批', status: 'done' })
+  await store.putNode({ id: 'phase', projectId: 'p3', parentId: 'root', kind: 'phase', name: '阶段', status: 'done' })
+  await store.putNode({
+    id: 'task-a', projectId: 'p3', parentId: 'phase', kind: 'task', cat: 'api', name: '接口',
+    status: 'done', version: 1, acceptance: ['返回 200'], scope: ['src/a.js'],
+  })
+  const preview = await changesetService.preview({
+    projectId: 'p3',
+    changes: { nodes: [{ op: 'update', nodeId: 'task-a', patch: { intent: '执行数据库迁移' } }] },
+    author: { kind: 'agent', id: 'sess-planner' },
+  })
+  assert.equal(preview.ok, true, preview.message)
+  const escalated = await changesetService.apply({ projectId: 'p3', changesetId: preview.data.changeset.changesetId })
+  assert.equal(escalated.ok, false)
+  assert.equal(escalated.code, 'needs-approval')
+
+  const decided = await handlers.changeset({
+    sessionId: 'driver-1',
+    body: { action: 'decide', projectId: 'p3', changesetId: preview.data.changeset.changesetId, decision: 'approve', reason: '人工确认' },
+  })
+  assert.equal(decided.status, 200)
+  const decidedBody = await bodyOf(decided)
+  assert.equal(decidedBody.ok, true, decidedBody.message)
+  assert.equal(decidedBody.data.changeset.status, 'applied')
+  assert.equal(decidedBody.data.decision.verdict, 'approve')
+  assert.equal(store.getProject('p3').planVersion, 2)
+  assert.equal(store.getTreeVersion('p3', 2).approval.decisionId, decidedBody.data.decision.decisionId)
+
+  // 第二条：驳回路径
+  const second = await changesetService.preview({
+    projectId: 'p3',
+    changes: { nodes: [{ op: 'update', nodeId: 'task-a', patch: { intent: '执行数据库迁移二' } }] },
+    author: { kind: 'agent', id: 'sess-planner' },
+  })
+  assert.equal(second.ok, true, second.message)
+  const secondEscalated = await changesetService.apply({ projectId: 'p3', changesetId: second.data.changeset.changesetId })
+  assert.equal(secondEscalated.code, 'needs-approval')
+  const rejected = await handlers.changeset({
+    sessionId: 'driver-1',
+    body: { action: 'decide', projectId: 'p3', changesetId: second.data.changeset.changesetId, decision: 'reject', reason: '风险过高' },
+  })
+  assert.equal(rejected.status, 200)
+  const rejectedBody = await bodyOf(rejected)
+  assert.equal(rejectedBody.ok, true)
+  assert.equal(rejectedBody.data.changeset.status, 'rejected')
 })

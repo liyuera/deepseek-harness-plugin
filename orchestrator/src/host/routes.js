@@ -229,6 +229,7 @@ export function makeRouteHandlers({
   proposalService,
   propagationService,
   gateService,
+  changesetService,
   pubsub,
   audit,
 } = {}) {
@@ -675,6 +676,60 @@ export function makeRouteHandlers({
     },
 
     /**
+     * 变更集人工审批（S3）：decide approve 后自动 apply；reject 直接关闭变更集。
+     * 仅客户端通道可用（带认证），agent 走 orch_change 工具。
+     *
+     * @param {{sessionId?: string, body?: object}} input
+     */
+    async changeset({ sessionId, body } = {}) {
+      const payload = isPlainObject(body) ? body : {}
+      const owned = globalProject(payload.projectId)
+      if (owned.error !== undefined) return owned.error
+      if (changesetService === undefined || changesetService === null || typeof changesetService.decide !== 'function') {
+        return staticError(500, 'changeset-service-unavailable', '变更集服务不可用')
+      }
+      const changesetId = typeof payload.changesetId === 'string' && payload.changesetId !== '' ? payload.changesetId : ''
+      if (changesetId === '') return staticError(400, 'invalid-arguments', 'changesetId 必填')
+      const actor = { kind: 'user', id: typeof sessionId === 'string' && sessionId !== '' ? sessionId : 'ui' }
+      const action = typeof payload.action === 'string' ? payload.action : 'apply'
+      try {
+        if (action === 'decide') {
+          const verdict = payload.decision === 'reject' ? 'reject' : 'approve'
+          const decided = await changesetService.decide({
+            projectId: owned.project.id,
+            changesetId,
+            verdict,
+            reason: typeof payload.reason === 'string' ? payload.reason : '',
+            actor,
+          })
+          if (decided.ok !== true) return json(409, { ok: false, code: decided.code ?? 'decide-failed', message: decided.message ?? '审批失败' })
+          if (verdict === 'reject') return ok({ ...decided.data })
+          const applied = await changesetService.apply({
+            projectId: owned.project.id,
+            changesetId,
+            decisionId: decided.data.decision.decisionId,
+            actor,
+          })
+          if (applied.ok !== true) return json(409, { ok: false, code: applied.code ?? 'apply-failed', message: applied.message ?? '应用失败', policy: applied.policy })
+          return ok({ ...applied.data, decision: decided.data.decision })
+        }
+        if (action === 'apply') {
+          const applied = await changesetService.apply({
+            projectId: owned.project.id,
+            changesetId,
+            decisionId: typeof payload.decisionId === 'string' ? payload.decisionId : undefined,
+            actor,
+          })
+          if (applied.ok !== true) return json(409, { ok: false, code: applied.code ?? 'apply-failed', message: applied.message ?? '应用失败', policy: applied.policy })
+          return ok(applied.data)
+        }
+        return staticError(400, 'invalid-action', '未知 action')
+      } catch {
+        return staticError(500, 'internal-error', '变更集动作失败')
+      }
+    },
+
+    /**
      * 影响面预览 + 待确认提议（P4-03）：影响卡的只读数据面，不落库。
      *
      * @param {{url?: URL}} input
@@ -1064,6 +1119,7 @@ export function makeRouteHandlers({
       proposal: raw.proposal ?? api.proposal,
       gate: raw.gate ?? api.gate,
       retry: raw.retry ?? api.retry,
+      changeset: raw.changeset ?? api.changeset,
     }
     const payload = isPlainObject(body.payload) ? body.payload : {}
     // 画布人工按钮：只记日志（不改变宿主状态）。
@@ -1305,6 +1361,7 @@ export function registerChannelRoutes(connection, handlers, options = {}) {
     ['/api/orchestrator/proposal', ['POST'], 'proposal'],
     ['/api/orchestrator/gate', ['POST'], 'gate'],
     ['/api/orchestrator/retry', ['POST'], 'retry'],
+    ['/api/orchestrator/changeset', ['POST'], 'changeset'],
     ['/api/orchestrator/subscribe', ['GET'], 'subscribe'],
     ['/api/orchestrator/command', ['POST'], 'command'],
   ]

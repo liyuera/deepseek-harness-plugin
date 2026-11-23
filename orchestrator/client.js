@@ -186,6 +186,7 @@ window.__ModuleLoader__.load({
       proposal: '/api/orchestrator/proposal',
       gate: '/api/orchestrator/gate',
       retry: '/api/orchestrator/retry',
+      changeset: '/api/orchestrator/changeset',
       command: '/api/orchestrator/command',
       audit: '/api/orchestrator/audit',
     }
@@ -651,6 +652,9 @@ window.__ModuleLoader__.load({
       "detail.evidence": "证据",
       "detail.evidenceEmpty": "暂无证据。",
       "detail.stale": "失效原因",
+      "detail.pendingChangesets": "待审批变更集",
+      "detail.approveApply": "批准并应用",
+      "detail.reject": "驳回",
       "detail.evidenceChain": "证据链",
       "detail.evidenceChainEmpty": "暂无内容寻址证据（S2 采集后出现）。",
       "detail.evidenceCount": "证据",
@@ -814,6 +818,9 @@ window.__ModuleLoader__.load({
       "detail.evidence": "Evidence",
       "detail.evidenceEmpty": "No evidence yet.",
       "detail.stale": "Invalidation",
+      "detail.pendingChangesets": "Pending change sets",
+      "detail.approveApply": "Approve & apply",
+      "detail.reject": "Reject",
       "detail.evidenceChain": "Evidence chain",
       "detail.evidenceChainEmpty": "No content-addressed evidence yet (appears after S2 collection).",
       "detail.evidenceCount": "Evidence",
@@ -2225,7 +2232,7 @@ window.__ModuleLoader__.load({
      *   project?: object|null, plan?: object|null, approvalBusy?: boolean,
      *   onApprovePlan?: Function, onRejectPlan?: Function}} props
      */
-    function NodeDetail({ node, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, versions, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode }) {
+    function NodeDetail({ node, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, versions, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode, onChangesetAction }) {
       const model = buildDetailModel(node, { nodes, edges, driverId, execution })
       const nodeProposals = proposals !== null && proposals !== undefined && Array.isArray(proposals.pending)
         ? proposals.pending.filter((item) => item.nodeId === model.id)
@@ -2297,6 +2304,26 @@ window.__ModuleLoader__.load({
       const versionListBlock = (title, items) => (items.length === 0 ? null : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
         h('div', { className: 'orch-subh' }, title),
         items.map((entry, index) => h('div', { className: 'orch-note', key: `${title}:${String(index)}` }, entry))))
+      const pendingChangesets = versionsData !== null && Array.isArray(versionsData.changesets)
+        ? versionsData.changesets.filter((item) => item.status === 'pending-approval')
+        : []
+      const pendingChangesetRow = (item) => h('div', {
+        className: 'orch-note',
+        key: `pending-cs:${item.changesetId}`,
+        style: { borderColor: 'var(--orch-amber, #d9a23b)', display: 'flex', flexDirection: 'column', gap: 4 },
+      },
+      h('div', null, `${String(item.changesetId)} · v${String(item.baseVersion)}→v${String(item.toVersion)} · 风险 ${String(item.risk?.class ?? 'low')} · ${String(item.counts?.updated ?? 0)} 更新 · ${String(item.changeClass ?? '')}`),
+      Array.isArray(item.invalidation?.stale) && item.invalidation.stale.length > 0
+        ? h('div', { className: 'orch-note' }, `影响：${String(item.invalidation.stale.length)} 个节点失效`)
+        : null,
+      h('div', { style: { display: 'flex', gap: 6 } },
+        h('button', { type: 'button', className: 'orch-btn orch-btn-success', 'data-orch-act': 'approve-changeset', onClick: () => { if (typeof onChangesetAction === 'function') onChangesetAction(item.changesetId, 'approve') } }, t('detail.approveApply')),
+        h('button', { type: 'button', className: 'orch-btn orch-btn-danger', 'data-orch-act': 'reject-changeset', onClick: () => { if (typeof onChangesetAction === 'function') onChangesetAction(item.changesetId, 'reject') } }, t('detail.reject'))))
+      const pendingChangesetBlock = node !== null && node !== undefined && node.kind === 'project' && pendingChangesets.length > 0
+        ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'pending-changesets', 'data-orch-changeset': 'pending' },
+          h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, t('detail.pendingChangesets')),
+          pendingChangesets.map(pendingChangesetRow))
+        : null
       const versionsBlock = node !== null && node !== undefined && node.kind === 'project' && versionsData !== null
         && ((versionsData.treeVersions ?? []).length > 0 || (versionsData.changesets ?? []).length > 0)
         ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'versions', 'data-orch-versions': '1' },
@@ -2451,6 +2478,7 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'orch-btn orch-btn-danger', 'data-orch-act': 'reject-gate', onClick: () => { if (typeof onGateAction === 'function') onGateAction(model.id, 'reject') } }, '驳回')))
         : null,
       versionsBlock,
+      pendingChangesetBlock,
       section('detail.approval', h(PlanApproval, {
         node,
         plan,
@@ -2471,7 +2499,7 @@ window.__ModuleLoader__.load({
         projectChatSessionId,
         target, nativeTarget, opening, error,
         sessions: sessionsService, SessionProvider, renderFactorySlot, panelRef,
-        onSetTab, onCollapse, onOpenChat, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode,
+        onSetTab, onCollapse, onOpenChat, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode, onChangesetAction,
       } = props
       const noSelection = panel.selectedNodeId === null
       const meta = selectedNode === null ? DEFAULT_KIND_META : kindMeta(selectedNode.kind)
@@ -2675,7 +2703,7 @@ window.__ModuleLoader__.load({
           role: 'tabpanel',
           id: 'orch-tabpanel-detail',
           'aria-labelledby': 'orch-tab-detail',
-        }, h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, versions, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode }))
+        }, h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, versions, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode, onChangesetAction }))
         : null
 
       return h('section', {
@@ -6743,6 +6771,25 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
         showToast('已重试：等待引擎派发（引擎未运行请先点启动引擎）')
       }, [data.project, silentRefresh, showToast])
 
+      /** S3：变更集人工审批（approve = decide + apply；reject = 关闭变更集）。 */
+      const runChangesetAction = React.useCallback(async (changesetId, decision) => {
+        const project = data.project
+        if (project === null || typeof changesetId !== 'string') return
+        const body = await postJson(API.changeset, {
+          action: 'decide',
+          projectId: project.id,
+          changesetId,
+          decision,
+          ...(decision === 'reject' ? { reason: 'UI 驳回' } : { reason: 'UI 批准' }),
+        })
+        if (body.ok !== true) {
+          showToast(errorText(body))
+          return
+        }
+        await silentRefresh()
+        showToast(decision === 'approve' ? '变更集已批准并应用（树版本 +1，受影响节点标 stale）' : '变更集已驳回')
+      }, [data.project, silentRefresh, showToast])
+
       /** P4-05：影响门禁决策（批准 → 分支解阻并 stale 重排）。 */
       const runGateAction = React.useCallback(async (gateId, action) => {
         const project = data.project
@@ -7172,6 +7219,7 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--slate-soft);border
             onProposalAction: (proposalId, action) => { void runProposalAction(proposalId, action) },
             onGateAction: (gateId, action) => { void runGateAction(gateId, action) },
             onRetryNode: (nodeId) => { void runRetryNode(nodeId) },
+            onChangesetAction: (changesetId, decision) => { void runChangesetAction(changesetId, decision) },
             target: selectedTarget,
             nativeTarget: selectedNativeTarget,
             opening: selectedOpening ? panel.selectedNodeId : null,

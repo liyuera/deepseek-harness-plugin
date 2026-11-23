@@ -17,7 +17,8 @@
 - 计划审批：`approvePlan/rejectPlan` 先跑 `evaluatePolicy`；agent 审批员遇 escalate → `needs-human` + escalate 决策落库；human 批准生成 human 决策并 revoke 旧 escalate，`tree_versions.approval.decisionId`/`planApprovals.decisionId` 绑定。
 - 变更集：apply escalate → escalate 决策 + `pending-approval`；新增 `orch_change decide`（approve/reject，P-07 拒绝自批，revoke 旧 escalate），approve 后 `apply(decisionId)`。
 - 真机：项目「策略审批验证」高风险计划（部署节点）→ 审批员评审通过但策略拦截 `needs-human`；存储核对：project awaiting-approval、treeVersion approval null、decision `escalate · policy`、changeset pending-approval。
-- 待做：UI 决策卡、双人复核、抽样/误放率。
+- UI 决策卡：项目根详情「待审批变更集」列出 pending-approval 变更集（v→v、风险、失效影响），「批准并应用」= decide+apply，「驳回」= 关闭变更集；路由 `POST /api/orchestrator/changeset`。真机：cs-5（风险 high）在 UI 点「批准并应用」→ human decision consumed、escalate revoked、tree v5 approval 绑定、cp-task 标 stale 后引擎自动重跑完成。
+- 待做：双人复核、抽样/误放率。
 
 ## 任务
 
