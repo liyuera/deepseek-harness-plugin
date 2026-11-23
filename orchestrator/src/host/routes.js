@@ -374,6 +374,25 @@ export function makeRouteHandlers({
       producer: item.producer ?? null,
       staleReason: item.staleReason ?? null,
     }))
+    // S4：合并记录与验收锁（最近记录；UI 只读展示）。
+    const merges = (callStore('listMerges', projectId) ?? []).slice(-12).reverse().map((item) => ({
+      mergeId: item.mergeId,
+      nodeId: item.nodeId,
+      status: item.status,
+      files: Array.isArray(item.files) ? item.files : [],
+      conflicts: Array.isArray(item.conflicts) ? item.conflicts : [],
+      integration: item.integration ?? null,
+      queuedAt: item.queuedAt ?? null,
+      createdAt: item.createdAt,
+      finishedAt: item.finishedAt ?? null,
+    }))
+    const locks = (callStore('listAcceptanceLocks', projectId) ?? []).map((item) => ({
+      nodeId: item.nodeId,
+      treeVersion: item.treeVersion ?? null,
+      nodeVersion: item.nodeVersion ?? null,
+      files: Array.isArray(item.files) ? item.files : [],
+      updatedAt: item.updatedAt ?? item.createdAt,
+    }))
     const requirements = (callStore('listRequirements', projectId) ?? []).map((item) => ({
       requirementId: item.requirementId,
       statement: item.statement,
@@ -394,6 +413,8 @@ export function makeRouteHandlers({
       decisions,
       requirements,
       evidence,
+      merges,
+      locks,
       progress: projectProgressOf(project),
     }
   }

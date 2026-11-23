@@ -656,6 +656,10 @@ window.__ModuleLoader__.load({
       "detail.approveApply": "批准并应用",
       "detail.reject": "驳回",
       "detail.evidenceChain": "证据链",
+      "detail.merges": "合并记录",
+      "detail.mergesEmpty": "暂无合并记录。",
+      "detail.locks": "验收锁",
+      "detail.locksEmpty": "暂无验收锁。",
       "detail.evidenceChainEmpty": "暂无内容寻址证据（S2 采集后出现）。",
       "detail.evidenceCount": "证据",
       "detail.evidenceValid": "有效",
@@ -822,6 +826,10 @@ window.__ModuleLoader__.load({
       "detail.approveApply": "Approve & apply",
       "detail.reject": "Reject",
       "detail.evidenceChain": "Evidence chain",
+      "detail.merges": "Merge records",
+      "detail.mergesEmpty": "No merge records yet.",
+      "detail.locks": "Acceptance locks",
+      "detail.locksEmpty": "No acceptance locks yet.",
       "detail.evidenceChainEmpty": "No content-addressed evidence yet (appears after S2 collection).",
       "detail.evidenceCount": "Evidence",
       "detail.evidenceValid": "valid",
@@ -2337,6 +2345,27 @@ window.__ModuleLoader__.load({
           h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, t('detail.pendingChangesets')),
           pendingChangesets.map(pendingChangesetRow))
         : null
+      const mergesBlock = node !== null && node !== undefined && node.kind === 'project' && versionsData !== null
+        && Array.isArray(versionsData.merges) && versionsData.merges.length > 0
+        ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'merges' },
+          h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, t('detail.merges')),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+            versionsData.merges.map((item) => h('div', { className: 'orch-note', key: `merge:${String(item.mergeId)}` },
+              `${String(item.nodeId)} · ${String(item.status)}${item.queuedAt === null || item.queuedAt === undefined ? '' : ' · 延迟队列'} · ${String((item.files ?? []).length)} 文件`
+              + `${item.integration?.projectChecks > 0 ? ` · 集成 ${String(item.integration.projectChecks)}` : ''}`
+              + `${Array.isArray(item.conflicts) && item.conflicts.length > 0 ? ` · 冲突 ${String(item.conflicts.length)}` : ''}`
+              + `${Array.isArray(item.integration?.driftedNodes) && item.integration.driftedNodes.length > 0 ? ` · 漂移 ${String(item.integration.driftedNodes.length)}` : ''}`
+              + `${Number.isFinite(item.finishedAt) ? ` · ${formatDetailTimestamp(item.finishedAt) ?? ''}` : ''}`))))
+        : null
+      const locksBlock = node !== null && node !== undefined && node.kind === 'project' && versionsData !== null
+        && Array.isArray(versionsData.locks) && versionsData.locks.length > 0
+        ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'locks' },
+          h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, t('detail.locks')),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+            versionsData.locks.map((item) => h('div', { className: 'orch-note', key: `lock:${String(item.nodeId)}` },
+              `${String(item.nodeId)} · ${String((item.files ?? []).length)} 文件 · tree v${String(item.treeVersion ?? '?')}`
+              + `${Number.isFinite(item.updatedAt) ? ` · ${formatDetailTimestamp(item.updatedAt) ?? ''}` : ''}`))))
+        : null
       const versionsBlock = node !== null && node !== undefined && node.kind === 'project' && versionsData !== null
         && ((versionsData.treeVersions ?? []).length > 0 || (versionsData.changesets ?? []).length > 0)
         ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'versions', 'data-orch-versions': '1' },
@@ -2491,6 +2520,8 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'orch-btn orch-btn-danger', 'data-orch-act': 'reject-gate', onClick: () => { if (typeof onGateAction === 'function') onGateAction(model.id, 'reject') } }, '驳回')))
         : null,
       versionsBlock,
+      mergesBlock,
+      locksBlock,
       pendingChangesetBlock,
       section('detail.approval', h(PlanApproval, {
         node,

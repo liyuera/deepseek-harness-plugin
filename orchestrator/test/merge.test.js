@@ -226,3 +226,34 @@ test('集成检查失败：节点 blocked(integration-failed)、合并 failed', 
   assert.equal(merge.status, 'failed')
   assert.equal(merge.integration.code, 'integration-failed')
 })
+
+
+test('延迟合并队列按依赖拓扑排序（依赖方后合并）', async () => {
+  const cwd = workspace()
+  const { store, service } = await seeded(cwd)
+  await store.putNode({ id: 'task-b', projectId: 'p1', parentId: 'root', kind: 'task', name: 'B', status: 'verifying', version: 1, acceptance: ['x'], scope: ['src/b.js'] })
+  assert.equal((await store.putEdge({ id: 'e1', projectId: 'p1', from: 'task-b', to: 'task-a', type: 'depends' })).ok, true)
+  await store.putNode({ ...store.getNode('p1', 'task-a'), status: 'verifying' })
+  fs.writeFileSync(path.join(cwd, 'src/b.js'), 'export const b = 0\n')
+  const isoA = path.join(cwd, 'iso-a'); const isoB = path.join(cwd, 'iso-b')
+  for (const [dir, file, content] of [[isoA, 'src/a.js', 'a=1'], [isoB, 'src/b.js', 'b=2']]) {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(dir, file), content)
+  }
+  const before = hashFileOf(cwd, 'src/a.js')
+  const beforeB = hashFileOf(cwd, 'src/b.js')
+  // 先入队 b（依赖方），再入队 a：处理顺序应为 a → b
+  await service.enqueue({ projectId: 'p1', nodeId: 'task-b', attemptId: 'att-b', attemptNo: 1, prepared: { dir: isoB, root: cwd, files: new Map([['src/b.js', beforeB]]) }, scope: ['src/b.js'], changedFiles: ['src/b.js'], deletedFiles: [], workspaceDir: cwd, nodeVersion: 1, treeVersion: 2 })
+  await service.enqueue({ projectId: 'p1', nodeId: 'task-a', attemptId: 'att-a', attemptNo: 1, prepared: { dir: isoA, root: cwd, files: new Map([['src/a.js', before]]) }, scope: ['src/a.js'], changedFiles: ['src/a.js'], deletedFiles: [], workspaceDir: cwd, nodeVersion: 2, treeVersion: 2 })
+  const isolationService = {
+    apply: async ({ prepared, changedFiles }) => {
+      for (const relativePath of changedFiles) fs.writeFileSync(path.join(cwd, relativePath), fs.readFileSync(path.join(prepared.dir, relativePath)))
+      return { ok: true, files: [...changedFiles], deleted: [] }
+    },
+    discard: async () => ({ ok: true }),
+  }
+  const processed = await service.processQueued({ projectId: 'p1', isolationService, limit: 2 })
+  assert.deepEqual(processed.results.map((item) => item.nodeId), ['task-a', 'task-b'])
+  assert.equal(store.getNode('p1', 'task-a').status, 'done')
+  assert.equal(store.getNode('p1', 'task-b').status, 'done')
+})

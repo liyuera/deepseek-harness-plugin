@@ -15,6 +15,7 @@ import { sha256 } from './tree-version.js'
 import { invalidateEvidenceFor } from './evidence-invalidation.js'
 import { evaluateAcceptance, DEFAULT_THRESHOLD } from './acceptance.js'
 import { runChecks } from './checks.js'
+import { computeWaves } from './scheduler.js'
 import { recordAttemptEvidence } from './evidence-collector.js'
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024
@@ -299,8 +300,15 @@ export function createMergeService({ store, audit, notifications, now = Date.now
     const project = store.getProject(projectId)
     if (project === undefined) return { ok: false, code: 'unknown-project', processed: 0 }
     const results = []
+    // S4：按依赖拓扑排序（依赖方后合并），同深度按入队时间。
+    const waves = computeWaves({
+      nodes: typeof store.listNodes === 'function' ? store.listNodes(projectId) : [],
+      edges: typeof store.listEdges === 'function' ? store.listEdges(projectId) : [],
+    })
     const queued = store.listMerges(projectId)
       .filter((merge) => merge.status === 'queued' || merge.status === 'merging')
+      .sort((a, b) => (waves.get(a.nodeId) ?? 99) - (waves.get(b.nodeId) ?? 99)
+        || (a.queuedAt ?? a.createdAt) - (b.queuedAt ?? b.createdAt))
       .slice(0, limit)
     for (const merge of queued) {
       const running = await store.putMerge({ ...merge, status: 'merging', startedAt: timestamp() })
