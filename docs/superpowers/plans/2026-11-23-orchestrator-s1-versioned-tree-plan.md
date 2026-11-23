@@ -58,6 +58,8 @@
 - `orch_security` 只读报告 + 项目详情「安全策略」段；`settings.allowDangerousChecks` 显式放行（默认 false）。
 - 真机：在「策略审批验证二」建含 `cat ~/.ssh/id_rsa` 检查的 ready 节点 → 5s 内 `blocked(unsafe-check)`、attempts=0、通知 2 条；`orch_security` 返回 riskLevel=critical、unsafeChecks=1（ssh-key-read）、建议 3 条。
 
+完整 S1–S7 验证记录（测试/真机证据/提交/限制）见 [`orchestrator/VERIFICATION.md`](../../../orchestrator/VERIFICATION.md)。
+
 ## 任务
 
 | ID | 交付 | 文件 | 验收 |
