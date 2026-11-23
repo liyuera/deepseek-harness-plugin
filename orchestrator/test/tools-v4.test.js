@@ -213,6 +213,18 @@ test('orch_audit 工具：list 抽样队列 + review 记录复核', async () => 
   assert.equal(reviewed.data.audit.reviewed, 1)
 })
 
+test('orch_quality 返回质量报告与门禁结果', async () => {
+  const store = await seeded()
+  const handlers = makeToolHandlers({ store })
+  const report = await handlers.quality({ projectId: 'p1' }, workspace)
+  assert.equal(report.ok, true, report.message)
+  assert.equal(report.data.projectId, 'p1')
+  assert.equal(typeof report.data.metrics.evidenceCoverage, 'number')
+  assert.equal(Array.isArray(report.data.gates), true)
+  assert.equal(report.data.gates.length, 4)
+  assert.equal(typeof report.data.ok, 'boolean')
+})
+
 test('orch_metrics 返回决策/变更集/证据统计与抽样结构', async () => {
   const store = await seeded()
   const handlers = makeToolHandlers({ store })

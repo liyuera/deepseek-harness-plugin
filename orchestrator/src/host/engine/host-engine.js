@@ -12,6 +12,7 @@
  */
 import { createAttemptExecutor } from './attempt.js'
 import { createMergeService } from './merge.js'
+import { createQualityGate } from './quality.js'
 import { createWorkspaceIsolation } from './isolation.js'
 import { createEngineController } from './controller.js'
 import { createGovernor } from './governance.js'
@@ -98,6 +99,7 @@ export function createHostEngine({
   })
 
   const mergeService = createMergeService({ store, audit, notifications, now })
+  const qualityGate = createQualityGate({ store, audit, notifications, now })
   /** 漂移 sweep 节流（tick 2s，每 5s 扫一次即可）。 */
   const mergeSweepAt = new Map()
   const executor = createAttemptExecutor({
@@ -285,6 +287,12 @@ export function createHostEngine({
         } catch {
           // sweep 失败不影响调度
         }
+      }
+      // S5：项目终态时跑质量门禁（opt-in settings.qualityGate；通过 done / 失败 paused）。
+      try {
+        await qualityGate.maybeComplete({ projectId })
+      } catch {
+        // 门禁失败不阻塞调度
       }
       await watchdog.tick()
       await notifications.flush({ projectId })

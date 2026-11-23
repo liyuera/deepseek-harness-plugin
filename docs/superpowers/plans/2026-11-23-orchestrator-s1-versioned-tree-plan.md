@@ -35,6 +35,14 @@
 - **UI**：项目根详情新增「合并记录」「验收锁」段；state payload 增加 `versions.merges/locks`。真机 2026-11-23 20:31：合并记录显示 `cp-task · applied · 延迟队列 · 1 文件 · 集成 1`，验收锁显示 `cp-task · 1 文件 · tree v7`。
 - 未做：合并队列/验收锁的独立页面（当前在项目根详情）。
 
+## S5 进展（2026-11-23）
+
+- `engine/quality.js`：质量报告（证据覆盖率、失效证据率、抽样误放率、合并集成失败率、审批/重开指标）+ 门禁评估；`completionReady` 判定终态（叶子全 done、无在途、无待合并）。
+- `createQualityGate`：项目 `settings.qualityGate === true` 时由引擎 tick 在终态自动评估；通过 → 项目 `done(quality-gate-passed)`，失败 → `paused(quality-gate-failed)` + 失败门禁列表 + 通知/审计。
+- `orch_quality` 只读报告；`orch_project update` 支持 `qualityGate` / `qualityThresholds`（4 个 0–1 阈值，非法拒绝）。
+- UI：项目根详情「质量门禁」段（门禁结论 + 每项实际/阈值/✓✗）。
+- 真机：变更集计划验证开启默认阈值 → 自动 paused（stale-evidence-rate 83% > 20%、audit-reject-rate 100% > 10%）；策略审批验证开启 → 自动 done（quality-gate-passed）。
+
 ## 任务
 
 | ID | 交付 | 文件 | 验收 |

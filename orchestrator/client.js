@@ -659,6 +659,9 @@ window.__ModuleLoader__.load({
       "detail.merges": "合并记录",
       "detail.mergesEmpty": "暂无合并记录。",
       "detail.locks": "验收锁",
+      "detail.quality": "质量门禁",
+      "detail.qualityPass": "通过",
+      "detail.qualityFail": "未通过",
       "detail.locksEmpty": "暂无验收锁。",
       "detail.evidenceChainEmpty": "暂无内容寻址证据（S2 采集后出现）。",
       "detail.evidenceCount": "证据",
@@ -829,6 +832,9 @@ window.__ModuleLoader__.load({
       "detail.merges": "Merge records",
       "detail.mergesEmpty": "No merge records yet.",
       "detail.locks": "Acceptance locks",
+      "detail.quality": "Quality gate",
+      "detail.qualityPass": "passed",
+      "detail.qualityFail": "failed",
       "detail.locksEmpty": "No acceptance locks yet.",
       "detail.evidenceChainEmpty": "No content-addressed evidence yet (appears after S2 collection).",
       "detail.evidenceCount": "Evidence",
@@ -2366,6 +2372,24 @@ window.__ModuleLoader__.load({
               `${String(item.nodeId)} · ${String((item.files ?? []).length)} 文件 · tree v${String(item.treeVersion ?? '?')}`
               + `${Number.isFinite(item.updatedAt) ? ` · ${formatDetailTimestamp(item.updatedAt) ?? ''}` : ''}`))))
         : null
+      const qualityBlock = node !== null && node !== undefined && node.kind === 'project' && versionsData !== null && versionsData.quality !== null && versionsData.quality !== undefined
+        ? (() => {
+          const quality = versionsData.quality
+          const labelOf = {
+            'evidence-coverage': '证据覆盖',
+            'stale-evidence-rate': '失效证据率',
+            'audit-reject-rate': '抽样误放率',
+            'integration-failure-rate': '集成失败率',
+          }
+          const pct = (value) => `${String(Math.round((Number(value) || 0) * 100))}%`
+          return h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'quality' },
+            h('div', { className: 'orch-dsec-h', role: 'heading', 'aria-level': 3 }, t('detail.quality')),
+            h('div', { className: 'orch-note' }, `门禁：${quality.ok === true ? t('detail.qualityPass') : t('detail.qualityFail')}`),
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+              (Array.isArray(quality.gates) ? quality.gates : []).map((gate) => h('div', { className: 'orch-note', key: `quality:${String(gate.id)}` },
+                `${labelOf[gate.id] ?? String(gate.id)}：${pct(gate.actual)} ${gate.ok === true ? '✓' : '✗'}（阈值 ${gate.direction === 'min' ? '≥' : '≤'} ${pct(gate.threshold)}）`))))
+        })()
+        : null
       const versionsBlock = node !== null && node !== undefined && node.kind === 'project' && versionsData !== null
         && ((versionsData.treeVersions ?? []).length > 0 || (versionsData.changesets ?? []).length > 0)
         ? h('div', { className: 'orch-dsec', 'data-orch-detail-section': 'versions', 'data-orch-versions': '1' },
@@ -2520,6 +2544,7 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'orch-btn orch-btn-danger', 'data-orch-act': 'reject-gate', onClick: () => { if (typeof onGateAction === 'function') onGateAction(model.id, 'reject') } }, '驳回')))
         : null,
       versionsBlock,
+      qualityBlock,
       mergesBlock,
       locksBlock,
       pendingChangesetBlock,

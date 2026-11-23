@@ -51,6 +51,7 @@ import { stripHostManagedFields } from './domain.js'
 import { CHANGE_CLASSES, computeImpact, decidePropagation } from './engine/impact.js'
 import { changesetView, taskTreeOf } from './engine/changeset.js'
 import { computeProgress } from './engine/traceability.js'
+import { computeQualityReport } from './engine/quality.js'
 
 import { buildPlanDraftPrompt } from './plan-prompt.js'
 
@@ -393,6 +394,14 @@ export function makeRouteHandlers({
       files: Array.isArray(item.files) ? item.files : [],
       updatedAt: item.updatedAt ?? item.createdAt,
     }))
+    const quality = computeQualityReport({
+      project,
+      nodes,
+      evidence: callStore('listEvidence', projectId) ?? [],
+      decisions: callStore('listDecisions', projectId) ?? [],
+      changesets: callStore('listChangesets', projectId) ?? [],
+      merges: callStore('listMerges', projectId) ?? [],
+    })
     const requirements = (callStore('listRequirements', projectId) ?? []).map((item) => ({
       requirementId: item.requirementId,
       statement: item.statement,
@@ -415,6 +424,7 @@ export function makeRouteHandlers({
       evidence,
       merges,
       locks,
+      quality,
       progress: projectProgressOf(project),
     }
   }
