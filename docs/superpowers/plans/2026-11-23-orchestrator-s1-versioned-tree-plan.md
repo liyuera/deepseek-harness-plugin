@@ -20,7 +20,9 @@
 - UI 决策卡：项目根详情「待审批变更集」列出 pending-approval 变更集（v→v、风险、失效影响），「批准并应用」= decide+apply，「驳回」= 关闭变更集；路由 `POST /api/orchestrator/changeset`。真机：cs-5（风险 high）在 UI 点「批准并应用」→ human decision consumed、escalate revoked、tree v5 approval 绑定、cp-task 标 stale 后引擎自动重跑完成。
 - **critical 双人复核**：decision 增加 `requiredApprovals/approvals`（内容哈希包含，`verifyDecision` 票数不足返回 `needs-second-approval`）；changeset decide 第一票返回 partial 并保留 pending，第二票（不同 approverId）完成后才可 apply；UI 卡片显示 `审批：X/2`。
 - **度量与抽样**：`orch_metrics`（决策分布/自动审批率/人工介入率/风险分布/重开成本/证据有效失效/抽样清单），抽样按风险等级 critical 100% / high 50% / medium 10% 确定性取桶。真机：项目「变更集计划验证」metrics 返回 decisions 7、autoApprovalRate 0.6、humanInterventionRate 0.286、reopenNodes 4、critical 抽样 1 条。
-- 待做：抽样复核队列/误放率闭环、盲评 reviewer、命令级重放。
+- **抽样复核闭环**：`orch_audit` list 抽样队列 / review 记录 `audit-review` 决策（append-only，reject=误放信号）；metrics 含 `audit.pending/reviewed/rejected/rejectRate`。
+- **盲评 reviewer**：`engine/blind-review.js` 构造不含开发自述的盲评输入 + outputSchema；`host/blind-reviewer.js` 一次性子代理盲评，结论落 `blind-review` 决策；`orch_review blind/list`。真机：cp-task 盲评 approve（子代理会话 `36e20597…`，只看到 1 改动文件 / 3 条证据，结论引用 stale/valid 证据）；`orch_audit review` 对 critical partial 决策记 reject 复核（rejectRate 1）。
+- 待做：抽样复核的 UI、误放率长期统计、命令级重放。
 
 ## 任务
 

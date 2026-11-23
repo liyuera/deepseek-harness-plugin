@@ -71,6 +71,53 @@ export function computeDecisionMetrics({ decisions, rates = SAMPLE_RATES } = {})
   }
 }
 
+/**
+ * 抽样审计闭环：被抽中的 approve 决策是否已有 audit-review 结论。
+ * `audit-review` 决策的 subject = { decisionId }，review verdict = approve/reject。
+ */
+export function computeAuditMetrics({ decisions, rates = SAMPLE_RATES } = {}) {
+  const list = (Array.isArray(decisions) ? decisions : []).filter(isRecord)
+  const reviews = new Map()
+  for (const decision of list) {
+    if (decision.kind !== 'audit-review') continue
+    const target = decision.subject?.decisionId
+    if (typeof target !== 'string' || target === '') continue
+    reviews.set(target, decision)
+  }
+  const sampled = list.filter((decision) => decision.kind !== 'audit-review'
+    && decision.verdict === 'approve'
+    && isSampled(decision, rates))
+  const pending = sampled.filter((decision) => !reviews.has(decision.decisionId))
+  const reviewedItems = sampled
+    .filter((decision) => reviews.has(decision.decisionId))
+    .map((decision) => {
+      const review = reviews.get(decision.decisionId)
+      return {
+        decisionId: decision.decisionId,
+        risk: decision.risk?.class ?? 'low',
+        reviewDecisionId: review.decisionId,
+        verdict: review.verdict,
+        reason: review.reason ?? '',
+      }
+    })
+  const rejected = reviewedItems.filter((item) => item.verdict === 'reject').length
+  return {
+    sampled: sampled.length,
+    reviewed: reviewedItems.length,
+    pending: pending.length,
+    rejected,
+    rejectRate: reviewedItems.length === 0 ? 0 : rejected / reviewedItems.length,
+    pendingItems: pending.map((decision) => ({
+      decisionId: decision.decisionId,
+      kind: decision.kind,
+      risk: decision.risk?.class ?? 'low',
+      approver: decision.approver ?? null,
+      bucket: sampleBucket(decision.decisionId),
+    })),
+    reviewedItems,
+  }
+}
+
 /** 变更集统计：应用/驳回/待审批/被取代 + 重开成本（stale 节点合计）。 */
 export function computeChangesetMetrics({ changesets } = {}) {
   const list = (Array.isArray(changesets) ? changesets : []).filter(isRecord)
@@ -118,6 +165,7 @@ export function computeMetrics({ projectId = null, decisions, changesets, eviden
     projectId,
     generatedAt: Date.now(),
     decisions: computeDecisionMetrics({ decisions, rates }),
+    audit: computeAuditMetrics({ decisions, rates }),
     changesets: computeChangesetMetrics({ changesets }),
     evidence: computeEvidenceMetrics({ evidence }),
     sampleRates: { ...rates },

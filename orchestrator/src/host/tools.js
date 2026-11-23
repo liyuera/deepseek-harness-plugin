@@ -34,6 +34,7 @@ import { computeProgress } from './engine/traceability.js'
 import { verifyEvidenceChain } from './engine/evidence.js'
 import { replayManifest } from './engine/evidence-replay.js'
 import { computeMetrics } from './engine/metrics.js'
+import { createAuditReviewService } from './engine/audit-review.js'
 import { taskTreeOf } from './engine/changeset.js'
 import path from 'node:path'
 
@@ -206,6 +207,18 @@ export const TOOL_PARAMETERS = Object.freeze({
       description: '计划关联的需求项（登记到 requirements 表并计入变更集）',
     },
   }, ['projectId', 'nodes']),
+  review: objectSchema({
+    action: { type: 'string', enum: ['blind', 'list'], description: 'blind 对节点最近 attempt 盲评；list 列出盲评决策' },
+    projectId: { type: 'string', description: '所属项目 id' },
+    nodeId: { type: 'string', description: 'blind 的节点 id' },
+  }, ['action', 'projectId']),
+  audit: objectSchema({
+    action: { type: 'string', enum: ['list', 'review'], description: 'list 抽样队列；review 记录复核结论' },
+    projectId: { type: 'string', description: '所属项目 id' },
+    decisionId: { type: 'string', description: 'review 的被审决策 id' },
+    verdict: { type: 'string', enum: ['approve', 'reject'], description: '复核结论（reject=误放信号）' },
+    reason: { type: 'string', description: '复核理由（≤2000 字）' },
+  }, ['action', 'projectId']),
   metrics: objectSchema({
     projectId: { type: 'string', description: '所属项目 id' },
   }, ['projectId']),
@@ -283,6 +296,8 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   propose: '编排台变更提议：把既有节点的 spec/contract/structure/scope 变更写入 proposals（同 node+类别合并）、返回影响面；人工批准后由宿主执行传播，不直接改节点。',
   submitResult: '编排台节点执行结果：在 task/review 或普通审批节点（gate/human，非系统门禁）会话里提交 claim（status/summary/changedFiles…）。claim 只触达验收流程，不直接写 done；终态由引擎写。',
   retry: '编排台重试：把 blocked 节点解除阻塞回 ready（引擎会重新派发）；非 blocked 节点拒绝。与画布「重试」按钮同义。',
+  review: '编排台盲评审查（S2/S3）：blind 用独立子代理只看节点契约/改动面/checks/证据做盲评（不看开发自述），结论落 blind-review 决策；list 只读。',
+  audit: '编排台抽样审计（S3）：list 返回按风险抽中的决策与复核状态；review 对一条决策记录 human 复核结论（append-only audit-review decision，reject 作为误放信号）。',
   metrics: '编排台度量（S3）：决策/变更集/证据统计、自动审批率、人工介入率、重开成本，以及按风险等级确定性抽样的人工复核清单；只读。',
   evidence: '编排台证据（S2）：list 列出项目的可复现证据（内容哈希/环境锁/命令哈希/验收项）并校验哈希链；verify 只校验链；replay 复核单条证据（记录哈希/命令哈希/验收项/依赖锁）与当前状态是否一致。',
   require: '编排台需求（v2）：list/create/update/drop 需求项（statement/priority/acceptance）；需求→节点→验收→证据可追踪，策略会检查覆盖。',
@@ -295,7 +310,7 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
  * @param {{store: object}} deps the Task 2 store (`createStore(domain)`)
  * @returns {{project: Function, node: Function, status: Function}}
  */
-export function makeToolHandlers({ store, planService: providedPlanService, proposalService, forgetProject, planApprover, changesetService: providedChangesetService, startEngine } = {}) {
+export function makeToolHandlers({ store, planService: providedPlanService, proposalService, forgetProject, planApprover, changesetService: providedChangesetService, auditReviewService: providedAuditReviewService, blindReviewer, startEngine } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('makeToolHandlers({ store }) requires the opened project store')
   }
@@ -304,6 +319,7 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
   const nextId = (prefix) => `${prefix}-${Date.now().toString(36)}-${(sequence += 1)}`
   const planService = providedPlanService ?? createPlanService({ store })
   const changesetService = providedChangesetService ?? createChangesetService({ store })
+  const auditReviewService = providedAuditReviewService ?? createAuditReviewService({ store })
 
   const requireWorkspace = (workspace) => (
     isPlainObject(workspace) && nonEmptyString(workspace.cwd) ? workspace : null
@@ -824,6 +840,56 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
     },
 
     /**
+     * 盲评审查（S2/S3）：blind 对节点最近 attempt 做独立盲评（不看开发自述）；
+     * list 列出已记录的 blind-review 决策。
+     *
+     * @param {{action?: string, projectId?: string, nodeId?: string}} args
+     * @param {{cwd: string, sessionId?: string}} workspace
+     */
+    async review(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const input = isPlainObject(args) ? args : {}
+      const guard = assertProject(input.projectId, current)
+      if (!guard.ok) return guard
+      if (blindReviewer === undefined || blindReviewer === null) {
+        return fail('review-service-unavailable', '盲评服务不可用（agents/subagents 缺失）')
+      }
+      const action = input.action ?? 'blind'
+      if (action === 'list') return blindReviewer.list({ projectId: guard.project.id })
+      if (action === 'blind') {
+        return blindReviewer.review({ projectId: guard.project.id, nodeId: input.nodeId })
+      }
+      return fail('invalid-action', `未知 action：${String(action)}`)
+    },
+
+    /**
+     * 抽样审计（S3-⑤）：list 抽样队列；review 记录复核结论（append-only decision）。
+     *
+     * @param {{action?: string, projectId?: string, decisionId?: string, verdict?: string, reason?: string}} args
+     * @param {{cwd: string, sessionId?: string}} workspace
+     */
+    async audit(args, workspace) {
+      const current = requireWorkspace(workspace)
+      if (current === null) return fail('workspace-unavailable', '当前会话缺少工作目录')
+      const input = isPlainObject(args) ? args : {}
+      const guard = assertProject(input.projectId, current)
+      if (!guard.ok) return guard
+      const action = input.action ?? 'list'
+      if (action === 'list') return auditReviewService.list({ projectId: guard.project.id })
+      if (action === 'review') {
+        return auditReviewService.review({
+          projectId: guard.project.id,
+          decisionId: input.decisionId,
+          verdict: input.verdict,
+          reason: input.reason,
+          actor: { kind: 'human', id: current.sessionId ?? 'audit-reviewer' },
+        })
+      }
+      return fail('invalid-action', `未知 action：${String(action)}`)
+    },
+
+    /**
      * 审批/验收度量 + 抽样清单（S3-⑤，只读）。
      *
      * @param {{projectId?: string}} args
@@ -918,11 +984,11 @@ const unknownArgument = (parameters, args) => {
  *   (`exec.agent.session.header.cwd` / `exec.agent.id`); `index.js` supplies it.
  * @returns {object[]} three tool definitions
  */
-export function makeToolDefinitions({ store, workspaceOf, planService, proposalService, forgetProject, planApprover, changesetService, startEngine } = {}) {
+export function makeToolDefinitions({ store, workspaceOf, planService, proposalService, forgetProject, planApprover, changesetService, auditReviewService, blindReviewer, startEngine } = {}) {
   if (typeof workspaceOf !== 'function') {
     throw new TypeError('makeToolDefinitions({ workspaceOf }) requires a workspace resolver')
   }
-  const handlers = makeToolHandlers({ store, planService, proposalService, forgetProject, planApprover, changesetService, startEngine })
+  const handlers = makeToolHandlers({ store, planService, proposalService, forgetProject, planApprover, changesetService, auditReviewService, blindReviewer, startEngine })
 
   const define = (name, description, parameters, invoke) => ({
     name,
@@ -980,6 +1046,10 @@ export function makeToolDefinitions({ store, workspaceOf, planService, proposalS
       (args, workspace) => handlers.evidence(args, workspace)),
     define('orch_metrics', TOOL_DESCRIPTIONS.metrics, TOOL_PARAMETERS.metrics,
       (args, workspace) => handlers.metrics(args, workspace)),
+    define('orch_audit', TOOL_DESCRIPTIONS.audit, TOOL_PARAMETERS.audit,
+      (args, workspace) => handlers.audit(args, workspace)),
+    define('orch_review', TOOL_DESCRIPTIONS.review, TOOL_PARAMETERS.review,
+      (args, workspace) => handlers.review(args, workspace)),
     define('orch_change', TOOL_DESCRIPTIONS.change, TOOL_PARAMETERS.change,
       (args, workspace) => handlers.change(args, workspace)),
   ]

@@ -44,6 +44,7 @@ import { createProposalService } from './src/host/engine/proposals.js'
 import { createPropagationService } from './src/host/engine/propagation.js'
 import { createPlanApprover } from './src/host/plan-approver.js'
 import { createChangesetService } from './src/host/engine/changeset-service.js'
+import { createBlindReviewer } from './src/host/blind-reviewer.js'
 import { makeToolDefinitions } from './src/host/tools.js'
 
 export const name = 'orchestrator'
@@ -258,6 +259,11 @@ export function apply(ctx) {
           && typeof subagents.startActivation === 'function'
           ? createPlanApprover({ planService, store: engineStore, agents, subagents, ensureDriver, audit })
           : undefined
+        // S2/S3：盲评审查者（独立子代理，只看契约/改动/证据）。
+        const blindReviewer = agents !== undefined && subagents !== undefined
+          && typeof subagents.startActivation === 'function'
+          ? createBlindReviewer({ store: toolStore, agents, subagents, ensureDriver, audit })
+          : undefined
         // P4-03：提议服务同时供工具（orch_propose）与路由（影响卡决策）使用。
         const proposalService = createProposalService({ store })
         const propagationService = createPropagationService({ store })
@@ -268,6 +274,7 @@ export function apply(ctx) {
           proposalService,
           forgetProject: (projectId) => engineService?.forgetProject?.({ projectId }),
           changesetService,
+          ...(blindReviewer !== undefined ? { blindReviewer } : {}),
           startEngine,
           ...(planApprover !== undefined ? { planApprover } : {}),
         })

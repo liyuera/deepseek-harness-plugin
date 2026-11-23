@@ -13,7 +13,7 @@ import { canonicalJson, sha256 } from './tree-version.js'
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const nonEmpty = (value) => typeof value === 'string' && value.trim() !== ''
 
-export const DECISION_KINDS = Object.freeze(['plan', 'changeset', 'node-acceptance'])
+export const DECISION_KINDS = Object.freeze(['plan', 'changeset', 'node-acceptance', 'audit-review', 'blind-review'])
 export const DECISION_VERDICTS = Object.freeze(['approve', 'reject', 'escalate'])
 export const DECISION_STATUSES = Object.freeze(['active', 'consumed', 'expired', 'revoked'])
 /** 决策默认有效期：24h（变更集/树版本变化后应重新审批）。 */
@@ -24,7 +24,7 @@ const RISK_ORDER = Object.freeze({ low: 0, medium: 1, high: 2, critical: 3 })
 export function normalizeSubject(subject) {
   const source = isRecord(subject) ? subject : {}
   const normalized = {}
-  for (const field of ['target', 'changesetId', 'treeVersion', 'treeHash', 'checksHash', 'nodeId', 'nodeVersion', 'planVersion']) {
+  for (const field of ['target', 'changesetId', 'decisionId', 'treeVersion', 'treeHash', 'checksHash', 'nodeId', 'nodeVersion', 'planVersion']) {
     if (source[field] === undefined || source[field] === null) continue
     normalized[field] = source[field]
   }

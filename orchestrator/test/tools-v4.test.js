@@ -4,6 +4,7 @@ import { createStore } from '../src/host/store.js'
 import { makeToolHandlers } from '../src/host/tools.js'
 import { makeEvidence } from '../src/host/engine/evidence.js'
 import { commandHashOf } from '../src/host/engine/evidence-collector.js'
+import { issueDecision } from '../src/host/engine/decision.js'
 
 const fakeDomain = () => {
   const tables = new Map()
@@ -143,6 +144,57 @@ test('orch_evidence 工具：list 返回证据+链校验，verify 只校验链',
   assert.deepEqual(replayed.data.replay.mismatches, [])
   const missing = await handlers.evidence({ action: 'replay', projectId: 'p1', evidenceId: 'ev-nope' }, workspace)
   assert.equal(missing.code, 'unknown-evidence')
+})
+
+test('orch_review 工具：blind/list 经注入的盲评服务', async () => {
+  const store = await seeded()
+  const calls = []
+  const blindReviewer = {
+    review: async (input) => {
+      calls.push(['review', input])
+      return { ok: true, data: { verdict: 'approve', issues: [], reason: 'ok', decisionId: 'dec-b1' } }
+    },
+    list: async (input) => {
+      calls.push(['list', input])
+      return { ok: true, data: { decisions: [] } }
+    },
+  }
+  const handlers = makeToolHandlers({ store, blindReviewer })
+  const blind = await handlers.review({ action: 'blind', projectId: 'p1', nodeId: 'task-a' }, workspace)
+  assert.equal(blind.ok, true, blind.message)
+  assert.deepEqual(calls[0], ['review', { projectId: 'p1', nodeId: 'task-a' }])
+  const listed = await handlers.review({ action: 'list', projectId: 'p1' }, workspace)
+  assert.equal(listed.ok, true)
+  assert.deepEqual(calls[1], ['list', { projectId: 'p1' }])
+  const unavailable = await makeToolHandlers({ store }).review({ action: 'blind', projectId: 'p1', nodeId: 'task-a' }, workspace)
+  assert.equal(unavailable.code, 'review-service-unavailable')
+})
+
+test('orch_audit 工具：list 抽样队列 + review 记录复核', async () => {
+  const store = await seeded()
+  const issued = issueDecision({
+    projectId: 'p1',
+    kind: 'changeset',
+    subject: { target: 'changeset', changesetId: 'cs-x', treeVersion: 1, treeHash: 'a'.repeat(64) },
+    verdict: 'approve',
+    risk: { class: 'critical', tags: ['secrets'] },
+    policy: { id: 'orchestrator-policy', version: 1, rulesHash: 'r' },
+    approver: { kind: 'human', id: 'policy-human' },
+    author: { kind: 'agent', id: 'sess-planner' },
+    nonce: 'n1',
+  })
+  assert.equal((await store.putDecision(issued.decision)).ok, true)
+  const handlers = makeToolHandlers({ store })
+  const listed = await handlers.audit({ action: 'list', projectId: 'p1' }, workspace)
+  assert.equal(listed.ok, true, listed.message)
+  assert.equal(listed.data.audit.sampled, 1)
+  assert.equal(listed.data.audit.pending, 1)
+  const reviewed = await handlers.audit({
+    action: 'review', projectId: 'p1', decisionId: issued.decision.decisionId, verdict: 'approve', reason: '抽样复核通过',
+  }, workspace)
+  assert.equal(reviewed.ok, true, reviewed.message)
+  assert.equal(reviewed.data.audit.pending, 0)
+  assert.equal(reviewed.data.audit.reviewed, 1)
 })
 
 test('orch_metrics 返回决策/变更集/证据统计与抽样结构', async () => {
