@@ -455,6 +455,10 @@ export const PLAN_MODES = Object.freeze(['merge', 'replace-subtree'])
 export const WRITING_CATS = Object.freeze(['api', 'page', 'component', 'migration', 'integration', 'test', 'doc', 'bugfix'])
 export const READONLY_CATS = Object.freeze(['spec', 'decision', 'contract'])
 export const PLAN_LIMITS = Object.freeze({ maxNodes: 200, maxDepth: 6, patchLimit: 80 })
+/** 计划里承担验收的叶子 kind（V22 需求覆盖只要求叶子声明 requirementIds）。 */
+export const PLAN_LEAF_KINDS = Object.freeze(['task', 'review', 'gate', 'human'])
+/** 稳定 id 的推荐前缀（V23 仅告警，不阻塞旧计划）。 */
+const STABLE_ID_PATTERN = /^(p|t|r|h|g)-[a-z0-9][a-z0-9-]{0,38}$/
 const PLAN_ID = /^[a-z][a-z0-9-]{1,40}$/
 const SCOPE_BANNED = [/^\.git(?:\/|$)/, /^\.dsh(?:\/|$)/, /^node_modules(?:\/|$)/, /^\.orchestrator\/storages(?:\/|$)/]
 
@@ -509,7 +513,7 @@ export function normalizePlanNode(raw, projectId) {
  *
  * @param {{project: object, input: object, existingNodes?: Array<object>, existingEdges?: Array<object>, now?: number}} args
  */
-export function validatePlan({ project, input, existingNodes = [], existingEdges = [], now = Date.now() } = {}) {
+export function validatePlan({ project, input, existingNodes = [], existingEdges = [], existingRequirements = [], now = Date.now() } = {}) {
   const errors = []
   const warnings = []
   const plan = isObject(input) ? input : {}
@@ -574,6 +578,78 @@ export function validatePlan({ project, input, existingNodes = [], existingEdges
   for (const node of normalized) merged.set(node.id, node)
   const mergedNodes = [...merged.values()]
   const byId = new Map(mergedNodes.map(node => [node.id, node]))
+
+  // V22/V23/V24：需求覆盖 + 稳定 id + 写范围冲突。
+  // 仅当本次计划登记了 requirements 时启用「覆盖」硬校验（新规划协议）；
+  // 旧链路（不带 requirements）保持原行为，避免历史计划/手工提交被追溯拦截。
+  const existingRequirementIds = new Set(
+    (Array.isArray(existingRequirements) ? existingRequirements : [])
+      .map(requirement => (isObject(requirement) && nonEmpty(requirement.requirementId) ? requirement.requirementId : null))
+      .filter(item => item !== null),
+  )
+  const declaredRequirements = Array.isArray(plan.requirements) ? plan.requirements.filter(isObject) : []
+  const declaredRequirementIds = new Set()
+  for (const declared of declaredRequirements) {
+    const requirementId = nonEmpty(declared.requirementId) ? declared.requirementId.trim() : ''
+    if (requirementId === '') {
+      errors.push(planFail('V22', 'missing-requirement-id', '需求项必须带 requirementId'))
+      continue
+    }
+    if (declaredRequirementIds.has(requirementId)) {
+      errors.push(planFail('V22', 'duplicate-requirement-id', `需求项重复登记：${requirementId}`))
+      continue
+    }
+    declaredRequirementIds.add(requirementId)
+  }
+  if (declaredRequirementIds.size > 0) {
+    const knownRequirementIds = new Set([...existingRequirementIds, ...declaredRequirementIds])
+    const planLeaves = normalized.filter(node => PLAN_LEAF_KINDS.includes(node.kind))
+    for (const node of planLeaves) {
+      if (node.requirementIds.length === 0) {
+        errors.push(planFail('V22', 'missing-requirement', `叶子必须声明 requirementIds（本次计划登记了 requirements）：${node.id}`, { nodeId: node.id }))
+      }
+      for (const requirementId of node.requirementIds) {
+        if (!knownRequirementIds.has(requirementId)) {
+          errors.push(planFail('V22', 'unknown-requirement', `引用了未登记的需求：${requirementId}`, { nodeId: node.id }))
+        }
+      }
+    }
+    const covered = new Set()
+    for (const node of mergedNodes) {
+      if (!PLAN_LEAF_KINDS.includes(node.kind)) continue
+      const ids = Array.isArray(node.requirementIds) ? node.requirementIds : []
+      for (const requirementId of ids) covered.add(requirementId)
+    }
+    for (const requirementId of declaredRequirementIds) {
+      if (!covered.has(requirementId)) {
+        errors.push(planFail('V22', 'uncovered-requirement', `需求没有被任何叶子覆盖：${requirementId}`))
+      }
+    }
+    // V23：新增节点的 id 建议按语义前缀（p-/t-/r-/h-/g-），仅告警，
+    // 已有节点沿用历史 id 不报（修订模式必须复用旧 id，不能强改成新规则）。
+    const existingIds = new Set(existing.map(node => node.id))
+    for (const node of normalized) {
+      if (node.parentId === null && node.kind === 'project') continue
+      if (existingIds.has(node.id)) continue
+      if (!STABLE_ID_PATTERN.test(node.id)) {
+        warnings.push(planFail('V23', 'unstable-id', `建议用语义前缀 p-/t-/r-/h-/g-（跨版本复用更稳）：${node.id}`, { nodeId: node.id }))
+      }
+    }
+  }
+  // V24：同一路径出现在多个写盘叶子里 → 写冲突风险（告警，不阻塞；由审批人判断）。
+  const scopeOwners = new Map()
+  for (const node of normalized) {
+    if (node.kind !== 'task' || !WRITING_CATS.includes(node.cat)) continue
+    for (const scope of node.scope) {
+      if (!scopeOwners.has(scope)) scopeOwners.set(scope, [])
+      scopeOwners.get(scope).push(node.id)
+    }
+  }
+  for (const [scope, owners] of scopeOwners) {
+    if (owners.length > 1) {
+      warnings.push(planFail('V24', 'scope-duplicate', `同一路径被多个任务写入：${scope}（${owners.join('、')}）`, { scope, nodeIds: owners }))
+    }
+  }
 
   // V1/V2/V3/V4/V16
   const roots = mergedNodes.filter(node => node.parentId === null || node.parentId === undefined)

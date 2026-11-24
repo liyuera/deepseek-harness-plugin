@@ -197,7 +197,8 @@ export function createPlanService({ store } = {}) {
     const existingNodes = listPlanNodes(projectId)
     const existingEdges = listPlanEdges(projectId)
     const normalizedInput = normalizePlanInput(input)
-    const checked = validatePlan({ project, input: normalizedInput, existingNodes, existingEdges })
+    const existingRequirements = typeof store.listRequirements === 'function' ? store.listRequirements(projectId) : []
+    const checked = validatePlan({ project, input: normalizedInput, existingNodes, existingEdges, existingRequirements })
     if (!checked.ok) return { ok: false, code: checked.code, errors: checked.errors, warnings: checked.warnings, summary: checked.summary }
     const planVersion = (Number.isInteger(project.planVersion) ? project.planVersion : 0) + 1
     // v2/S1：计划输入可带需求项（先校验，失败不写任何节点）。

@@ -21,14 +21,14 @@ import { PLAN_LIMITS } from './domain.js'
 
 const MAX_REQUIREMENT = 4000
 const MAX_SCAN_JSON = 6000
-const MAX_EXISTING_JSON = 8000
+const MAX_EXISTING_JSON = 12000
 
 const textOf = (value) => (typeof value === 'string' ? value.trim() : '')
 
 const positiveIntOr = (value, fallback) => (Number.isInteger(value) && value > 0 ? value : fallback)
 
 /** 稳定 JSON 文本；调用方给对象或 JSON 字符串都接受，超长截断。 */
-function jsonTextOf(value, limit) {
+function jsonTextOf(value, limit, pretty = true) {
   if (value === null || value === undefined) return ''
   let source = value
   if (typeof source === 'string') {
@@ -39,7 +39,8 @@ function jsonTextOf(value, limit) {
     }
   }
   try {
-    return JSON.stringify(source, null, 2).slice(0, limit)
+    const text = pretty ? JSON.stringify(source, null, 2) : JSON.stringify(source)
+    return text.slice(0, limit)
   } catch {
     return ''
   }
@@ -71,7 +72,7 @@ export function buildPlanDraftPrompt(project, requirement, options = {}) {
   const requirementHash = textOf(opts.requirementHash)
   const repoFingerprint = textOf(opts.repoFingerprint)
   const scanText = jsonTextOf(opts.scan, MAX_SCAN_JSON)
-  const existingText = jsonTextOf(opts.existingPlan, MAX_EXISTING_JSON)
+  const existingText = jsonTextOf(opts.existingPlan, MAX_EXISTING_JSON, false)
 
   const lines = [
     '你是编排台的规划代理（planner）。唯一任务：把「需求」映射成一份可执行、可复现的计划。',

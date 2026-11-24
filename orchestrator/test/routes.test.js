@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import { MAX_BODY_BYTES, makeRouteHandlers, registerChannelRoutes } from '../src/host/routes.js'
 import { createNodeSessionService } from '../src/host/sessions.js'
 import { createStore } from '../src/host/store.js'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 // 与 brief 相同的 FakeDomain：entries() 可展开成数组，put/delete 返回 Promise。
 function fakeDomain() {
@@ -640,58 +643,78 @@ test('project create without a session requires a registered workspace path', as
 // ── P3 prep: planning session draft ──────────────────────────────────────
 
 test('plan/draft ensures a project-workspace driver and queues a plan prompt', async () => {
-  const store = createStore(fakeDomain())
-  await store.openProject({ id: 'proj-draft', name: '规划草稿', cwd: '/tmp/demo' })
-  const prompts = []
-  const handlers = makeRouteHandlers({
-    store,
-    lookupWorkspace: (sessionId) => live.get(sessionId),
-    ensurePlanner: async (projectId) => ({ ok: true, sessionId: projectId === 'proj-draft' ? 'driver-plan' : 'wrong' }),
-    promptSession: async ({ sessionId, text }) => {
-      prompts.push({ sessionId, text })
-      return { ok: true }
-    },
-  })
-  const response = await handlers.planDraft({ body: {
-    projectId: 'proj-draft',
-    requirement: '为会员中心新增资料接口，包含契约、实现和测试',
-  } })
-  assert.equal(response.status, 200)
-  assert.deepEqual(await response.json(), { ok: true, data: { driverSessionId: 'driver-plan' } })
-  assert.equal(prompts.length, 1)
-  assert.equal(prompts[0].sessionId, 'driver-plan')
-  for (const expected of ['规划草稿', 'proj-draft', '/tmp/demo', 'orch_scan', 'orch_plan', '会员中心']) {
-    assert.ok(prompts[0].text.includes(expected), `prompt 缺少 ${expected}`)
+  const workspace = await mkdtemp(join(tmpdir(), 'orch-plan-draft-'))
+  await writeFile(join(workspace, 'package.json'), JSON.stringify({ name: 'demo-notes', scripts: { test: 'node --test' } }))
+  try {
+    const store = createStore(fakeDomain())
+    await store.openProject({ id: 'proj-draft', name: '规划草稿', cwd: workspace })
+    await store.putNode({ id: 'root', projectId: 'proj-draft', parentId: null, kind: 'project', name: '规划草稿' })
+    const prompts = []
+    const handlers = makeRouteHandlers({
+      store,
+      lookupWorkspace: (sessionId) => live.get(sessionId),
+      ensurePlanner: async (projectId) => ({ ok: true, sessionId: projectId === 'proj-draft' ? 'driver-plan' : 'wrong' }),
+      promptSession: async ({ sessionId, text }) => {
+        prompts.push({ sessionId, text })
+        return { ok: true }
+      },
+    })
+    const response = await handlers.planDraft({ body: {
+      projectId: 'proj-draft',
+      requirement: '为会员中心新增资料接口，包含契约、实现和测试',
+    } })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { ok: true, data: { driverSessionId: 'driver-plan' } })
+    assert.equal(prompts.length, 1)
+    assert.equal(prompts[0].sessionId, 'driver-plan')
+    const text = prompts[0].text
+    for (const expected of ['规划草稿', 'proj-draft', workspace, '会员中心', '<<<SCAN', 'demo-notes', '<<<EXISTING', '节点数 ≤ 200']) {
+      assert.ok(text.includes(expected), `prompt 缺少 ${expected}`)
+    }
+    assert.match(text, /需求指纹：[0-9a-f]{12}/)
+    assert.match(text, /工作区指纹：[0-9a-f]{12}/)
+    assert.ok(text.includes('"rootId":"root"'), '修订模式必须带现有根 id')
+    assert.ok(text.includes('不实现代码'))
+    assert.ok(text.includes('不修改工作区文件'))
+
+    // L2：同需求第二次生成时，指纹/画像/现有计划一致 → 上下文字节级一致。
+    const again = await handlers.planDraft({ body: {
+      projectId: 'proj-draft',
+      requirement: '为会员中心新增资料接口，包含契约、实现和测试',
+    } })
+    assert.equal(again.status, 200)
+    assert.equal(prompts.length, 2)
+    assert.equal(prompts[1].text, text, '同输入两次渲染必须一致')
+
+    const noRequirement = await handlers.planDraft({ body: { projectId: 'proj-draft' } })
+    assert.equal(noRequirement.status, 400)
+    assert.equal((await noRequirement.json()).code, 'invalid-requirement')
+
+    const unknown = await handlers.planDraft({ body: { projectId: 'nope', requirement: 'x' } })
+    assert.equal(unknown.status, 404)
+
+    const driverDown = makeRouteHandlers({
+      store,
+      lookupWorkspace: (sessionId) => live.get(sessionId),
+      ensurePlanner: async () => ({ ok: false, code: 'planner-unavailable' }),
+      promptSession: async () => ({ ok: true }),
+    })
+    const down = await driverDown.planDraft({ body: { projectId: 'proj-draft', requirement: 'x' } })
+    assert.equal(down.status, 503)
+    assert.equal((await down.json()).code, 'planner-unavailable')
+
+    const promptDown = makeRouteHandlers({
+      store,
+      lookupWorkspace: (sessionId) => live.get(sessionId),
+      ensurePlanner: async () => ({ ok: true, sessionId: 'driver-plan' }),
+      promptSession: async () => ({ ok: false, code: 'prompt-failed' }),
+    })
+    const failed = await promptDown.planDraft({ body: { projectId: 'proj-draft', requirement: 'x' } })
+    assert.equal(failed.status, 503)
+    assert.equal((await failed.json()).code, 'prompt-failed')
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
   }
-  assert.ok(prompts[0].text.includes('不实现代码'))
-  assert.ok(prompts[0].text.includes('不修改工作区文件'))
-
-  const noRequirement = await handlers.planDraft({ body: { projectId: 'proj-draft' } })
-  assert.equal(noRequirement.status, 400)
-  assert.equal((await noRequirement.json()).code, 'invalid-requirement')
-
-  const unknown = await handlers.planDraft({ body: { projectId: 'nope', requirement: 'x' } })
-  assert.equal(unknown.status, 404)
-
-  const driverDown = makeRouteHandlers({
-    store,
-    lookupWorkspace: (sessionId) => live.get(sessionId),
-    ensurePlanner: async () => ({ ok: false, code: 'planner-unavailable' }),
-    promptSession: async () => ({ ok: true }),
-  })
-  const down = await driverDown.planDraft({ body: { projectId: 'proj-draft', requirement: 'x' } })
-  assert.equal(down.status, 503)
-  assert.equal((await down.json()).code, 'planner-unavailable')
-
-  const promptDown = makeRouteHandlers({
-    store,
-    lookupWorkspace: (sessionId) => live.get(sessionId),
-    ensurePlanner: async () => ({ ok: true, sessionId: 'driver-plan' }),
-    promptSession: async () => ({ ok: false, code: 'prompt-failed' }),
-  })
-  const failed = await promptDown.planDraft({ body: { projectId: 'proj-draft', requirement: 'x' } })
-  assert.equal(failed.status, 503)
-  assert.equal((await failed.json()).code, 'prompt-failed')
 })
 
 

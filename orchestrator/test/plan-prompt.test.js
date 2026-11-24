@@ -110,6 +110,21 @@ test('plan prompt：注入 scan/existingPlan/指纹/brief 时全部渲染；缺�
   assert.ok(withBrief.includes('项目简述：提高检索效率'))
 })
 
+test('plan prompt：同输入（画像/指纹/现有计划）渲染字节级一致，可复现', () => {
+  const options = {
+    scan: { packageName: 'notes', dirs: ['src'], testFiles: ['test/a.test.js'] },
+    existingPlan: { planVersion: 2, rootId: 'root', nodes: [{ id: 't-search-api', kind: 'task' }] },
+    revision: true,
+    requirementHash: 'abc123def456',
+    repoFingerprint: 'ff00ee11dd22',
+  }
+  const first = buildPlanDraftPrompt(project, '加搜索', options)
+  const second = buildPlanDraftPrompt(project, '加搜索', { ...options })
+  assert.equal(first, second)
+  const changed = buildPlanDraftPrompt(project, '加搜索', { ...options, requirementHash: '999999999999' })
+  assert.notEqual(changed, first, '指纹变化必须反映在 prompt 里')
+})
+
 test('plan prompt：缺失 project 字段时降级而不抛错', () => {
   const prompt = buildPlanDraftPrompt({}, '需求')
   assert.ok(prompt.includes('projectId：'))

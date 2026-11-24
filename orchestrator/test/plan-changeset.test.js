@@ -34,6 +34,7 @@ const fixture = (acceptance = ['字段一致', '单测通过']) => ({
     {
       id: 'api-profile', parent: 'phase-1', kind: 'task', cat: 'api', title: '会员资料接口',
       acceptance, scope: ['src/server/member/**'], estimate: { files: 3 },
+      requirementIds: ['req-1'],
       checks: [{ id: 'c1', name: '单测', command: 'node --test', kind: 'cmd', expectExit: 0 }],
     },
   ],

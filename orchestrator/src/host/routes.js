@@ -57,6 +57,8 @@ import { replayManifest } from './engine/evidence-replay.js'
 import { buildSecurityReport } from './engine/security.js'
 
 import { buildPlanDraftPrompt } from './plan-prompt.js'
+import { scanWorkspace } from './plan.js'
+import { createHash } from 'node:crypto'
 
 const JSON_HEADERS = Object.freeze({
   'content-type': 'application/json; charset=utf-8',
@@ -285,6 +287,56 @@ export function makeRouteHandlers({
     const project = store.getProject(projectId)
     if (project === undefined) return { error: staticError(404, 'unknown-project', '项目不存在') }
     return { project }
+  }
+
+  /** sha256 前 12 位：计划/工作区指纹，用于「同输入同上下文」与可复现。 */
+  const fingerprintOf = (text) => createHash('sha256').update(String(text), 'utf8').digest('hex').slice(0, 12)
+
+  /**
+   * L2：规划输入上下文（工作区画像 + 需求/工作区指纹 + 现有计划）。
+   * 路由层注入后，同样的项目 + 同样的需求会得到同一份上下文；模型不需要重新
+   * 从零猜测仓库结构与既有任务，任务 id 也能沿用（merge 是按 id upsert）。
+   */
+  const planDraftContext = (projectLike, requirement) => {
+    const context = { revision: false, requirementHash: fingerprintOf(requirement), repoFingerprint: '', scan: null, existingPlan: null }
+    let scanned = null
+    try {
+      scanned = scanWorkspace(typeof projectLike?.cwd === 'string' ? projectLike.cwd : '')
+    } catch {
+      scanned = null
+    }
+    if (scanned !== null && scanned.ok === true) {
+      context.scan = scanned.workspace
+      context.repoFingerprint = fingerprintOf(JSON.stringify(scanned.workspace))
+    }
+    let nodes = []
+    try {
+      nodes = store.listNodes(projectLike.id)
+    } catch {
+      nodes = []
+    }
+    const planNodes = (Array.isArray(nodes) ? nodes : [])
+      .filter(node => node !== null && typeof node === 'object' && node.system !== true)
+    if (planNodes.length > 0) {
+      context.revision = true
+      context.existingPlan = {
+        planVersion: Number.isInteger(projectLike.planVersion) ? projectLike.planVersion : 0,
+        rootId: planNodes.find(node => node.parentId === null || node.parentId === undefined)?.id ?? null,
+        nodes: planNodes.slice(0, 120).map(node => ({
+          id: node.id,
+          kind: node.kind,
+          cat: node.cat ?? null,
+          name: node.name,
+          parentId: node.parentId ?? null,
+          readOnly: node.readOnly === true,
+          scope: Array.isArray(node.scope) ? node.scope : [],
+          acceptance: Array.isArray(node.acceptance) ? node.acceptance.slice(0, 2) : [],
+          requirementIds: Array.isArray(node.requirementIds) ? node.requirementIds : [],
+          status: node.status,
+        })),
+      }
+    }
+    return context
   }
 
   /** Known workspace paths; creation is limited to registered workspaces (the client picks one). */
@@ -684,7 +736,7 @@ export function makeRouteHandlers({
       try {
         prompted = await promptSession({
           sessionId: ensured.sessionId,
-          text: buildPlanDraftPrompt(found.project, requirement),
+          text: buildPlanDraftPrompt(found.project, requirement, planDraftContext(found.project, requirement)),
         })
       } catch {
         return staticError(500, 'internal-error', '编排台服务内部错误')
