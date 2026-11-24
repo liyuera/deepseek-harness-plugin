@@ -144,6 +144,7 @@ test('buildPlanApprovalPrompt：包含审批关注点、计划摘要数据块与
     assert.ok(text.includes(needle), `缺少提示：${needle}`)
   }
   assert.ok(text.includes('"scopeUnion"'), '计划摘要应作为数据块')
+  assert.equal(text.includes('v0.5'), false, '审批提示词也不应出现内部 schema 版本号')
   assert.ok(text.includes('演示'))
 })
 

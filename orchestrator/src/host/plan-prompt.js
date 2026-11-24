@@ -208,7 +208,7 @@ export function buildPlanApprovalPrompt({ project, summary = null, nodes = [], n
   const plan = summary !== null && typeof summary === 'object' ? summary : {}
   const nodeList = Array.isArray(nodes) ? nodes : []
   const lines = []
-  lines.push('你是编排台的计划审批员。请审查下面这份 v0.5 执行计划，判断是否可以批准执行。')
+  lines.push('你是编排台的计划审批员。请审查下面这份执行计划，判断是否可以批准执行。')
   lines.push(`项目：${name}`)
   lines.push(`工作区：${cwd}`)
   lines.push(`项目简述：${brief}`)

@@ -112,7 +112,7 @@ const nodeInputSchema = objectSchema({
   order: { type: 'number', description: '同级排序' },
 })
 
-/** v0.5 plan node（`orch_plan.nodes[]`）的 JSON Schema。 */
+/** 计划节点（`orch_plan.nodes[]`）的 JSON Schema。 */
 const planNodeSchema = objectSchema({
   id: { type: 'string' },
   parent: { ...nullableString, description: '父节点 id（兼容旧写法）' },
@@ -220,7 +220,7 @@ export const TOOL_PARAMETERS = Object.freeze({
     projectId: { type: 'string', description: '所属项目 id' },
     mode: { type: 'string', enum: ['merge', 'replace-subtree'], description: 'P2 仅支持 merge' },
     project: objectSchema({ title: { type: 'string' }, brief: { type: 'string' } }),
-    nodes: { type: 'array', items: planNodeSchema, description: 'v0.5 节点（kind/cat/parent/scope/acceptance…）' },
+    nodes: { type: 'array', items: planNodeSchema, description: '计划节点（kind/cat/parent/scope/acceptance…）' },
     edges: { type: 'array', items: planEdgeSchema, description: '边（可省略 id，宿主补）' },
     requirements: {
       type: 'array',
@@ -340,7 +340,7 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   node: '编排台节点：在项目内 create/update/delete 节点（改父级/状态/验收等）；delete 有子节点时需要 cascade。',
   status: '编排台项目状态：返回项目、节点、边与统计（total/done/running）。',
   scan: '编排台工作区勘察：返回技术栈/包管理器/目录/测试/README/git 分支等有界画像（不跑子进程、不读凭据）。',
-  plan: '编排台计划提交：v0.5 计划校验（V1–V21 子集）→ merge 落库 → planVersion+1 → 生成 sys:plan-approval-vN 人工审批门禁；校验失败不写任何节点。',
+  plan: '编排台计划提交：计划校验（V1–V24，含 V22 需求覆盖）→ merge 落库 → planVersion+1 → 生成 sys:plan-approval-vN 人工审批门禁；校验失败不写任何节点。',
   impact: '编排台影响面预演（只读）：给出变更类别、受影响节点（下游/上游/兄弟+原因）、首跳计数与自动/人工传播判定；不落库。',
   propose: '编排台变更提议：把既有节点的 spec/contract/structure/scope 变更写入 proposals（同 node+类别合并）、返回影响面；人工批准后由宿主执行传播，不直接改节点。',
   submitResult: '编排台节点执行结果：在 task/review 或普通审批节点（gate/human，非系统门禁）会话里提交 claim（status/summary/changedFiles…）。claim 只触达验收流程，不直接写 done；终态由引擎写。',

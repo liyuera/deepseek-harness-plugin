@@ -538,7 +538,7 @@ export function validatePlan({ project, input, existingNodes = [], existingEdges
     if (id.startsWith('sys:')) errors.push(planFail('V18', 'reserved-id', `计划节点不得使用保留前缀：${id}`, { nodeId: id }))
     if (planIds.has(id)) errors.push(planFail('V10', 'duplicate-plan-id', `计划内节点 id 重复：${id}`, { nodeId: id }))
     planIds.add(id)
-    if (!isOrchKind(raw.kind)) errors.push(planFail('V15', 'legacy-kind', `计划只接受 v0.5 kind（project/phase/task/review/gate/human），收到：${String(raw.kind)}`, { nodeId: id }))
+    if (!isOrchKind(raw.kind)) errors.push(planFail('V15', 'legacy-kind', `计划只接受这些 kind（project/phase/task/review/gate/human），收到：${String(raw.kind)}`, { nodeId: id }))
     if (raw.cat !== undefined && raw.cat !== null) {
       if (raw.kind !== 'task') errors.push(planFail('V15', 'cat-only-task', `只有 task 可以带 cat：${id}`, { nodeId: id }))
       else if (!TASK_CATS.includes(raw.cat)) errors.push(planFail('V15', 'unknown-cat', `未知 task.cat：${String(raw.cat)}`, { nodeId: id }))
