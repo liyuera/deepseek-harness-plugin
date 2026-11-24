@@ -41,7 +41,7 @@ test('plan prompt：拆分算法（需求条目 → 交付面 → 覆盖矩阵 �
     'p-test',
     'p-integration',
     '3.5 稳定 ID',
-    't-<交付面 slug>-<动作>',
+    't-<主 scope 文件名 slug>',
     '3.8 两可时的默认',
     '3.9 提交前自检',
     '只改 errors[].rule 指出的字段',
