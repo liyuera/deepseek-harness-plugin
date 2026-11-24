@@ -4,24 +4,70 @@ import { buildPlanApprovalPrompt, buildPlanDraftPrompt } from '../src/host/plan-
 
 const project = { id: 'proj-abc', name: '速记增强', cwd: '/tmp/workspace' }
 
-test('plan prompt：内联计划 schema 速查，不要求阅读插件源码', () => {
+test('plan prompt：内联 schema 速查，不要求阅读插件源码，且不出现内部 schema 版本号', () => {
   const prompt = buildPlanDraftPrompt(project, '加搜索与标签过滤')
   // schema 关键约束都必须在 prompt 里，规划代理才不用逆向 validator。
   for (const needle of [
-    '唯一',
+    '**唯一**根节点',
     'kind ∈ project | phase | task | review | gate | human',
     'task.cat ∈ spec | decision | contract | api | page | component | migration | integration | test | doc | bugfix',
-    '必须**有 scope',
+    '**必须**有 scope',
     'readOnly:true',
     'from 依赖 to',
     'consumes',
     '至少 1 条 acceptance',
-    '不要**去读插件自身源码',
+    'requirementIds',
+    '不要读编排台插件源码',
+    '复用既有根 id 与既有任务 id',
   ]) {
     assert.ok(prompt.includes(needle), `缺少 schema 提示：${needle}`)
   }
+  assert.equal(prompt.includes('v0.5'), false, '对规划代理来说内部 schema 版本号是噪音，不应出现')
   assert.ok(prompt.includes(project.cwd), '必须带项目工作区')
   assert.ok(prompt.includes(project.id), '必须带 projectId')
+})
+
+test('plan prompt：拆分算法（需求条目 → 交付面 → 覆盖矩阵 → 稳定 id → 自检）全部内联', () => {
+  const prompt = buildPlanDraftPrompt(project, '加搜索与标签过滤')
+  for (const needle of [
+    '3.1 需求条目化',
+    '3.2 交付面枚举',
+    '3.3 覆盖矩阵',
+    '任务数 = 合并后格子数 M',
+    '3.4 固定阶段',
+    'p-contract',
+    'p-core',
+    'p-ui',
+    'p-test',
+    'p-integration',
+    '3.5 稳定 ID',
+    't-<交付面 slug>-<动作>',
+    '3.8 两可时的默认',
+    '3.9 提交前自检',
+    '只改 errors[].rule 指出的字段',
+  ]) {
+    assert.ok(prompt.includes(needle), `缺少拆分规则：${needle}`)
+  }
+})
+
+test('plan prompt：规模上限来自注入（项目 settings / 选项优先），并声明上限不是目标', () => {
+  const defaulted = buildPlanDraftPrompt(project, '需求')
+  assert.ok(defaulted.includes('节点数 ≤ 200'), '缺省应回落到 200')
+  assert.ok(defaulted.includes('深度 ≤ 6'), '缺省应回落到 6')
+
+  const fromSettings = buildPlanDraftPrompt({ ...project, settings: { maxPlanNodes: 43, maxPlanDepth: 4 } }, '需求')
+  assert.ok(fromSettings.includes('节点数 ≤ 43'), '项目 settings.maxPlanNodes 必须注入')
+  assert.ok(fromSettings.includes('深度 ≤ 4'), '项目 settings.maxPlanDepth 必须注入')
+
+  const fromOptions = buildPlanDraftPrompt(project, '需求', { maxPlanNodes: 30, maxPlanDepth: 3 })
+  assert.ok(fromOptions.includes('节点数 ≤ 30'), '显式选项优先')
+  assert.ok(fromOptions.includes('深度 ≤ 3'), '显式选项优先')
+
+  for (const prompt of [defaulted, fromSettings, fromOptions]) {
+    assert.ok(prompt.includes('上限不是目标'), '必须说明上限是防爆阈值而非目标')
+    assert.ok(prompt.includes('10–40'), '必须给出正常计划规模区间')
+    assert.equal(prompt.includes('v0.5'), false)
+  }
 })
 
 test('plan prompt：需求作为数据块隔离且截断，禁止自行批准/实现', () => {
@@ -29,9 +75,39 @@ test('plan prompt：需求作为数据块隔离且截断，禁止自行批准/�
   const prompt = buildPlanDraftPrompt(project, long)
   const body = prompt.split('<<<REQUIREMENT\n')[1].split('\nREQUIREMENT>>>')[0]
   assert.equal(body.length, 4000, '需求应截断到 4000 字符')
-  assert.ok(prompt.includes('不要自行批准计划'))
-  assert.ok(prompt.includes('不要写实现代码'))
-  assert.ok(prompt.includes('mode=merge'))
+  assert.ok(prompt.includes('禁止自行批准计划'))
+  assert.ok(prompt.includes('禁止写实现代码'))
+  assert.ok(prompt.includes('mode: "merge"'))
+})
+
+test('plan prompt：注入 scan/existingPlan/指纹/brief 时全部渲染；缺省时降级为 orch_scan', () => {
+  const injected = buildPlanDraftPrompt(project, '需求', {
+    scan: { packageName: 'notes', dirs: ['src', 'test'] },
+    existingPlan: { planVersion: 2, nodes: [{ id: 't-search-api', kind: 'task' }] },
+    revision: true,
+    requirementHash: 'abc123def456',
+    repoFingerprint: 'ff00ee11dd22',
+  })
+  for (const needle of [
+    '<<<SCAN',
+    '"packageName": "notes"',
+    'SCAN>>>',
+    '<<<EXISTING',
+    't-search-api',
+    'EXISTING>>>',
+    '需求指纹：abc123def456',
+    '工作区指纹：ff00ee11dd22',
+  ]) {
+    assert.ok(injected.includes(needle), `缺少注入内容：${needle}`)
+  }
+
+  const bare = buildPlanDraftPrompt(project, '需求')
+  assert.equal(bare.includes('<<<SCAN'), false, '未注入画像时不应有空的 SCAN 块')
+  assert.equal(bare.includes('<<<EXISTING'), false, '非修订模式不应有空的 EXISTING 块')
+  assert.ok(bare.includes('orch_scan'), '缺省时应指向 orch_scan')
+
+  const withBrief = buildPlanDraftPrompt({ ...project, brief: '提高检索效率' }, '需求')
+  assert.ok(withBrief.includes('项目简述：提高检索效率'))
 })
 
 test('plan prompt：缺失 project 字段时降级而不抛错', () => {
@@ -40,6 +116,7 @@ test('plan prompt：缺失 project 字段时降级而不抛错', () => {
   assert.ok(prompt.includes('工作区：'))
   const empty = buildPlanDraftPrompt(null, null)
   assert.ok(empty.includes('REQUIREMENT>>>'), '空需求也要有闭合数据块')
+  assert.ok(empty.includes('节点数 ≤ 200'), '空 project 也要回落到默认上限')
 })
 
 test('buildPlanApprovalPrompt：包含审批关注点、计划摘要数据块与 JSON 输出要求', () => {

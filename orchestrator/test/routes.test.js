@@ -663,7 +663,8 @@ test('plan/draft ensures a project-workspace driver and queues a plan prompt', a
   for (const expected of ['规划草稿', 'proj-draft', '/tmp/demo', 'orch_scan', 'orch_plan', '会员中心']) {
     assert.ok(prompts[0].text.includes(expected), `prompt 缺少 ${expected}`)
   }
-  assert.ok(prompts[0].text.includes('不要实现代码'))
+  assert.ok(prompts[0].text.includes('不实现代码'))
+  assert.ok(prompts[0].text.includes('不修改工作区文件'))
 
   const noRequirement = await handlers.planDraft({ body: { projectId: 'proj-draft' } })
   assert.equal(noRequirement.status, 400)
