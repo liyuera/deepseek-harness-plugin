@@ -218,7 +218,16 @@ function runCommand(command, { cwd, env, timeoutMs }) {
   return new Promise((resolvePromise) => {
     let child
     try {
-      child = spawn(command, { cwd, env, shell: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      // detached + 杀进程组：`shell: true` 时 child 是 shell，SIGKILL 只杀 shell，
+      // 它拉起的真正命令（node/测试进程）会继续跑并占着 stdout 管道，`close` 要等它自己退出
+      // （Node 24 上实测 5s 超时命令要等满 5s）。独立进程组才能一次杀干净。
+      child = spawn(command, {
+        cwd,
+        env,
+        shell: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
+      })
     } catch (error) {
       resolvePromise({
         exitCode: null,
@@ -240,9 +249,15 @@ function runCommand(command, { cwd, env, timeoutMs }) {
     const timer = setTimeout(() => {
       timedOut = true
       try {
-        child.kill('SIGKILL')
+        // POSIX：杀整个进程组（含 shell 拉起的子命令）；Windows：没有进程组语义，退化为 kill。
+        if (process.platform !== 'win32' && Number.isInteger(child.pid)) process.kill(-child.pid, 'SIGKILL')
+        else child.kill('SIGKILL')
       } catch {
-        // 进程可能已经退出；close 事件会照常收尾
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // 进程可能已经退出；close 事件会照常收尾
+        }
       }
     }, timeoutMs)
     const finish = (exitCode, signal, spawnError) => {
