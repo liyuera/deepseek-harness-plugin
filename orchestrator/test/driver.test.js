@@ -21,7 +21,7 @@ test('driver: reuses a live conversation in the project workspace', async () => 
   assert.deepEqual(calls, [], 'an existing live driver must not create another session')
 })
 
-test('driver: creates a workspace-attached conversation and waits for it to be live', async () => {
+test('driver: always creates a cwd-only conversation (never workspace-attached)', async () => {
   const created = []
   let live = false
   const ensure = createDriverEnsurer({
@@ -32,12 +32,12 @@ test('driver: creates a workspace-attached conversation and waits for it to be l
     sessionController: {
       async create (request) { created.push(request); live = true; return { sessionId: 's-created' } },
     },
-    workspaceRegistry: { resolveByPath: async (path) => path === '/tmp/demo' ? { id: 'ws-demo' } : undefined },
     wait: { attempts: 3, intervalMs: 0 },
     delay: async () => {},
   })
   assert.deepEqual(await ensure('/tmp/demo'), { ok: true, sessionId: 's-created' })
-  assert.deepEqual(created, [{ workspaceId: 'ws-demo' }])
+  // 插件会话不能挂到工作区会话列表：只传 cwd，不传 workspaceId。
+  assert.deepEqual(created, [{ cwd: '/tmp/demo' }])
 })
 
 test('driver: falls back to cwd when the directory is not a registered workspace', async () => {

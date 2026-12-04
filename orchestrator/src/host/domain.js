@@ -16,7 +16,8 @@ export { ORCH_KINDS, TASK_CATS, canContain, isContainerKind, isOrchKind }
 export const NODE_STATUSES = new Set(['draft', 'ready', 'queued', 'running', 'verifying', 'awaiting-human', 'blocked', 'done', 'failed', 'cancelled', 'stale'])
 
 /**
- * 节点会话绑定字段：只能由节点会话服务（`sessions.js` → `store.setNodeChat`）写入。
+ * 节点会话绑定字段：由节点会话服务（`sessions.js` → `store.setNodeChat`）与
+ * attempt 执行器（`engine/attempt.js`：把**执行会话**绑成节点对话）写入。
  * 普通节点写入口（HTTP `node` / 工具 `orch_node`）必须剥掉，否则客户端可以伪造
  * `{chatSessionId, chatParentSessionId, chatSandboxPinned}`，让 session/open 直接
  * 复用别人的会话并谎报 pin 成功。
@@ -363,6 +364,9 @@ export const ATTEMPT_SCHEMA = {
         trigger,
         nodeVersion: Number.isInteger(value.nodeVersion) && value.nodeVersion > 0 ? value.nodeVersion : null,
         sessionId: nonEmpty(value.sessionId) ? value.sessionId : null,
+        // 派发这次 attempt 的 driver 会话：节点对话/历史回看用它做 SubagentAddress 的父，
+        // 重启换了 driver 也能把历史执行记录打开（而不是认错门/新建空会话）。
+        parentSessionId: nonEmpty(value.parentSessionId) ? value.parentSessionId : null,
         turnStart: Number.isFinite(value.turnStart) ? value.turnStart : null,
         turnEnd: Number.isFinite(value.turnEnd) ? value.turnEnd : null,
         startedAt: Number.isFinite(value.startedAt) ? value.startedAt : now,
@@ -649,6 +653,20 @@ export function validatePlan({ project, input, existingNodes = [], existingEdges
     if (owners.length > 1) {
       warnings.push(planFail('V24', 'scope-duplicate', `同一路径被多个任务写入：${scope}（${owners.join('、')}）`, { scope, nodeIds: owners }))
     }
+  }
+
+  // V25（告警）：acceptance 里写了可执行命令，却没登记成 checks —— 引擎没有东西可跑，
+  // 这条叶子等于没有机器验收（审批阶段会被驳回，但更该在规划时就提示规划代理补）。
+  // 只读/设计叶子不受影响；已有节点也检查（修订模式正好补）。
+  const EXECUTABLE_ACCEPTANCE = /^(?:node|npm|pnpm|npx|yarn|bash|sh|python3?|go|cargo|make|mvn|gradle|dotnet|deno|bun|curl|sqlite3)\s/i
+  for (const node of mergedNodes) {
+    if (!PLAN_LEAF_KINDS.includes(node.kind)) continue
+    const checks = Array.isArray(node.checks) ? node.checks : []
+    if (checks.length > 0) continue
+    const acceptance = Array.isArray(node.acceptance) ? node.acceptance : []
+    const command = acceptance.find(item => EXECUTABLE_ACCEPTANCE.test(String(item).trim()))
+    if (command === undefined) continue
+    warnings.push(planFail('V25', 'missing-checks', `acceptance 里有可执行命令但 checks 为空（引擎不会执行，等于没有机器验收）：${node.id}`, { nodeId: node.id, acceptance: String(command).slice(0, 120) }))
   }
 
   // V1/V2/V3/V4/V16
@@ -1032,7 +1050,10 @@ export const DECISION_SCHEMA = {
         subjectHash: value.subjectHash,
         policy: {
           id: nonEmpty(policy.id) ? policy.id : null,
-          version: Number.isInteger(policy.version) ? policy.version : null,
+          // 版本号允许语义版本字符串（0.1.0）：决策内容哈希必须原样回放，归一化会判成篡改。
+          version: Number.isInteger(policy.version) || (typeof policy.version === 'string' && policy.version !== '')
+            ? policy.version
+            : null,
           rulesHash: nonEmpty(policy.rulesHash) ? policy.rulesHash : null,
           rules: Array.isArray(policy.rules) ? policy.rules.filter(isObject) : [],
         },

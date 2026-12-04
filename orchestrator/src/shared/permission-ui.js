@@ -15,8 +15,8 @@
  *     Zugriffsmodus / Режим доступа / Modo de acesso
  *   - 另有 `権限` / `权限` 作为兜底关键字（含权限字样的权限类按钮同样视为该触发器）。
  *
- * client.js 运行在浏览器模块加载器里，拿不到本仓库相对 import，因此内联了同款
- * `isPermissionTriggerLabelInlined`；改关键字时两处必须同步。
+ * `client.js` 是构建产物：构建时本模块去掉 `export` 内联进产物
+ * （manifest `{ "shared": "permission-ui" }`）；改关键字后跑 `npm run build:client`。
  */
 
 /**

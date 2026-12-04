@@ -68,7 +68,7 @@ const inertSignal = () => new AbortController().signal
 function mapActivationError(error) {
   const code = codeOf(error)
   if (CAPACITY_CODES.has(code)) {
-    return fail('retry-later', `编排台容量不足（${code}），请稍后重试`)
+    return fail('retry-later', `Lattice 容量不足（${code}），请稍后重试`)
   }
   if (FATAL_CODES.has(code)) {
     return fail('fatal', `节点会话不可用（${code}）`)
@@ -172,14 +172,16 @@ export function createNodeSessionService({
    * @param {object} driver live driver agent（`agents.get` 的同一个对象）
    * @param {string} projectId
    * @param {string} nodeId
+   * @param {string} [cwd] 项目 cwd：显式传给子会话，杜绝「继承错的工作区」
    */
-  async function createForNode(driver, projectId, nodeId) {
+  async function createForNode(driver, projectId, nodeId, cwd) {
     let activation
     try {
       activation = await subagents.startActivation({
         provider: SUBAGENT_PROVIDER,
         label: SUBAGENT_LABEL,
         parent: driver,
+        ...(typeof cwd === 'string' && cwd !== '' ? { cwd } : {}),
         prompt: READY_PROMPT.map((block) => ({ ...block })),
         delivery: 'caller',
         signal: inertSignal(),
@@ -235,9 +237,10 @@ export function createNodeSessionService({
   }
 
   /**
-   * P6-16：为一次隔离 attempt 建**一次性**子会话（cwd=隔离副本），不写 node.chat* 绑定。
-   * 理由：chatSessionId 是「人工对话」的稳定会话（cwd=项目目录）；隔离副本每个 attempt
-   * 重建，不能覆盖人工对话的会话记录，否则面板会打开一个指向已删除目录的会话。
+   * P6-16：为一次隔离 attempt 建**一次性**子会话（cwd=隔离副本），**服务层**不写
+   * node.chat* 绑定（这是人工点「对话」以外的旁路，不应替调用方决定节点对话）。
+   * 由执行器绑定的规则：`engine/attempt.js` 在 attempt 开始后把该会话写成节点的对话
+   * 会话（节点 = 子智能体，执行过程要能在「对话」里回看），副本回收后会话仍可读。
    *
    * @param {object} driver live driver agent
    * @param {{projectId: string, nodeId: string, cwd: string}} input
@@ -345,6 +348,14 @@ export function createNodeSessionService({
     if (node === null || node === undefined) {
       return fail('unknown-node', '节点不存在')
     }
+    const project = typeof store.getProject === 'function' ? store.getProject(projectId) : undefined
+    const projectCwd = typeof project?.cwd === 'string' ? project.cwd : ''
+    // 驱动会话必须属于项目工作区；已知 cwd 不匹配时拒绝建会话。
+    // （会话 header 没有 cwd 的旧/测试场景按未知处理，不阻断。）
+    const driverCwd = typeof driver.session?.header?.cwd === 'string' ? driver.session.header.cwd : ''
+    if (projectCwd !== '' && driverCwd !== '' && driverCwd !== projectCwd) {
+      return fail('driver-workspace-mismatch', '驱动会话不在项目工作区，拒绝创建节点会话')
+    }
 
     // P6-16：带 cwd 的一次性隔离会话（不复用、不写 chat 绑定）。
     if (typeof cwd === 'string' && cwd !== '') {
@@ -357,7 +368,7 @@ export function createNodeSessionService({
       return reuseForNode(projectId, node)
     }
 
-    return createForNode(driver, projectId, nodeId)
+    return createForNode(driver, projectId, nodeId, projectCwd)
   }
 
   return {

@@ -74,6 +74,26 @@ export function apply(ctx) {
         const hub = createHub({ log: (message) => ctx.logger?.warn?.(message) })
         const rawStore = createStore(handle.domain)
         const store = withPubSub(rawStore, hub)
+        // 启动修复（幂等）：旧版本的容器聚合把系统门禁（计划审批/影响门禁）也算进去，
+        // 审批一进 awaiting-human 就把项目根写成 awaiting-human。这里按新规则重算一次，
+        // 避免升级后画布继续显示「项目名 待人工」。规划中的项目不聚合（store 内部跳过）。
+        void (async () => {
+          try {
+            for (const project of store.listProjects()) {
+              if (typeof project?.id !== 'string' || project.id === '') continue
+              await store.recomputeContainers(project.id)
+              // 终审门禁是进程内的：重启后没人会再收尾，running 一律落成 blocked 并写明原因，
+              // 否则画布上会永远挂着一个「终审中」。
+              for (const node of store.listNodes(project.id)) {
+                if (node?.system !== true || typeof node.id !== 'string') continue
+                if (!node.id.startsWith('sys:plan-final-review-v') || node.status !== 'running') continue
+                await store.putNode({ ...node, status: 'blocked', lastFail: '终审未完成：服务重启', updatedAt: Date.now() })
+              }
+            }
+          } catch (error) {
+            warn(ctx, '容器状态重算失败', error)
+          }
+        })()
         // P6-04：操作日志（存储表 + 文件 `项目/日期/类型.log`）。
         const fileAudit = createFileAudit({
           ...(typeof process.env.DSH_ORCHESTRATOR_LOG_DIR === 'string' && process.env.DSH_ORCHESTRATOR_LOG_DIR !== ''
@@ -136,7 +156,7 @@ export function apply(ctx) {
             return []
           }
         }
-        const ensureDriver = createDriverEnsurer({ agents, sessionController, workspaceRegistry, log: (message) => ctx.logger?.warn?.(message) })
+        const ensureDriver = createDriverEnsurer({ agents, sessionController, log: (message) => ctx.logger?.warn?.(message) })
         const projectAgent = createProjectAgentService({ store, agents, sessionController, workspaceRegistry })
         // Upgrade path: older builds attached planners to workspaces. Repair in
         // the background without prompting them; failures are best-effort.
@@ -224,7 +244,21 @@ export function apply(ctx) {
           && typeof openSession === 'function'
           && typeof subagents.sendMessage === 'function') {
           try {
-            const hostEngine = createHostEngine({ store: engineStore, agents, subagents, openSession, ensureDriver, audit })
+            // 宿主并发容量：maxActiveSubagents 是 volatile 配置，按 tick 读取；
+            // 读不到时退回 DSH 默认值 8（避免默认 maxWorkers=10 直接越过宿主上限）。
+            const capacityOf = () => {
+              try {
+                const value = subagents?.config?.maxActiveSubagents
+                if (value !== null && typeof value === 'object' && typeof value.get === 'function') {
+                  const limit = value.get()
+                  if (Number.isInteger(limit) && limit > 0) return limit
+                }
+              } catch {
+                // fall through
+              }
+              return 8
+            }
+            const hostEngine = createHostEngine({ store: engineStore, agents, subagents, openSession, ensureDriver, audit, capacity: capacityOf })
             engineService = hostEngine.engineService
             disposeEngine = hostEngine.dispose
             // P5-01：插件重载/应用重启后自动恢复 running 项目（失败只 warn，不拖挂 apply）。
@@ -281,6 +315,12 @@ export function apply(ctx) {
           ...(blindReviewer !== undefined ? { blindReviewer } : {}),
           startEngine,
           ...(planApprover !== undefined ? { planApprover } : {}),
+          // 工具层吞异常是为了不把存储错误泄露给模型；宿主日志必须留一份，否则无从定位。
+          onError: ({ tool, error }) => {
+            const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+            warn(ctx, `工具 ${String(tool)} 执行失败 → ${detail}`, error)
+            if (error instanceof Error && typeof error.stack === 'string') ctx.logger?.debug?.(error.stack)
+          },
         })
         for (const definition of definitions) {
           try {
@@ -306,6 +346,7 @@ export function apply(ctx) {
           gateService: propagationService,
           changesetService,
           auditReviewService,
+          ...(planApprover !== undefined ? { planApprover } : {}),
           pubsub: hub,
           audit,
         })

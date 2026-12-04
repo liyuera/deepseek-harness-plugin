@@ -12,7 +12,7 @@
  *   2. 空态面板只保留「关闭 ×」，且 × 真的隐藏空态（`emptyHidden`），重新选中/重开恢复。
  *   3. 淡化加强：`.node.dim/.node.rel-dim` 明显比原型 58% 混色更淡；选中自身与
  *      up/down/sib 不受影响（`applyFilter` / reducer 规则）。client.js 的 reducer 是
- *      `src/shared/panel-state.js` 的内联副本，这里再跑一遍行为等价守卫防漂移。
+ *      `src/shared/panel-state.js` 的构建内联块，这里再跑一遍行为等价守卫防漂移。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -120,8 +120,8 @@ test('panel header renders exactly one control: close = collapse (aria 关闭面
   // 头部按钮只接 onCollapse；不存在 close-panel 的 dispatch 路径。
   assert.ok(head.includes('onClick: onCollapse'), '头部关闭按钮必须接 onCollapse')
   assert.equal(CLIENT_TEXT.includes("dispatchPanel({ type: 'close-panel' })"), false, '客户端不得再派发 close-panel（只有关覆盖层才 release）')
-  // 可见性统一由 derivePanelVisibilityInlined 派生（无选中看 emptyHidden，有选中看 open/collapsed）。
-  const deriveRule = /function derivePanelVisibilityInlined\(state\) \{[\s\S]{0,400}?panelHidden = noSelection[\s\S]{0,160}?emptyHidden === true[\s\S]{0,160}?: \(!state\.open \|\| state\.collapsed\)/.exec(CLIENT_TEXT)
+  // 可见性统一由 derivePanelVisibility 派生（无选中看 emptyHidden，有选中看 open/collapsed）。
+  const deriveRule = /function derivePanelVisibility\(state\) \{[\s\S]{0,400}?panelHidden = noSelection[\s\S]{0,160}?emptyHidden === true[\s\S]{0,160}?: \(!state\.open \|\| state\.collapsed\)/.exec(CLIENT_TEXT)
   assert.notEqual(deriveRule, null, 'panelHidden 必须由 emptyHidden / open / collapsed 派生')
   assert.ok(/fabVisible: state\.overlayOpen === true && panelHidden/.test(CLIENT_TEXT), 'fabVisible 必须是 overlayOpen && panelHidden（不要求有选中）')
   assert.ok(CLIENT_TEXT.includes('const fabVisible = derived.fabVisible'), 'FAB 可见性必须走同一派生规则')
@@ -129,6 +129,32 @@ test('panel header renders exactly one control: close = collapse (aria 关闭面
   // reducer：collapse 对无选中置 emptyHidden，对有选中置 collapsed（均不 release）。
   assert.ok(/case 'collapse':[\s\S]{0,600}?emptyHidden: true/.test(CLIENT_TEXT), 'inline reducer collapse 必须能收起空态面板')
   assert.ok(/case 'collapse':[\s\S]{0,600}?emptyHidden: true/.test(SHARED_TEXT), 'shared reducer collapse 必须能收起空态面板')
+})
+
+test('panel header no longer renders the 原生 Chat badge', () => {
+  // 用户 2026-12-03：头部「原生 Chat」绿色标签移除（面板体由宿主渲染的事实保留在 data-native-chat 属性上）。
+  const headStart = CLIENT_TEXT.indexOf("className: 'orch-cp-head'")
+  const headEnd = CLIENT_TEXT.indexOf("className: 'orch-cp-tabs'", headStart)
+  assert.notEqual(headStart, -1, 'ChatPanel 缺少 orch-cp-head')
+  const head = CLIENT_TEXT.slice(headStart, headEnd)
+  assert.equal(head.includes('orch-cp-badge'), false, '头部不得再渲染「原生 Chat」徽标')
+  assert.equal(CLIENT_TEXT.includes('.orch-cp-badge{'), false, '徽标样式应一并删除（避免死 CSS）')
+})
+
+test('panel tabs no longer render the 原生 DSH 对话 hint', () => {
+  // 用户 2026-12-03：tabs 右侧「原生 DSH 对话 · 本节点」提示移除。
+  assert.equal(CLIENT_TEXT.includes('原生 DSH 对话 · 本节点'), false, 'tabs 右侧不得再渲染「原生 DSH 对话」提示')
+  assert.equal(CLIENT_TEXT.includes('.orch-cp-hint{'), false, '提示样式应一并删除（避免死 CSS）')
+})
+
+test('panel header no longer renders the pinned permission chip', () => {
+  // 用户 2026-12-03：头部「权限：工作区内修改（编排台固定）」chip 移除；会话权限仍由宿主 pin。
+  const headStart = CLIENT_TEXT.indexOf("className: 'orch-cp-head'")
+  const headEnd = CLIENT_TEXT.indexOf("className: 'orch-cp-tabs'", headStart)
+  const head = CLIENT_TEXT.slice(headStart, headEnd)
+  assert.equal(head.includes('orch-cp-perm'), false, '头部不得再渲染 pinned 权限 chip')
+  assert.equal(CLIENT_TEXT.includes('权限：工作区内修改'), false, '头部权限文案应移除')
+  assert.equal(CLIENT_TEXT.includes('.orch-cp-perm{'), false, '权限 chip 样式应一并删除（避免死 CSS）')
 })
 
 test('only overlay close unmounts the chat body (release happens on unmount)', () => {
@@ -166,8 +192,7 @@ test('dim rules are clearly stronger than the prototype 58% mix and exclude sele
 })
 
 test('inline panel reducer matches shared reducer behavior (Task 6e empty-state rules)', () => {
-  const inlineSource = extractFunction(CLIENT_TEXT, 'function reducePanelInlined(')
-    .replace('function reducePanelInlined(', 'function reducePanel(')
+  const inlineSource = extractFunction(CLIENT_TEXT, 'function reducePanel(')
   // 内联 reducer 是纯函数，可以直接求值后与 shared 模块逐 action 对比。
   // eslint-disable-next-line no-new-func
   const inlineReduce = new Function(`${inlineSource}\nreturn reducePanel`)()
@@ -180,7 +205,9 @@ test('inline panel reducer matches shared reducer behavior (Task 6e empty-state 
     { type: 'close-panel' },
     { type: 'open-panel' },
     { type: 'expand' },
+    { type: 'select', nodeId: 'n2', tab: 'chat' },
     { type: 'deselect' },
+    { type: 'clear-selection' },
     { type: 'toggle-overlay' },
     { type: 'open-overlay' },
     { type: 'collapse' },
@@ -196,7 +223,12 @@ test('inline panel reducer matches shared reducer behavior (Task 6e empty-state 
   for (const reduce of [reducePanel, inlineReduce]) {
     const closed = reduce({ ...PANEL_INITIAL_STATE, overlayOpen: true }, { type: 'close-panel' })
     assert.equal(closed.emptyHidden, true, '空态关闭必须置 emptyHidden')
-    assert.equal(reduce(closed, { type: 'select', nodeId: 'n1' }).emptyHidden, false, '重新选中节点必须恢复空态面板可见')
+    const selected = reduce(closed, { type: 'select', nodeId: 'n1' })
+    assert.equal(selected.emptyHidden, false, '重新选中节点必须恢复空态面板可见')
+    assert.equal(selected.tab, 'detail', '面板没打开时选中节点默认详情 tab')
+    const deselected = reduce(selected, { type: 'deselect' })
+    assert.equal(deselected.selectedNodeId, null, '点空白必须取消选中')
+    assert.equal(deselected.emptyHidden, true, '点空白必须关闭面板（留 FAB）')
   }
 })
 
@@ -236,9 +268,28 @@ test('暗色画布色板与 FAB 使用主题 token（无硬编码浅色）', () 
   assert.ok(/\.orch-fab\{[^}]*right:16px[^}]*bottom:70px/.test(overlayCss), 'FAB 必须 right:16px / bottom:70px')
 })
 
+test('右下角 FAB 不压住画布 zoombar（bottom 不能被 .orch-body 覆盖回 20px）', () => {
+  const overlayCss = templateLiteral('OVERLAY_CSS')
+  const canvasCss = templateLiteral('PROTOTYPE_CANVAS_CSS')
+  const zoombarRule = /\.zoombar\{([^}]*)\}/.exec(canvasCss)
+  const iconRule = /\.iconbtn\{([^}]*)\}/.exec(canvasCss)
+  assert.notEqual(zoombarRule, null, '缺少 .zoombar 规则')
+  assert.notEqual(iconRule, null, '缺少 .iconbtn 规则')
+  assert.match(zoombarRule[1], /bottom:16px/)
+  assert.match(iconRule[1], /height:28px/)
+  // zoombar 高 = 按钮 28 + 上下 padding 3×2 + 上下边框 1×2 = 36；底距 16 → 顶边 52。
+  const zoombarTop = 16 + 28 + 3 * 2 + 1 * 2
+  assert.equal(zoombarTop, 52, 'zoombar 顶边公式变了，请同步 FAB 位置')
+  // FAB 只允许基类这一处 bottom；`.orch-body .orch-fab{bottom:20px}` 会把 FAB 压回 zoombar
+  //（用户截图：FAB 盖住右侧「适应画面」按钮），必须保持 70px 才能让出缩放条。
+  const fabBottoms = [...overlayCss.matchAll(/\.orch-fab\{[^}]*?bottom:(\d+)px/g)].map((m) => Number(m[1]))
+  assert.deepEqual(fabBottoms, [70], '.orch-fab 的 bottom 只允许 70px（不要加 .orch-body 覆盖）')
+  assert.ok(fabBottoms[0] >= zoombarTop, 'FAB 底边必须高于 zoombar 顶边')
+  assert.equal(/\.orch-body\s+\.orch-fab\s*\{/.test(overlayCss), false, '不要用 .orch-body 覆盖 .orch-fab 位置')
+})
+
 test('inline visibility derivation matches shared derivePanelVisibility', () => {
-  const inlineSource = extractFunction(CLIENT_TEXT, 'function derivePanelVisibilityInlined(')
-    .replace('function derivePanelVisibilityInlined(', 'function derivePanelVisibility(')
+  const inlineSource = extractFunction(CLIENT_TEXT, 'function derivePanelVisibility(')
   // eslint-disable-next-line no-new-func
   const inlineDerive = new Function(`${inlineSource}\nreturn derivePanelVisibility`)()
   const states = [

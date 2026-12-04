@@ -22,7 +22,7 @@ export function buildAttemptPrompt({ project, node, upstream = [], previousFailu
   const token = typeof nonce === 'string' && nonce !== '' ? nonce : `DATA-${randomUUID()}`
   const lines = []
 
-  lines.push(`你是编排台节点「${title}」的执行 worker；本次只做这一个节点，不要改无关文件。`)
+  lines.push(`你是 Lattice 节点「${title}」的执行 worker；本次只做这一个节点，不要改无关文件。`)
   lines.push(`目标（intent）：${typeof source.intent === 'string' && source.intent !== '' ? source.intent : title}`)
 
   const acceptance = Array.isArray(source.acceptance) ? source.acceptance.filter((item) => typeof item === 'string' && item !== '') : []
@@ -80,7 +80,7 @@ export function buildApprovalPrompt({ project, node, upstream = [], nonce } = {}
   const kind = typeof source.kind === 'string' ? source.kind : 'gate'
   const token = typeof nonce === 'string' && nonce !== '' ? nonce : `DATA-${randomUUID()}`
   const lines = []
-  lines.push(`你是编排台的${kind === 'human' ? '人工确认' : '门禁'}审批员，负责审批节点「${title}」。`)
+  lines.push(`你是 Lattice 的${kind === 'human' ? '人工确认' : '门禁'}审批员，负责审批节点「${title}」。`)
   lines.push('你的职责：只根据下面提供的信息判断该节点是否可以通过（通过 / 驳回 + 驳回理由），**不要修改任何文件**，不要调用调度/计划/消息类工具。')
   lines.push(`审批目标（intent）：${typeof source.intent === 'string' && source.intent !== '' ? source.intent : title}`)
   const acceptance = Array.isArray(source.acceptance) ? source.acceptance.filter((item) => typeof item === 'string' && item !== '') : []

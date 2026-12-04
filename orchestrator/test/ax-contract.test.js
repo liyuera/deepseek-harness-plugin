@@ -5,9 +5,9 @@
  *   1. AX 纯函数（`src/shared/ax.js`）：roving focus 顺序、treeitem ARIA、依赖替代文本；
  *   2. 详情模型（`src/shared/detail.js`）：概览/意图/验收/写范围/依赖/会话前缀/attempt 占位/审批占位；
  *   3. i18n（`src/shared/i18n.js`）：zh/en key 集一致 + client 内联 JSON 字典与 shared 全等；
- *   4. DX API（`src/shared/dx.js`）：0.5.0 形状 / select / getPanel / measure / theme；
+ *   4. DX API（`src/shared/dx.js`）：0.1.0 形状 / select / getPanel / measure / theme；
  *   5. client 源码守卫：树语义属性、roving tabindex、方向键、aria-live、详情渲染、
- *      `window.orchestratorUI` 注册、shared ↔ client 内联副本防漂移。
+ *      `window.orchestratorUI` 注册、shared ↔ 产物内联块防漂移。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -28,7 +28,7 @@ import {
 import {
   buildDetailModel,
   dependencyEdgesOf,
-  sessionIdPrefixOf,
+  locateRequirementTarget,
 } from '../src/shared/detail.js'
 import {
   ORCH_DICT_EN,
@@ -47,6 +47,17 @@ const SHARED = {
   ax: readFileSync(join(ROOT, 'src', 'shared', 'ax.js'), 'utf8'),
   detail: readFileSync(join(ROOT, 'src', 'shared', 'detail.js'), 'utf8'),
   dx: readFileSync(join(ROOT, 'src', 'shared', 'dx.js'), 'utf8'),
+}
+
+/** 取出 client 里某个 ``const NAME = `…` `` 模板字符串的内容（模板内没有反引号）。 */
+function templateLiteral (name) {
+  const marker = `const ${name} = \``
+  const start = CLIENT_TEXT.indexOf(marker)
+  assert.notEqual(start, -1, `client.js 里找不到 ${marker}`)
+  const bodyStart = start + marker.length
+  const bodyEnd = CLIENT_TEXT.indexOf('`', bodyStart)
+  assert.notEqual(bodyEnd, -1, `${marker} 没有闭合`)
+  return CLIENT_TEXT.slice(bodyStart, bodyEnd)
 }
 
 /** 从源码里截出 `function <name>(...) { ... }`（括号配对；这些函数体内没有模板字符串）。 */
@@ -200,33 +211,28 @@ test('detail model：依赖 = depends 边的上游/下游（含 from/to，忽略
   assert.deepEqual(none, { upstream: [], downstream: [] })
 })
 
-test('detail model：会话信息只暴露 id 前缀 + pinned sandbox，不泄漏完整 id', () => {
+test('detail model：会话信息完整展示节点/父/驱动会话 id + pinned sandbox', () => {
   const model = buildDetailModel(DETAIL_NODES[2], {
     nodes: DETAIL_NODES,
     edges: DETAIL_EDGES,
     driverId: 'driver-session-abcdefghij',
   })
-  assert.equal(model.session.node, '5f4dcc3b5a…')
-  assert.equal(model.session.parent, 'parent-ses…')
-  assert.equal(model.session.driver, 'driver-ses…')
+  // 用户 2026-12-03：会话 tag 的内容要撑满宽度 → 详情不再只给 10 字前缀。
+  assert.equal(model.session.node, '5f4dcc3b5aa765d61d8327deb882cf99')
+  assert.equal(model.session.parent, 'parent-session-1234567890')
+  assert.equal(model.session.driver, 'driver-session-abcdefghij')
   assert.equal(model.session.sandboxPinned, true)
   assert.equal(model.session.hasSession, true)
-  // 完整 id 不出现在模型里（序列化后也不能有）。
-  const serialized = JSON.stringify(model)
-  assert.equal(serialized.includes('5f4dcc3b5aa765d61d8327deb882cf99'), false)
-  assert.equal(serialized.includes('parent-session-1234567890'), false)
-  assert.equal(sessionIdPrefixOf('short'), 'short')
-  assert.equal(sessionIdPrefixOf(''), null)
-  assert.equal(sessionIdPrefixOf(undefined), null)
   // 没打开会话的节点。
   const noSession = buildDetailModel({ id: 'n', name: 'n', kind: 'api', status: 'draft' }, { nodes: [] })
   assert.equal(noSession.session.hasSession, false)
   assert.equal(noSession.session.node, null)
+  assert.equal(noSession.session.parent, null)
 })
 
 test('detail model：无引擎数据时 recent attempt/证据保持空形状，审批占位', () => {
   const model = buildDetailModel(DETAIL_NODES[2], { nodes: DETAIL_NODES, edges: DETAIL_EDGES })
-  assert.deepEqual(model.attempts, { available: false, count: 0, latest: null })
+  assert.deepEqual(model.attempts, { available: false, count: 0, latest: null, items: [] })
   assert.deepEqual(model.evidence, { available: false, count: 0, latest: null })
   assert.equal(model.budget, null)
   assert.deepEqual(model.approval, { placeholder: true, disabled: true })
@@ -247,6 +253,45 @@ test('detail model：execution 里的 attempt/证据/预算进入详情模型', 
   assert.equal(model.evidence.available, true)
   assert.equal(model.evidence.count, 2)
   assert.equal(model.budget.limits.attempts, 200)
+})
+
+test('detail 关联需求定位：优先其它承载节点，只有自身时回到自身', () => {
+  const nodes = [
+    { id: 'a', name: 'A', requirementIds: ['R1'] },
+    { id: 'b', name: 'B', requirementIds: ['R1', 'R2'] },
+    { id: 'c', name: 'C', requirementIds: ['R2'] },
+    null,
+    { id: 'd', name: 'D' },
+  ]
+  assert.equal(locateRequirementTarget(nodes, 'R1', 'a'), 'b', '从 a 详情点 R1 → 定位另一个承载节点 b')
+  assert.equal(locateRequirementTarget(nodes, 'R1', 'b'), 'a')
+  assert.equal(locateRequirementTarget(nodes, 'R2', 'c'), 'b')
+  assert.equal(locateRequirementTarget(nodes, 'R1', 'z'), 'a', '当前节点不承载时按节点顺序取第一个')
+  assert.equal(locateRequirementTarget([{ id: 'a', requirementIds: ['R1'] }], 'R1', 'a'), 'a', '只有自身承载时定位自身')
+  assert.equal(locateRequirementTarget(nodes, 'R9', 'a'), null, '没有承载节点 → null')
+  assert.equal(locateRequirementTarget(null, 'R1', 'a'), null)
+})
+
+test('detail model：attempt 列表按最新优先分组，执行内容完整保留', () => {
+  const longSummary = 'HEAD 已满足，无 diff（HEAD=e1c6319，目标文件与 HEAD 完全一致，我未改任何文件）。'
+    + '三列 分类/数量/面积（亩）齐全且已接入 SeasonDetailPanel；默认 unit=\'mu\'，面积表头为 button。'
+    + '相对节点原验收的两处为已演进口径而非缺口。'
+  const execution = {
+    attempts: [
+      { attemptId: 'a1', nodeId: DETAIL_NODES[2].id, attemptNo: 1, trigger: 'initial', stopReason: 'failed', failure: { code: 'scope-violation', message: '越界写入：src/.umi/appData.json' }, correctionRounds: 0, resultSummary: '第一次失败摘要' },
+      { attemptId: 'a2', nodeId: DETAIL_NODES[2].id, attemptNo: 2, trigger: 'resume', stopReason: 'completed', failure: null, correctionRounds: 2, resultSummary: longSummary, endedAt: 1700000002000 },
+      { attemptId: 'a3', nodeId: 'other', attemptNo: 3, stopReason: 'completed' },
+    ],
+  }
+  const model = buildDetailModel(DETAIL_NODES[2], { nodes: DETAIL_NODES, edges: DETAIL_EDGES, execution })
+  assert.equal(model.attempts.count, 2)
+  assert.deepEqual(model.attempts.items.map((item) => item.attemptNo), [2, 1], 'attempt 按编号倒序分组')
+  assert.equal(model.attempts.latest, model.attempts.items[0], 'latest 仍是列表首项')
+  assert.equal(model.attempts.items[0].resultSummary, longSummary, '执行内容完整保留（不截断）')
+  assert.equal(model.attempts.items[0].failure, null)
+  assert.deepEqual(model.attempts.items[1].failure, { code: 'scope-violation', message: '越界写入：src/.umi/appData.json' })
+  assert.equal(model.attempts.items[1].correctionRounds, 0)
+  assert.equal(model.attempts.items[0].correctionRounds, 2)
 })
 
 // ───────────────────────── 3. i18n ─────────────────────────
@@ -279,25 +324,25 @@ test('i18n：zh/en 字典 key 集完全一致，详情/AX 必需 key 都有', ()
   assert.match(ORCH_DICT_EN['ax.collapse'], /\{title\}/)
 })
 
-/** 解析 client.js 里标记块的内联字典（JSON 子集；{placeholder} 在字符串里不影响解析）。 */
-function inlineDictionaries () {
-  const beginMarker = '// ORCH_I18N_INLINE_BEGIN'
-  const endMarker = '// ORCH_I18N_INLINE_END'
-  const begin = CLIENT_TEXT.indexOf(beginMarker)
-  const end = CLIENT_TEXT.indexOf(endMarker)
-  assert.notEqual(begin, -1, 'client.js 缺少 ORCH_I18N_INLINE_BEGIN 标记')
-  assert.notEqual(end, -1, 'client.js 缺少 ORCH_I18N_INLINE_END 标记')
-  const block = CLIENT_TEXT.slice(begin, end)
-  const zhStart = block.indexOf('const ORCH_DICT_ZH = ')
-  const enStart = block.indexOf('const ORCH_DICT_EN = ')
-  assert.notEqual(zhStart, -1)
-  assert.notEqual(enStart, -1)
-  const zh = JSON.parse(block.slice(zhStart + 'const ORCH_DICT_ZH = '.length, enStart).trim())
-  const en = JSON.parse(block.slice(enStart + 'const ORCH_DICT_EN = '.length).trim())
-  return { zh, en }
+/** 从产物里取出构建注入的 shared 模块块（BEGIN/END 标记由 scripts/build-client.mjs 生成）。 */
+function inlinedSharedBlock (name) {
+  const begin = `// ── BEGIN inlined src/shared/${name}.js`
+  const end = `// ── END inlined src/shared/${name}.js`
+  const start = CLIENT_TEXT.indexOf(begin)
+  const stop = CLIENT_TEXT.indexOf(end)
+  assert.notEqual(start, -1, `client.js 缺少 shared/${name}.js 的内联块（先跑 npm run build:client）`)
+  assert.notEqual(stop, -1, `client.js 缺少 shared/${name}.js 的内联块结束标记`)
+  return CLIENT_TEXT.slice(start, stop)
 }
 
-test('i18n：client 内联字典与 shared i18n.js 全等（JSON 标记块，防只改一边）', () => {
+/** 求值产物里的 i18n 内联块（`Object.freeze` 对象，不依赖 JSON 标记）。 */
+function inlineDictionaries () {
+  const block = inlinedSharedBlock('i18n')
+  const evaluate = new Function(`${block}\nreturn { zh: ORCH_DICT_ZH, en: ORCH_DICT_EN }`)
+  return evaluate()
+}
+
+test('i18n：产物内联字典与 shared i18n.js 全等（构建注入块，防只改一边）', () => {
   const inline = inlineDictionaries()
   assert.deepEqual(inline.zh, { ...ORCH_DICT_ZH })
   assert.deepEqual(inline.en, { ...ORCH_DICT_EN })
@@ -306,12 +351,12 @@ test('i18n：client 内联字典与 shared i18n.js 全等（JSON 标记块，防
   assert.ok(CLIENT_TEXT.includes("ctx.inject(['locale']"), 'client 未等待宿主 locale 服务')
 })
 
-// ───────────────────────── 4. DX API（0.5.0）─────────────────────────
+// ───────────────────────── 4. DX API（0.1.0）─────────────────────────
 
-test('DX API 形状：version 0.5.0 + 计划要求的成员齐全', () => {
+test('DX API 形状：version 0.1.0 + 计划要求的成员齐全', () => {
   const ui = createOrchestratorUI()
   assert.equal(ui.version, ORCHESTRATOR_UI_VERSION)
-  assert.equal(ui.version, '0.5.0')
+  assert.equal(ui.version, '0.1.0')
   for (const method of [
     'openPanel', 'backToConversation', 'getSurface', 'select', 'state', 'getPanel', 'theme', 'setTheme',
     'measure', 'minimizePanel', 'closeOverlay', 'clearSelection', 'getSelected', 'getView', 'getNodes',
@@ -361,7 +406,7 @@ test('DX API getPanel/getSurface/state：面板是原生 Chat + 审批占位，�
   assert.equal(ui.getSurface().open, true)
   assert.equal(ui.getSurface().panelKey, 'orchestrator')
   const state = ui.state()
-  assert.equal(state.version, '0.5.0')
+  assert.equal(state.version, '0.1.0')
   assert.equal(state.selectedNodeId, 'n1')
   assert.equal(ui.getSurface().depthGuides, false)
   assert.equal(ui.getSurface().strongReminder, true)
@@ -413,14 +458,14 @@ test('DX API measure/theme：卡片几何 x/y/w/h/counted + 主题三态校验',
   assert.deepEqual(createOrchestratorUI().theme('dark'), { ok: false, code: 'unavailable' })
 })
 
-// ───────────────────────── 5. shared ↔ client 内联副本防漂移 ─────────────────────────
+// ───────────────────────── 5. shared ↔ 产物内联块防漂移 ─────────────────────────
 
 const INLINE_COPIES = [
   ['ax', [
     'nextFocusId', 'ariaForNode', 'annotationFor',
     'isInteractiveKeyTarget', 'treeKeyIntent', 'nextMenuIndex', 'focusRestorePlan',
   ]],
-  ['detail', ['sessionIdPrefixOf', 'dependencyEdgesOf', 'buildDetailModel']],
+  ['detail', ['dependencyEdgesOf', 'locateRequirementTarget', 'buildDetailModel', 'buildSubagentMonitor', 'formatSubagentDuration']],
   ['dx', ['createOrchestratorUI']],
 ]
 
@@ -502,6 +547,18 @@ test('详情 tab：完整只读区块 + P2 计划审批面（data-orch-detail / 
     assert.ok(CLIENT_TEXT.includes(`section('${sectionKey}'`), `详情缺少区块 ${sectionKey}`)
   }
   assert.ok(CLIENT_TEXT.includes("'data-orch-approval': 'ready'"), '计划审批面缺少 ready 标记')
+  // 已结束的门禁只显示结论（approved/rejected + 时间 + 理由），不再给批准/驳回按钮。
+  assert.ok(CLIENT_TEXT.includes("'data-orch-approval': 'result'"), '已结束的计划门禁缺少结论面')
+  assert.ok(CLIENT_TEXT.includes("'data-orch-approval-verdict'"), '已结束的计划门禁缺少结论标记')
+  assert.ok(CLIENT_TEXT.includes("h('span', { className: 'k' }, approved ? '备注' : '驳回理由')"), '结论面缺少理由行')
+  // 风险明细：人工审批要看到「哪个任务命中了哪个风险标签」（不再只有一句 high 风险）。
+  assert.ok(CLIENT_TEXT.includes("'data-orch-risk'"), '审批面缺少风险明细标记')
+  assert.ok(CLIENT_TEXT.includes("'data-orch-act': 'locate-risk-node'"), '风险明细缺少「定位到节点」动作')
+  // 人工判断依据：标签语义（会出什么事/怎么核验）、写入面、兜底水平，不能只有任务名+关键词。
+  assert.ok(CLIENT_TEXT.includes("'data-orch-risk-safeguards'"), '风险明细缺少全计划兜底水平')
+  assert.ok(CLIENT_TEXT.includes('人工核验：'), '风险明细缺少人工核验清单')
+  assert.ok(CLIENT_TEXT.includes('写入'), '风险明细缺少写入面/影响面')
+  assert.ok(CLIENT_TEXT.includes('命中原文：'), '风险明细缺少命中原文')
   assert.ok(CLIENT_TEXT.includes("'data-orch-act': 'approve-plan'"), '缺少批准计划动作')
   assert.ok(CLIENT_TEXT.includes("'data-orch-act': 'reject-plan'"), '缺少驳回计划动作')
   assert.ok(CLIENT_TEXT.includes("'data-orch-approval-version'"), '审批面缺少 planVersion 标记')
@@ -511,7 +568,7 @@ test('详情 tab：完整只读区块 + P2 计划审批面（data-orch-detail / 
   assert.ok(CLIENT_TEXT.includes('onApprove: onApprovePlan'), '审批面必须把 onApprovePlan 映射到 onApprove')
   assert.ok(CLIENT_TEXT.includes('onReject: onRejectPlan'), '审批面必须把 onRejectPlan 映射到 onReject')
   assert.ok(CLIENT_TEXT.includes('buildDetailModel(node, { nodes, edges, driverId, execution })'), '详情未用 shared 详情模型（含执行面）')
-  assert.ok(CLIENT_TEXT.includes('h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, execution, proposals, approvalBusy, versions, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode, onChangesetAction, onAuditAction, onEvidenceReplay })'), '面板未把 project/plan/execution/proposals/回调传给详情')
+  assert.ok(CLIENT_TEXT.includes('h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, approval, execution, proposals, approvalBusy, versions, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode, onChangesetAction, onAuditAction, onEvidenceReplay, onLocateNode })'), '面板未把 project/plan/approval/execution/proposals/回调传给详情')
   // P4-05：影响卡/门禁 UI 稳定标记
   assert.ok(CLIENT_TEXT.includes("'data-orch-proposals': 'pending'"), '缺少待确认提议区')
   assert.ok(CLIENT_TEXT.includes("'data-orch-gate': 'pending'"), '缺少影响门禁区')
@@ -519,6 +576,63 @@ test('详情 tab：完整只读区块 + P2 计划审批面（data-orch-detail / 
   for (const act of ['approve-proposal', 'reject-proposal', 'snooze-proposal', 'approve-gate', 'reject-gate']) {
     assert.ok(CLIENT_TEXT.includes(`'data-orch-act': '${act}'`), `缺少动作 ${act}`)
   }
+})
+
+test('详情 tag：关联需求可点击定位、意图用 tag、依赖全文、会话 tag 撑满', () => {
+  const overlayCss = templateLiteral('OVERLAY_CSS')
+  assert.match(overlayCss, /\.orch-req-tag\{[^}]*cursor:pointer/, '关联需求 tag 必须是可点的按钮样式')
+  assert.match(overlayCss, /\.orch-tag\{[^}]*background:var\(--orch-slate-soft\)/, '意图内容需要用 tag 样式')
+  const depSpan = /\.orch-dep-item span\{([^}]*)\}/.exec(overlayCss)
+  assert.notEqual(depSpan, null, '缺少 .orch-dep-item span 规则')
+  assert.equal(/text-overflow:ellipsis/.test(depSpan[1]), false, '依赖名称不得再省略')
+  assert.equal(/white-space:nowrap/.test(depSpan[1]), false, '依赖名称必须能换行展示完整内容')
+  assert.match(overlayCss, /\.orch-session-id\{[^}]*width:100%/, '会话 id tag 必须撑满剩余宽度')
+  assert.ok(CLIENT_TEXT.includes("'data-orch-act': 'locate-requirement'"), '关联需求 tag 缺少定位动作')
+  assert.ok(CLIENT_TEXT.includes('locateRequirementTarget(nodes, id, model.id)'), '关联需求 tag 未按共享规则找目标节点')
+  assert.ok(CLIENT_TEXT.includes('onLocateNode'), '面板未把 onLocateNode 传给详情')
+  assert.ok(CLIENT_TEXT.includes("className: 'orch-tag'"), '意图区块未使用 tag 样式')
+  assert.ok(CLIENT_TEXT.includes("className: 'orch-session-id'"), '会话 id 未使用撑满宽度的 tag')
+  // 用户 2026-12-03：关联需求 tag 里要带承载节点名（只看 R11/R12 无法分辨节点）。
+  assert.ok(CLIENT_TEXT.includes("className: 'orch-req-name'"), '关联需求 tag 未渲染节点名')
+  assert.ok(CLIENT_TEXT.includes('targetName'), '关联需求 tag 未解析承载节点名')
+  const reqTag = /\.orch-req-tag\{([^}]*)\}/.exec(overlayCss)
+  assert.notEqual(reqTag, null, '缺少 .orch-req-tag 规则')
+  assert.match(reqTag[1], /display:flex/, '关联需求 tag 需要 ID + 名称同一行')
+  assert.match(reqTag[1], /width:100%/, '关联需求 tag 需要占满整行')
+  assert.match(overlayCss, /\.orch-req-name\{[^}]*overflow-wrap:anywhere/, '节点名必须完整换行展示')
+  // 用户 2026-12-03：关联需求 = 聚焦/居中（不改选中、不切面板）。
+  assert.ok(CLIENT_TEXT.includes('center: centerOn'), '画布 API 未暴露 center')
+  const locateStart = CLIENT_TEXT.indexOf('const locateNodeOnCanvas = React.useCallback')
+  const locateEnd = CLIENT_TEXT.indexOf('}, [showToast])', locateStart)
+  assert.ok(locateStart > 0 && locateEnd > locateStart, '找不到 locateNodeOnCanvas')
+  const locateBlock = CLIENT_TEXT.slice(locateStart, locateEnd)
+  assert.ok(locateBlock.includes('canvas.center(nodeId)'), '关联需求 tag 必须只把节点移到画布中心')
+  assert.equal(locateBlock.includes('canvas.select'), false, '定位不得改变选中（否则会切走详情）')
+  // 依赖每组：上下结构 + 卡片边界（名称在上、走向在下）。
+  const depItem = /\.orch-dep-item\{([^}]*)\}/.exec(overlayCss)
+  assert.notEqual(depItem, null, '缺少 .orch-dep-item 规则')
+  assert.match(depItem[1], /flex-direction:column/, '依赖每组需要上下结构')
+  assert.match(depItem[1], /border:1px solid/, '依赖每组需要卡片边界')
+  // 最近执行：按 attempt 分组卡片，失败/摘要完整展示。
+  assert.match(overlayCss, /\.orch-attempt\{/, '最近执行缺少分组卡片样式')
+  assert.match(overlayCss, /\.orch-attempt-fail\{/, '缺少失败块样式')
+  assert.match(overlayCss, /\.orch-attempt-summary\{[^}]*white-space:pre-wrap/, '执行摘要必须完整展示（保留换行、不截断）')
+  assert.ok(CLIENT_TEXT.includes("'data-orch-attempt': String(item.attemptNo"), 'attempt 卡片缺少稳定标记')
+  assert.ok(CLIENT_TEXT.includes('model.attempts.items.map'), '最近执行未按 attempt 列表分组渲染')
+  // 会话 id 完整展示（tag 已够宽，不再 10 字前缀）。
+  assert.equal(CLIENT_TEXT.includes('sessionIdPrefixOf'), false, '会话 id 不应再截断为 10 字前缀')
+  // 用户 2026-12-03（设计已确认 A）：定位聚焦 = 柔光晕脉冲；选中的卡片不播放。
+  const canvasCss = templateLiteral('PROTOTYPE_CANVAS_CSS')
+  const locateRule = /\.node\.locate\{([^}]*)\}/.exec(canvasCss)
+  assert.notEqual(locateRule, null, '缺少 .node.locate 规则')
+  assert.match(locateRule[1], /animation:/, '定位聚焦必须有柔光动画')
+  assert.equal(/outline:/.test(locateRule[1]), false, '定位聚焦不得再用描边（会和选中混淆）')
+  assert.ok(canvasCss.includes('@keyframes locate-halo'), '缺少 locate-halo 柔光关键帧')
+  assert.ok(canvasCss.includes('.node.locate{box-shadow:0 0 0 10px'), 'reduced-motion 需要静态柔光兜底')
+  // 用户 2026-12-03 修正：选中的卡片也要播放聚焦效果（不能按选中跳过）。
+  const centerOnSrc = extractFunction(CLIENT_TEXT, 'centerOn')
+  assert.ok(centerOnSrc.includes("classList.add('locate')"), 'centerOn 必须播放定位聚焦')
+  assert.equal(centerOnSrc.includes('id !== selected'), false, '选中的卡片也要播放定位聚焦')
 })
 
 test('P2 审批回调初始化顺序：showToast 必须先于 runPlanAction 定义（否则主面板 TDZ 崩溃）', () => {
@@ -543,7 +657,7 @@ test('面板 tabs：tablist/tab/tabpanel + aria-selected/controls + 方向键切
   assert.ok(CLIENT_TEXT.includes("'aria-expanded': expanded ? 'true' : 'false'"))
 })
 
-test('DX API 注册：window.orchestratorUI 0.5.0；P0/U5 调试入口已删除，只有显式 debug flag', () => {
+test('DX API 注册：window.orchestratorUI 0.1.0；P0/U5 调试入口已删除，只有显式 debug flag', () => {
   assert.ok(CLIENT_TEXT.includes('window.orchestratorUI = orchestratorUI'), '缺少 window.orchestratorUI')
   for (const member of [
     'state: () => panelDiagnosticState()',
@@ -703,11 +817,11 @@ function loadClientStub (options = {}) {
   return { window: sandbox.window, registrations, layoutCalls, registerCalls }
 }
 
-test('stub smoke：window.orchestratorUI 运行时形状（0.5.0）；默认无 __orch* / debug 入口', async () => {
+test('stub smoke：window.orchestratorUI 运行时形状（0.1.0）；默认无 __orch* / debug 入口', async () => {
   const { window, layoutCalls } = loadClientStub()
   const ui = window.orchestratorUI
   assert.notEqual(ui, undefined, 'apply() 后没有 window.orchestratorUI')
-  assert.equal(ui.version, '0.5.0')
+  assert.equal(ui.version, '0.1.0')
   for (const method of [
     'openPanel', 'backToConversation', 'getSurface', 'select', 'state', 'getPanel', 'theme', 'measure',
   ]) {
@@ -730,7 +844,7 @@ test('stub smoke：window.orchestratorUI 运行时形状（0.5.0）；默认无 
   assert.equal(surface.panelKey, 'orchestrator')
   assert.equal(surface.open, false)
   assert.equal(ui.state().surface, 'main.panel')
-  assert.equal(ui.state().version, '0.5.0')
+  assert.equal(ui.state().version, '0.1.0')
   // 「返回对话」走真实退出路径：layout.selectPanel(null)。
   assert.equal(ui.backToConversation().ok, true)
   assert.deepEqual(layoutCalls, [null])
@@ -760,7 +874,7 @@ test('stub smoke：ctx.locale.register(orchestrator,{zh,en}) 真调用 + 缺 loc
   // locale 服务缺席（宿主未注入）：apply 仍成功，DX API 照常存在（内联字典兜底）。
   const withoutLocale = loadClientStub({ locale: false })
   assert.equal(withoutLocale.registerCalls.length, 0)
-  assert.equal(withoutLocale.window.orchestratorUI.version, '0.5.0')
+  assert.equal(withoutLocale.window.orchestratorUI.version, '0.1.0')
   // layout 缺席：backToConversation 不抛，返回 ok:false（DX 固定错误形状）。
   const noLayout = loadClientStub({ layout: false })
   assert.equal(noLayout.window.orchestratorUI.backToConversation().ok, false)
@@ -976,7 +1090,7 @@ test('P5-07：总览卡运行态与画布一致（running+引擎未启动 → �
   const { fileURLToPath } = await import('node:url')
   const { dirname, join } = await import('node:path')
   const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
-  assert.ok(client.includes('"hub.status.idle": "待启动"'), '缺少待启动文案')
+  assert.ok(client.includes("'hub.status.idle': '待启动'"), '缺少待启动文案')
   assert.ok(client.includes('hub.status.stopped'), '缺少已停止文案')
   assert.ok(client.includes('projectStatusMeta(project.status, project.runtime)'), '总览卡未使用 runtime 判定')
   assert.ok(client.includes('runtime.engineRunning !== true'), '缺少引擎未运行判定')

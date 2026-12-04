@@ -85,7 +85,7 @@ export function buildBlindReviewInput({ project = null, node, attempt, evidence 
 export function buildBlindReviewPrompt(input) {
   const payload = JSON.stringify(input, null, 2)
   return [
-    '你是编排台的独立盲评审查者。你的任务：仅依据下面的「节点契约 + 改动面 + checks + 证据清单」',
+    '你是 Lattice 的独立盲评审查者。你的任务：仅依据下面的「节点契约 + 改动面 + checks + 证据清单」',
     '判断这次执行是否满足任务的验收标准。',
     '',
     '硬规则：',

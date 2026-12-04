@@ -13,11 +13,12 @@ const NODE = {
 }
 
 /** 异步 store 契约（Task 2）：getNode 同步、setNodeChat 返回 Promise；未传字段保留旧值。 */
-function fakeStore(seed = []) {
+function fakeStore(seed = [], project = null) {
   const nodes = new Map(seed.map((node) => [`${node.projectId}/${node.id}`, { ...node }]))
   return {
     nodes,
     getNode(projectId, nodeId) { return nodes.get(`${projectId}/${nodeId}`) },
+    getProject(projectId) { return project !== null && project.id === projectId ? project : undefined },
     async setNodeChat(projectId, nodeId, chat) {
       const key = `${projectId}/${nodeId}`
       const node = nodes.get(key)
@@ -412,4 +413,30 @@ test('P6-16：带 cwd 的隔离会话不与人工会话共享 in-flight（各自
   assert.equal(a.data.mode, 'continuable')
   assert.equal(b.data.mode, 'isolated')
   assert.equal(store.getNode('p1', 'node1').chatSessionId, 'child-1')
+})
+
+test('rejects a driver whose session cwd belongs to another workspace', async () => {
+  const subagents = fakeSubagents()
+  const agents = { get: (id) => (id === 'driver-1' ? driver : undefined) }
+  const store = fakeStore([NODE], { id: 'p1', cwd: '/tmp/other' })
+  const service = makeService({ store, subagents, agents })
+
+  const result = await service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  assert.deepEqual(result, { ok: false, code: 'driver-workspace-mismatch', message: '驱动会话不在项目工作区，拒绝创建节点会话' })
+  assert.equal(subagents.created.length, 0, 'cwd 不匹配时不得创建子会话')
+})
+
+test('passes the project cwd explicitly to the child activation (no cwd inheritance)', async () => {
+  const subagents = fakeSubagents()
+  const child = fakeChild('child-1', [])
+  const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-1' ? child : undefined) }
+  const store = fakeStore([NODE], { id: 'p1', cwd: '/tmp/demo' })
+  const service = makeService({ store, subagents, agents })
+
+  const pending = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  await tick()
+  assert.equal(subagents.created[0].cwd, '/tmp/demo', '子会话必须显式 cwd=项目目录')
+  subagents.settle()
+  const result = await pending
+  assert.equal(result.ok, true)
 })

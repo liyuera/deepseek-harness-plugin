@@ -16,9 +16,9 @@
  *     `done` 的 `contract`（契约冻结）、`draft` 但依赖未完成的节点（依赖未就绪）；
  *   - `exec` ← `executor`（空字符串显示「未指定」，绝不伪造成 worker）。
  *
- * `client.js` 跑在浏览器模块加载器里，拿不到本仓库的相对 import，所以这些函数在
- * `client.js` 里有一份**逐字内联副本**（同名函数）；`test/client-drift.test.js` 读两个
- * 文件文本做归一化比对，任何一边单独改动都会失败。
+ * `client.js` 是构建产物：构建时本模块去掉 `export` 内联进产物
+ * （manifest `{ "shared": "canvas-data" }`）；改完跑 `npm run build:client`，
+ * `test/client-build.test.js` 校验产物最新，`test/client-drift.test.js` 继续做行为层比对。
  */
 
 /**
@@ -161,14 +161,34 @@ export function canvasBadgesFor(node, statusCanvas, deps, byId) {
 }
 
 /**
+ * 审批进行中的计划门禁节点 id（`sys:plan-approval-v<planVersion>`）。
+ *
+ * 为什么需要它：门禁节点在自动审批期间仍然是 `awaiting-human`（审批员出结论才翻状态），
+ * 只按 host 状态渲染会让用户以为「要自己点批准」。UI 用这个 id 把卡片/详情切成
+ * 「自动审批中」。没有审批员服务或没在审时返回 null。
+ *
+ * @param {{inFlight?: boolean, planVersion?: number|null}|null|undefined} approval
+ *   state 路由的 `approval` 字段
+ * @returns {string|null}
+ */
+export function approvingGateIdOf(approval) {
+  if (approval === null || typeof approval !== 'object') return null
+  if (approval.inFlight !== true) return null
+  if (!Number.isInteger(approval.planVersion)) return null
+  return `sys:plan-approval-v${String(approval.planVersion)}`
+}
+
+/**
  * 把 host 节点/边适配成原型画布节点数组（保持 `order` 稳定排序，子节点顺序可复现）。
  *
- * @param {{nodes?: Array<object>, edges?: Array<object>}} graph host `state` 数据
+ * @param {{nodes?: Array<object>, edges?: Array<object>, approval?: object|null}} graph
+ *   host `state` 数据（`approval` 用 `approvingGateIdOf` 判定审批进行中）
  * @returns {Array<object>} 原型节点形状
  */
-export function adaptCanvasNodes({ nodes, edges } = {}) {
+export function adaptCanvasNodes({ nodes, edges, approval } = {}) {
   const list = Array.isArray(nodes) ? nodes : []
   const edgeList = Array.isArray(edges) ? edges : []
+  const approvingGateId = approvingGateIdOf(approval)
   const depsOf = new Map()
   for (const edge of edgeList) {
     if (edge === null || typeof edge !== 'object' || edge.type !== 'depends') continue
@@ -207,16 +227,19 @@ export function adaptCanvasNodes({ nodes, edges } = {}) {
     const parent = typeof node.parentId === 'string' && ids.has(node.parentId) && node.parentId !== node.id
       ? node.parentId
       : null
+    // P6-17+：自动审批进行中——门禁 node.status 仍是 awaiting-human，但对外语义是「审批中」。
+    const approving = approvingGateId !== null && node.id === approvingGateId
     return {
       id: node.id,
       parent,
       kind: typeof node.kind === 'string' ? node.kind : 'api',
       title: typeof node.name === 'string' ? node.name : node.id,
       status: canvasStatusOf(node.status),
-      statusText: canvasStatusText(node.status),
+      statusText: approving ? '自动审批中' : canvasStatusText(node.status),
       cat: typeof node.cat === 'string' && node.cat !== '' ? node.cat : null,
       // v0.5：保留 host 真实状态，供 awaiting-human 强提醒与卡片专属样式使用（视觉档位仍走 status）。
-      hostStatus: typeof node.status === 'string' ? node.status : 'draft',
+      hostStatus: approving ? 'approving' : (typeof node.status === 'string' ? node.status : 'draft'),
+      ...(approving ? { approving: true } : {}),
       ...(typeof node.attempts === 'string' ? { attempts: node.attempts } : {}),
       ...(node.stalled === true ? { stalled: true } : {}),
       ...(typeof node.lastFail === 'string' ? { lastFail: node.lastFail } : {}),
@@ -269,11 +292,12 @@ export function canvasProjectSummary(nodes) {
 /**
  * 一次性适配 project + 节点（画布引擎的 `data` 入参）。
  *
- * @param {{project?: {id?: string, name?: string}|null, nodes?: Array<object>, edges?: Array<object>}} graph
+ * @param {{project?: {id?: string, name?: string}|null, nodes?: Array<object>, edges?: Array<object>,
+ *   execution?: object|null, approval?: object|null}} graph
  * @returns {{project: {id: string, name: string}|null, nodes: Array<object>, summary: object}}
  */
-export function adaptCanvasGraph({ project, nodes, edges, execution } = {}) {
-  const adaptedNodes = adaptCanvasNodes({ nodes, edges })
+export function adaptCanvasGraph({ project, nodes, edges, execution, approval } = {}) {
+  const adaptedNodes = adaptCanvasNodes({ nodes, edges, approval })
   const adaptedProject = project === null || project === undefined
     ? null
     : {

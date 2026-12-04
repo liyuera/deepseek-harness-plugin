@@ -203,6 +203,22 @@ export function createAttemptExecutor({
       return fail('session-unavailable', message, { status: 'blocked', attemptId, attemptNo })
     }
     await store.setNodeActiveSession(project.id, nodeId, session.sessionId)
+    // 节点 = 子智能体：执行就发生在这个会话里，人工点「对话」必须看到它。
+    // 不绑定的话，面板会另建一个只回 READY 的空会话——用户看到的是「1 秒完成」，
+    // 而真正跑了 8 分钟的那个子智能体完全不可见。
+    //
+    // 隔离会话**不绑定**：它的 cwd 是 `.orchestrator/iso/...`，副本回收后目录就没了；
+    // 绑定会让下一次「共享工作区」attempt 复用这个空目录会话。回看仍可走
+    // `session/open` 的「优先最近 attempt 会话」分支（不依赖这个绑定）。
+    if (isolation === null && typeof store.setNodeChat === 'function') {
+      await store.setNodeChat(project.id, nodeId, {
+        chatSessionId: session.sessionId,
+        chatParentSessionId: typeof session.parentSessionId === 'string' && session.parentSessionId !== ''
+          ? session.parentSessionId
+          : driverSessionId,
+        chatSandboxPinned: typeof session.sandboxPinned === 'boolean' ? session.sandboxPinned : null,
+      }).catch(() => undefined)
+    }
 
     // 2. 基线（attempt 前快照；失败不阻断执行，证据记为 null baseline）
     let snapshot = null
@@ -221,6 +237,9 @@ export function createAttemptExecutor({
       trigger,
       nodeVersion: Number.isInteger(node.version) && node.version > 0 ? node.version : 1,
       sessionId: session.sessionId,
+      // 这次执行是谁派的（driver 会话）：节点对话/历史回看要用它做 SubagentAddress 的父，
+      // 重启换了 driver 也不会把会话认错门。
+      parentSessionId: typeof session.parentSessionId === 'string' ? session.parentSessionId : driverSessionId,
       turnStart: null,
       turnEnd: null,
       startedAt,

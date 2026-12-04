@@ -116,3 +116,50 @@ test('双人复核：requiredApprovals=2 时单票不可执行，两票可执行
   })
   assert.equal(verifyDecision({ decision: complete, subject: subject(), now: 1001 }).ok, true)
 })
+
+test('高风险双人复核：两名独立 agent 审批员可 approve；单人 agent / critical 仍拒绝', () => {
+  const twoAgent = issue({
+    risk: { class: 'high', tags: ['security'] },
+    approver: { kind: 'agent', id: 'reviewer-a' },
+    requiredApprovals: 2,
+    approvals: [
+      { approverId: 'reviewer-a', kind: 'agent', at: 1000 },
+      { approverId: 'reviewer-b', kind: 'agent', at: 1000 },
+    ],
+  })
+  assert.equal(twoAgent.requiredApprovals, 2)
+  assert.equal(verifyDecision({ decision: twoAgent, subject: subject(), now: 1001 }).ok, true)
+
+  const single = issueDecision({
+    projectId: 'p1', kind: 'changeset', subject: subject(), verdict: 'approve',
+    risk: { class: 'high', tags: ['security'] }, policy: policy(),
+    approver: { kind: 'agent', id: 'reviewer-a' }, author: author(),
+  })
+  assert.equal(single.ok, false)
+  assert.equal(single.code, 'risk-not-approvable')
+
+  const duplicate = issueDecision({
+    projectId: 'p1', kind: 'changeset', subject: subject(), verdict: 'approve',
+    risk: { class: 'high', tags: ['security'] }, policy: policy(),
+    approver: { kind: 'agent', id: 'reviewer-a' }, author: author(),
+    requiredApprovals: 2,
+    approvals: [
+      { approverId: 'reviewer-a', kind: 'agent', at: 1000 },
+      { approverId: 'reviewer-a', kind: 'agent', at: 1001 },
+    ],
+  })
+  assert.equal(duplicate.ok, false, '同一审批者重复投票不算双人复核')
+
+  const critical = issueDecision({
+    projectId: 'p1', kind: 'changeset', subject: subject(), verdict: 'approve',
+    risk: { class: 'critical', tags: ['secrets'] }, policy: policy(),
+    approver: { kind: 'agent', id: 'reviewer-a' }, author: author(),
+    requiredApprovals: 2,
+    approvals: [
+      { approverId: 'reviewer-a', kind: 'agent', at: 1000 },
+      { approverId: 'reviewer-b', kind: 'agent', at: 1000 },
+    ],
+  })
+  assert.equal(critical.ok, false, 'critical 风险不允许 agent 自动批准')
+  assert.equal(critical.code, 'risk-not-approvable')
+})

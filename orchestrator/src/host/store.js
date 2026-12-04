@@ -246,6 +246,10 @@ export function createStore(domain, options = {}) {
           if (visited.has(id)) continue
           visited.add(id)
           for (const child of byParent.get(id) ?? []) {
+            // 系统节点（`sys:plan-approval-v*` 计划门禁、`sys:gate-*` 影响门禁）是编排产物，
+            // 不是交付物：它们 awaiting-human 只说明「审批在等人/在审」，不能把项目/阶段
+            // 容器也翻成 awaiting-human（否则画布会多出一条「墨卷图书馆借阅预约系统 待人工」）。
+            if (child.system === true) continue
             descendants.push(child)
             pending.push(child.id)
           }
@@ -1119,8 +1123,31 @@ export function createStore(domain, options = {}) {
     })
   }
 
+  /**
+   * 启动修复：按当前子树重算所有容器（project/phase）状态。
+   *
+   * 旧版本的聚合把系统门禁（`sys:plan-approval-v*`）也算进去，计划审批一 awaiting-human
+   * 就把项目根也写成 awaiting-human；升级后这条脏状态不会自己消失（要等下一次写节点）。
+   * 这里复用 `rollupAncestors` 的同一套规则重算一遍，规划中的项目跳过。
+   *
+   * @param {string} projectId
+   * @returns {Promise<{ok: boolean, code?: string}>}
+   */
+  async function recomputeContainers(projectId) {
+    const project = getProject(projectId)
+    if (project === undefined) return { ok: false, code: 'unknown-project' }
+    if (project.status === 'planning') return { ok: true }
+    const all = rows(nodes).filter(([, value]) => value.projectId === projectId).map(([, value]) => value)
+    for (const node of all) {
+      if (typeof node.id !== 'string' || node.id === '') continue
+      await rollupAncestors(projectId, node.id)
+    }
+    return { ok: true }
+  }
+
   return {
     openProject, updateProject, mutateProject, listProjects, getProject,
+    recomputeContainers,
     putNode, getNode, listNodes, deleteNode,
     putEdge, deleteEdge, listEdges, setNodeCollapsed, setNodeChat, setNodeActiveSession, setNodeStalled,
     putAttempt, getAttempt, listAttempts, getActiveAttemptBySession, setAttemptClaim,

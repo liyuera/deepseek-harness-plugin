@@ -215,8 +215,9 @@ test('runWithRetry：2 次失败后 retry-new-session，清理旧会话绑定', 
   const attempts = store.listAttempts('p1', 't1')
   assert.equal(attempts.length, 3)
   assert.equal(attempts[2].trigger, 'retry-new-session')
-  // retry-new-session 前清掉 node 的旧 chat 绑定，让 sessions 服务重新建会话
-  assert.equal(store.getNode('p1', 't1').chatSessionId, null)
+  // retry-new-session 前清掉旧 chat 绑定（保证 sessions 服务真的新建会话，而不是复用旧的），
+  // attempt 开始后再把**新会话**绑回去：节点对话始终指向最近一次真正执行的子智能体。
+  assert.equal(store.getNode('p1', 't1').chatSessionId, 'session-3')
 })
 
 test('runWithRetry：user-abort / 会话不可用不自动重试、不计重试', async () => {

@@ -1,9 +1,9 @@
 /**
  * 无 DOM 依赖的 AX 纯函数（P1 Task 7）。
  *
- * `orchestrator/client.js` 跑在 DSH 的浏览器模块加载器里，拿不到仓库相对 import，
- * 所以 client 里有一份**逐字内联副本**（同名函数）；`test/ax-contract.test.js`
- * 归一化空白后逐函数比对，任一边单独改动都会失败。**先改这里，再同步 client。**
+ * `orchestrator/client.js` 是构建产物：`scripts/build-client.mjs` 构建时把本模块
+ * 去掉 `export` 内联进产物（`src/client/manifest.json` 的 `{ "shared": "ax" }`）。
+ * 改完跑 `npm run build:client`；`test/client-build.test.js` 会挡住忘记构建的改动。
  *
  * 树语义（spec §11.17）：
  *   - 画布 `#nodes` 是 `role="tree"`，每张卡片是 `role="treeitem"`；

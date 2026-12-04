@@ -1,0 +1,29 @@
+{
+  "id": "@liyuera/dsh-orchestrator",
+  "header": "00-header.js",
+  "body": [
+    { "file": "10-bootstrap.js" },
+    { "shared": "panel-surface" },
+    { "file": "20-pubsub.js" },
+    { "file": "30-node-meta.js" },
+    { "shared": "permission-ui" },
+    { "shared": "i18n" },
+    { "file": "45-locale.js" },
+    { "shared": "ax" },
+    { "shared": "panel-state" },
+    { "file": "60-panel-glue.js" },
+    { "file": "65-diagnostics.js" },
+    { "file": "70-request.js" },
+    { "file": "75-session.js" },
+    { "shared": "detail" },
+    { "shared": "canvas-data" },
+    { "shared": "canvas-run-state" },
+    { "file": "90-native-chat.js" },
+    { "file": "100-panel.js" },
+    { "file": "110-theme.js" },
+    { "file": "120-hub.js" },
+    { "shared": "dx" },
+    { "file": "130-sidebar-icon.js" },
+    { "file": "140-panel-css.js" }
+  ]
+}

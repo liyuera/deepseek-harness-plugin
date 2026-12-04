@@ -190,6 +190,10 @@ test('happy path：queued→running→claim→checks→done，attempt/session/tu
   assert.equal(node.status, 'done')
   assert.equal(node.activeSessionId, 'session-node-1')
   assert.equal(node.lastAttemptId, 'attempt-1')
+  // 节点 = 子智能体：执行会话就是节点的对话会话。不绑定的话，「对话」会另开一个只回
+  // READY 的空会话，用户看到的「1 秒完成」和真正跑了几分钟的会话完全脱节。
+  assert.equal(node.chatSessionId, 'session-node-1')
+  assert.equal(node.chatParentSessionId, 'driver-1')
 
   const attempt = store.getAttempt('p1', 't1', 1)
   assert.equal(attempt.attemptId, 'attempt-1')
@@ -617,6 +621,8 @@ test('P6-12：turn 子代理崩溃（no-claim）→ blocked(no-claim)，attempt 
   assert.equal(result.ok, false)
   assert.equal(result.code, 'no-claim')
   assert.equal(store.getNode('p1', 't1').blockedReason.code, 'no-claim')
+  // 失败也要能回看：执行会话在 attempt 开始时就已绑定到节点对话。
+  assert.equal(store.getNode('p1', 't1').chatSessionId, 'session-node-1')
   assert.equal(store.getAttempt('p1', 't1', 1).stopReason, 'error')
 })
 
@@ -661,6 +667,9 @@ test('P6-16：开启 isolateWorktrees → 在隔离副本执行，验收通过�
   const attempt = store.getAttempt('p1', 't1', 1)
   assert.equal(attempt.evidence.isolation.isolated, true)
   assert.deepEqual(attempt.evidence.applied.files.sort(), ['src/app.js', 'src/extra.js'])
+  // 隔离会话不写对话绑定（cwd 是会被回收的副本）；「对话」回看走 session/open 的
+  // 「优先最近 attempt 会话」分支，不依赖这个绑定。
+  assert.equal(store.getNode('p1', 't1').chatSessionId, null)
 })
 
 test('P6-16：回写冲突（主工作区被并发改动）→ blocked(merge-conflict)，不覆盖主工作区', async () => {

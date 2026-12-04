@@ -134,7 +134,7 @@ test('sorted by (wave, order, id)', () => {
   assert.deepEqual(plan.queued.map((item) => item.wave), [1, 1, 2])
 })
 
-test('容量：默认 3，active 占满则不再排队；capacity 上限 min(3, capacity-2)', () => {
+test('容量：默认 3；项目 maxWorkers 可到 100，但仍受宿主 capacity-2 截断', () => {
   assert.equal(DEFAULT_MAX_WORKERS, 3)
   const nodes = [task('a'), task('b'), task('c'), task('d'), task('e')]
   const full = planTick(inputOf({
@@ -161,6 +161,16 @@ test('容量：默认 3，active 占满则不再排队；capacity 上限 min(3, 
   const zero = planTick(inputOf({ nodes, capacity: 2 }))
   assert.equal(zero.summary.slots, 0)
   assert.equal(zero.queued.length, 0)
+
+  // 项目设置 10（UI 默认）：无宿主容量信息时按设置值；有容量时 min(10, capacity-2)。
+  const ten = planTick(inputOf({ project: projectOf({ settings: { maxWorkers: 10 } }), nodes }))
+  assert.equal(ten.summary.slots, 10)
+  const tenCapped = planTick(inputOf({ project: projectOf({ settings: { maxWorkers: 10 } }), nodes, capacity: 8 }))
+  assert.equal(tenCapped.summary.slots, 6)
+  assert.equal(tenCapped.queued.length, 5)
+  // 设置上限 100 也不会越过宿主容量。
+  const hundredCapped = planTick(inputOf({ project: projectOf({ settings: { maxWorkers: 100 } }), nodes, capacity: 8 }))
+  assert.equal(hundredCapped.summary.slots, 6)
 })
 
 test('scope 冲突：同批/与 active 节点重叠时串行', () => {

@@ -124,6 +124,59 @@ test('project create then state returns graph', async () => {
   assert.deepEqual(stateBody.data.edges, [])
 })
 
+test('project create accepts settings and update-settings merges validated patch', async () => {
+  const created = await call(routes.project, {
+    sessionId: 'driver-1',
+    body: {
+      action: 'create',
+      name: '带执行配置',
+      cwd: '/tmp/demo',
+      settings: {
+        isolateWorktrees: true,
+        mergeQueue: true,
+        qualityGate: true,
+        maxWorkers: 2,
+        integrationChecks: ['node scripts/verify-project.mjs'],
+        qualityThresholds: { minAutoAcceptanceConfidence: 0.9 },
+      },
+    },
+  })
+  assert.equal(created.status, 200)
+  const createdBody = await bodyOf(created)
+  assert.equal(createdBody.ok, true)
+  assert.equal(createdBody.data.project.settings.isolateWorktrees, true)
+  assert.equal(createdBody.data.project.settings.maxWorkers, 2)
+  assert.deepEqual(createdBody.data.project.settings.integrationChecks, ['node scripts/verify-project.mjs'])
+  assert.equal(createdBody.data.project.settings.qualityThresholds.minAutoAcceptanceConfidence, 0.9)
+  const projectId = createdBody.data.project.id
+
+  const updated = await call(routes.project, {
+    sessionId: 'driver-1',
+    body: { action: 'update-settings', projectId, settings: { qualityGate: false, maxWorkers: 1 } },
+  })
+  assert.equal(updated.status, 200)
+  const updatedBody = await bodyOf(updated)
+  assert.equal(updatedBody.data.project.settings.qualityGate, false)
+  assert.equal(updatedBody.data.project.settings.maxWorkers, 1)
+  // 合并而非覆盖：之前写入的隔离/阈值仍保留。
+  assert.equal(updatedBody.data.project.settings.isolateWorktrees, true)
+  assert.equal(updatedBody.data.project.settings.qualityThresholds.minAutoAcceptanceConfidence, 0.9)
+
+  const bad = await call(routes.project, {
+    sessionId: 'driver-1',
+    body: { action: 'update-settings', projectId, settings: { maxWorkers: 101 } },
+  })
+  assert.equal(bad.status, 400)
+  assert.equal((await bodyOf(bad)).code, 'invalid-settings')
+
+  const unknown = await call(routes.project, {
+    sessionId: 'driver-1',
+    body: { action: 'create', name: '坏配置', cwd: '/tmp/demo', settings: { sandbox: 'copy' } },
+  })
+  assert.equal(unknown.status, 400)
+  assert.equal((await bodyOf(unknown)).code, 'invalid-settings')
+})
+
 test('static 400/404 errors: unknown action, bad node data, cross-workspace project', async () => {
   const invalidAction = await call(routes.project, { sessionId: 'driver-1', body: { action: 'nope' } })
   assert.equal(invalidAction.status, 400)
@@ -346,10 +399,56 @@ test('session open requires an authorized live workspace session and valid body'
   assert.deepEqual(calls, [])
 })
 
+test('session open：节点跑过就直接打开执行会话（对话 = 跑过的那个子智能体）', async () => {
+  const calls = []
+  const { store, handlers } = await sessionFixture(async (input) => {
+    calls.push(input)
+    return { ok: true, data: { parentSessionId: input.driverSessionId, childSessionId: 'child-new', mode: 'continuable', created: true, sandboxPinned: true } }
+  })
+  await store.putNode({ id: 'root', projectId: 'proj-s', parentId: null, kind: 'project', name: '演示' })
+  await store.putNode({
+    id: 'n-exec', projectId: 'proj-s', parentId: 'root', kind: 'task', name: '执行过的任务',
+    scope: ['src/a.js'], acceptance: ['ok'], status: 'blocked',
+  })
+  await store.putAttempt({
+    attemptId: 'a1', projectId: 'proj-s', nodeId: 'n-exec', attemptNo: 1,
+    sessionId: 'exec-1', parentSessionId: 'driver-old', startedAt: 10, endedAt: 20,
+  })
+
+  const opened = await sessionCall(handlers, { sessionId: 'driver-1', body: { projectId: 'proj-s', nodeId: 'n-exec' } })
+  assert.equal(opened.status, 200)
+  const body = await bodyOf(opened)
+  assert.equal(body.data.childSessionId, 'exec-1', '必须打开真正执行过的会话')
+  assert.equal(body.data.mode, 'execution')
+  assert.equal(body.data.created, false)
+  // 父会话取 attempt 记录的派发者：重启换了 driver 也不会把会话认错门。
+  assert.equal(body.data.parentSessionId, 'driver-old')
+  assert.deepEqual(calls, [], '有执行会话时不得再让会话服务另建空会话')
+})
+
+test('session open：节点绑定过会话时直接打开它（driver 换过也不新建空会话）', async () => {
+  const calls = []
+  const { store, handlers } = await sessionFixture(async (input) => {
+    calls.push(input)
+    return { ok: true, data: { parentSessionId: input.driverSessionId, childSessionId: 'child-new', mode: 'continuable', created: true, sandboxPinned: true } }
+  })
+  await store.putNode({ id: 'root', projectId: 'proj-s', parentId: null, kind: 'project', name: '演示' })
+  await store.putNode({ id: 'n-chat', projectId: 'proj-s', parentId: 'root', kind: 'task', name: '聊过', scope: ['src/a.js'], acceptance: ['ok'], status: 'blocked' })
+  await store.setNodeChat('proj-s', 'n-chat', { chatSessionId: 'chat-old', chatParentSessionId: 'driver-old', chatSandboxPinned: true })
+
+  const opened = await sessionCall(handlers, { sessionId: 'driver-1', body: { projectId: 'proj-s', nodeId: 'n-chat' } })
+  assert.equal(opened.status, 200)
+  const body = await bodyOf(opened)
+  assert.equal(body.data.childSessionId, 'chat-old')
+  assert.equal(body.data.parentSessionId, 'driver-old', '父会话用当初创建它的 driver')
+  assert.equal(body.data.mode, 'bound')
+  assert.deepEqual(calls, [])
+})
+
 test('session open maps unknown node and service failures to static errors', async () => {
   const cases = [
     ['unknown-node', 404, '节点不存在'],
-    ['retry-later', 409, '编排台容量不足，请稍后重试'],
+    ['retry-later', 409, 'Lattice 容量不足，请稍后重试'],
     ['fatal', 500, '节点会话不可用'],
     ['activation-failed', 500, '节点会话创建失败'],
   ]
@@ -775,4 +874,35 @@ test('POST /changeset decide approve：human 决策 + 自动 apply；reject 直�
   const rejectedBody = await bodyOf(rejected)
   assert.equal(rejectedBody.ok, true)
   assert.equal(rejectedBody.data.changeset.status, 'rejected')
+})
+
+test('state.approval：未注入审批员时 available:false；注入后透传进行中快照', async () => {
+  // 默认路由没有 planApprover：UI 只按 awaiting-human 显示「待人工」。
+  const created = await call(routes.project, { sessionId: 'driver-1', body: { action: 'create', name: '审批态' } })
+  const projectId = (await bodyOf(created)).data.project.id
+  const plain = await bodyOf(await call(routes.state, { query: `projectId=${encodeURIComponent(projectId)}` }))
+  assert.equal(plain.data.approval.available, false)
+  assert.equal(plain.data.approval.inFlight, false)
+
+  // 注入审批员：state 带上「审批中」事实，UI 据此把门禁显示成自动审批中。
+  const withApprover = makeRouteHandlers({
+    store: createStore(fakeDomain()),
+    lookupWorkspace: (sessionId) => live.get(sessionId),
+    listWorkspaces: () => workspaces,
+    ensureDriver: async () => ({ ok: true, sessionId: 'driver-1' }),
+    planApprover: {
+      statusOf: (id) => ({
+        inFlight: true, planVersion: 2, sessionId: 'child-9', startedAt: 100,
+        label: 'Lattice 计划审批员', elapsedMs: id === 'proj-x' ? 1 : 42,
+      }),
+    },
+  })
+  const created2 = await call(withApprover.project, { sessionId: 'driver-1', body: { action: 'create', name: '审批态' } })
+  const projectId2 = (await bodyOf(created2)).data.project.id
+  const liveBody = await bodyOf(await call(withApprover.state, { query: `projectId=${encodeURIComponent(projectId2)}` }))
+  assert.equal(liveBody.data.approval.available, true)
+  assert.equal(liveBody.data.approval.inFlight, true)
+  assert.equal(liveBody.data.approval.planVersion, 2)
+  assert.equal(liveBody.data.approval.sessionId, 'child-9')
+  assert.equal(liveBody.data.approval.elapsedMs, 42)
 })

@@ -15,7 +15,7 @@ export const DEFAULT_QUALITY_THRESHOLDS = Object.freeze({
   maxStaleEvidenceRate: 0.2,
   maxAuditRejectRate: 0.1,
   maxIntegrationFailureRate: 0.2,
-  minAutoAcceptanceConfidence: 0.5,
+  minAutoAcceptanceConfidence: 0.9,
 })
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)

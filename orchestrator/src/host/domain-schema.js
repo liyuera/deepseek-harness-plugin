@@ -52,8 +52,13 @@ export const DOMAIN_NAME = 'orchestrator'
  *  S1：v4 = 需求/变更集/树版本/证据/决策五张表（旧表结构不变）。
  *  S4：v5 = 验收锁 acceptance_locks + 合并记录 merges。
  *  S4/S7：v6 = 副作用效果表 effects + 异常队列 exceptions。 */
+/**
+ * 存储域（物理格式）版本：**整数、单调递增**，不是产品版本。
+ * DSH 的 `DomainSpec.version` 要求非负整数，且 `compatibleVersions` 必须小于当前版本
+ * （见 dsh-storage-domain spec.ts）；所以它不能跟着插件 0.1.0 重置——重置会让现有
+ * `orchestrator.json`（unit.version=6）直接 version-mismatch 打不开。
+ */
 export const DOMAIN_VERSION = 6
-/** v1–v5 记录必须仍可打开；新表由 backend 初始化为空。 */
 export const COMPATIBLE_VERSIONS = Object.freeze([1, 2, 3, 4, 5])
 
 /** Declared table names, in declaration order. */

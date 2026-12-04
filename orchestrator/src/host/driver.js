@@ -9,9 +9,11 @@
  *
  * Contract:
  *   - A live Agent whose `session.header.cwd` equals the project cwd wins.
- *   - Otherwise the ordinary Session controller creates a workspace-attached
- *     conversation (or a cwd-only one when the directory is not a registered
- *     workspace); it is then polled until it is live in the Agent registry.
+ *   - Otherwise the ordinary Session controller creates a **cwd-only** ordinary
+ *     conversation. It is never attached to the workspace's conversation list:
+ *     orchestrator sessions must stay out of the DSH workspace sidebar, and
+ *     `cwd` is the sandbox boundary either way. It is then polled until it is
+ *     live in the Agent registry.
  *   - Concurrent calls for the same cwd share one promise.
  *   - Every failure returns `{ok:false, code:'driver-unavailable'}`; it never
  *     throws and never leaks exception text.
@@ -24,13 +26,12 @@ const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
  * @param {object} deps
  * @param {{list?: Function, get?: Function}} deps.agents host agents service
  * @param {{create?: Function}} [deps.sessionController] ordinary-session controller
- * @param {{resolveByPath?: Function}} [deps.workspaceRegistry] workspace lookup
  * @param {(message: string) => void} [deps.log] static warning sink
  * @param {{attempts?: number, intervalMs?: number}} [deps.wait] live-agent poll
  * @param {(ms: number) => Promise<void>} [deps.delay] test seam
  * @returns {(cwd: string) => Promise<{ok: true, sessionId: string} | {ok: false, code: 'driver-unavailable'}>}
  */
-export function createDriverEnsurer({ agents, sessionController, workspaceRegistry, log, wait, delay = sleep } = {}) {
+export function createDriverEnsurer({ agents, sessionController, log, wait, delay = sleep } = {}) {
   const poll = {
     attempts: Number.isInteger(wait?.attempts) && wait.attempts > 0 ? wait.attempts : DEFAULT_WAIT.attempts,
     intervalMs: Number.isFinite(wait?.intervalMs) && wait.intervalMs >= 0 ? wait.intervalMs : DEFAULT_WAIT.intervalMs,
@@ -74,17 +75,10 @@ export function createDriverEnsurer({ agents, sessionController, workspaceRegist
 
     const promise = (async () => {
       try {
-        let workspace
-        try {
-          workspace = typeof workspaceRegistry?.resolveByPath === 'function'
-            ? await workspaceRegistry.resolveByPath(cwd)
-            : undefined
-        } catch {
-          workspace = undefined
-        }
-        const created = await sessionController.create(
-          workspace === undefined ? { cwd } : { workspaceId: workspace.id },
-        )
+        // Always cwd-only: `{ workspaceId }` would attach the driver to the
+        // workspace's conversation list (visible in the DSH sidebar), which the
+        // orchestrator must never do for its own sessions.
+        const created = await sessionController.create({ cwd })
         const sessionId = typeof created?.sessionId === 'string' ? created.sessionId : ''
         if (sessionId === '') return { ok: false, code: 'driver-unavailable' }
         const agent = await waitForLive(sessionId)

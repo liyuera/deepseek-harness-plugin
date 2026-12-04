@@ -60,3 +60,49 @@ test('P6-05 容器聚合优先级：blocked > stale > running > awaiting-human',
   assert.equal(store.getNode('p1', 'ph').status, 'blocked')
   assert.equal(store.getNode('p1', 'root').status, 'blocked')
 })
+
+test('P6-05 容器聚合：系统门禁（计划审批/影响门禁）不算交付物，不把容器翻成 awaiting-human', async () => {
+  const store = await seeded()
+  await set(store, 't1', 'ready')
+  await set(store, 't2', 'ready')
+  assert.equal(store.getNode('p1', 'ph').status, 'ready')
+  assert.equal(store.getNode('p1', 'root').status, 'ready')
+
+  // 计划审批门禁挂在根上（system:true）：它 awaiting-human 只代表「审批在等人/在审」，
+  // 不能把项目容器也带成 awaiting-human（否则画布会数出「项目名 待人工」）。
+  await store.putNode({
+    id: 'sys:plan-approval-v1', projectId: 'p1', parentId: 'root', kind: 'gate',
+    name: '计划审批 v1', status: 'awaiting-human', system: true, executor: 'agent',
+  })
+  await set(store, 't1', 'ready')
+  assert.equal(store.getNode('p1', 'ph').status, 'ready')
+  assert.equal(store.getNode('p1', 'root').status, 'ready')
+
+  // 普通（非系统）人工门禁仍然要把容器聚合出来。
+  await store.putNode({
+    id: 'human-gate', projectId: 'p1', parentId: 'ph', kind: 'human',
+    name: '人工确认', status: 'awaiting-human',
+  })
+  await set(store, 't2', 'ready')
+  assert.equal(store.getNode('p1', 'ph').status, 'awaiting-human')
+  assert.equal(store.getNode('p1', 'root').status, 'awaiting-human')
+})
+
+test('P6-05 启动修复：recomputeContainers 把被旧聚合带歪的容器状态纠正回来', async () => {
+  const store = await seeded()
+  await set(store, 't1', 'ready')
+  await set(store, 't2', 'ready')
+  await set(store, 'ph', 'ready')
+  // 模拟旧版本留下的脏状态：计划门禁 awaiting-human 时容器也被写成 awaiting-human。
+  await store.putNode({ id: 'sys:plan-approval-v1', projectId: 'p1', parentId: 'root', kind: 'gate', name: '计划审批 v1', status: 'awaiting-human', system: true })
+  await store.putNode({ ...store.getNode('p1', 'ph'), status: 'awaiting-human' })
+  await store.putNode({ ...store.getNode('p1', 'root'), status: 'awaiting-human' })
+  assert.equal(store.getNode('p1', 'root').status, 'awaiting-human')
+
+  const done = await store.recomputeContainers('p1')
+  assert.equal(done.ok, true)
+  assert.equal(store.getNode('p1', 'ph').status, 'ready')
+  assert.equal(store.getNode('p1', 'root').status, 'ready')
+  // 规划中的项目不聚合（语义：未批准的计划节点都是 draft）。
+  assert.equal((await store.recomputeContainers('nope')).code, 'unknown-project')
+})

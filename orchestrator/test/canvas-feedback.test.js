@@ -11,7 +11,7 @@
  *      `onNotice(text)` 回调 + 覆盖层 light DOM toast（`data-orch-toast`，z-index 高于面板）。
  *
  * 运行态状态机（暂停/停止 → modechip「已暂停/已停止」再点恢复）落在 shared
- * `src/shared/canvas-run-state.js`，client.js 里是逐字内联副本（这里做归一化比对防漂移）。
+ * `src/shared/canvas-run-state.js`，client.js 由构建时内联（这里做归一化比对防漂移）。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -140,7 +140,7 @@ test('运行态：暂停 →「已暂停」+ toast，再点恢复；停止 →�
   assert.equal(nextCanvasRunState(undefined, 'noop').state, 'live')
 })
 
-test('运行态状态机：client.js 内联副本与 shared 逐字一致（防漂移）', () => {
+test('运行态状态机：client.js 内联块与 shared 逐字一致（构建防漂移）', () => {
   const shared = extractFunction(SHARED_RUN_TEXT, 'nextCanvasRunState').replace(/\s+/g, ' ').trim()
   const inline = extractFunction(CLIENT_TEXT, 'nextCanvasRunState').replace(/\s+/g, ' ').trim()
   assert.equal(inline, shared, 'client.js 的 nextCanvasRunState 与 src/shared/canvas-run-state.js 已漂移')
@@ -257,9 +257,9 @@ test('逐项反馈：所有 P1 占位/无后端动作都有可见 toast（不再
   }
   // O 不再要求先选中节点（头部唯一按钮 = 缩小，空态面板也能通过 FAB 恢复）。
   assert.equal(CLIENT_TEXT.includes('先选中一个节点再切换对话面板'), false, 'O 不再要求先选中节点')
-  assert.ok(CLIENT_TEXT.includes("if (derivePanelVisibilityInlined(state).panelHidden) dispatchPanel({ type: 'expand' })"),
+  assert.ok(CLIENT_TEXT.includes("if (derivePanelVisibility(state).panelHidden) dispatchPanel({ type: 'expand' })"),
     'O 必须按 panelHidden 切换收起/恢复')
-  // 暂停/停止的 toast 来自 shared 状态机（client 内联副本），必须被引擎消费。
+  // 暂停/停止的 toast 来自 shared 状态机（构建时内联），必须被引擎消费。
   assert.ok(CLIENT_TEXT.includes('showOverlayNotice(next.notice)'), '运行态 toast 未接到 showOverlayNotice')
   // 点击委托仍挂在 shadowRoot（render 重建卡片不丢监听）。
   assert.ok(CLIENT_TEXT.includes("root.addEventListener('click', onRootClick)"), '点击委托必须挂在 shadowRoot 上')

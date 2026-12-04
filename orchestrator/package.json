@@ -1,11 +1,31 @@
 {
   "name": "@liyuera/dsh-orchestrator",
-  "version": "0.0.0-p0",
-  "private": true,
+  "description": "DSH 的编码长任务编排可视化面：无限画布 + 原生 DSH Chat 悬浮面板；计划校验与审批门禁、执行引擎（隔离工作区/合并队列/质量门禁）、证据链与审计。",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "orchestrator",
+    "agent-orchestration",
+    "task-graph",
+    "canvas"
+  ],
+  "version": "0.1.0",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/liyuera/deepseek-harness-plugin.git",
+    "directory": "orchestrator"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "main": "index.js",
   "scripts": {
     "test": "node --test test/*.test.js",
+    "build:client": "node scripts/build-client.mjs",
+    "check:client": "node scripts/build-client.mjs --check",
+    "watch:client": "node --watch-path=src/client --watch-path=src/shared scripts/build-client.mjs",
     "baseline": "node scripts/baseline-probe.mjs"
   },
   "exports": {
@@ -14,15 +34,32 @@
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
-  "files": ["index.js", "client.js", "cordis.patch.yml", "icon.svg", "src", "scripts"],
-  "peerDependencies": { "@deepseek-ai/dsh-storage-domain": "*", "zod": "*" },
-  "engines": { "dsh": ">=0.2.2-rc.1" },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "src",
+    "scripts",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/dsh-storage-domain": "*",
+    "zod": "*"
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.1"
+  },
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   }
 }

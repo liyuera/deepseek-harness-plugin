@@ -129,10 +129,6 @@ export function issueDecision({
   if (verdict === 'approve' && isRecord(author) && nonEmpty(author.id) && author.id === approverNormalized.id) {
     return { ok: false, code: 'self-approval', message: `审批者与作者同一身份：${author.id}` }
   }
-  if (verdict === 'approve' && approverNormalized.kind !== 'human'
-    && RISK_ORDER[risk?.class] >= RISK_ORDER.high) {
-    return { ok: false, code: 'risk-not-approvable', message: `风险等级 ${risk.class} 需要人工/双人复核` }
-  }
   const issuedAt = Number.isFinite(now) ? now : Date.now()
   const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : DECISION_TTL_MS
   const expiresAt = issuedAt + ttl
@@ -143,6 +139,16 @@ export function issueDecision({
   const approvalList = explicitApprovals.length > 0
     ? explicitApprovals
     : [{ approverId: approverNormalized.id, kind: approverNormalized.kind, at: issuedAt }]
+  // 非人工审批的风险门槛：critical 永远转人工；high 允许两名独立 agent
+  // 审批员（requiredApprovals ≥ 2 且两票齐全），单人 agent 仍拒绝。
+  if (verdict === 'approve' && approverNormalized.kind !== 'human'
+    && RISK_ORDER[risk?.class] >= RISK_ORDER.high) {
+    const coverage = approvalCoverage({ requiredApprovals: required, approvals: approvalList })
+    const twoAgentHigh = risk?.class === 'high' && coverage.required >= 2 && coverage.missing === 0
+    if (!twoAgentHigh) {
+      return { ok: false, code: 'risk-not-approvable', message: `风险等级 ${risk.class} 需要人工/双人复核` }
+    }
+  }
   const contentHash = decisionContentHash({
     subjectHash,
     verdict,
@@ -221,12 +227,16 @@ export function verifyDecision({ decision, subject, policyVersion, authorId, now
   if (nonEmpty(authorId) && nonEmpty(decision.approver?.id) && decision.approver.id === authorId) {
     return { ok: false, code: 'self-approval' }
   }
-  if (Number.isInteger(policyVersion) && decision.policy?.version !== policyVersion) {
+  // policy 版本号按严格相等比较（0.1.0 这类语义版本不是整数；旧实现用
+  // Number.isInteger 判断，字符串版本会被静默跳过校验）。
+  if (policyVersion !== undefined && policyVersion !== null && decision.policy?.version !== policyVersion) {
     return { ok: false, code: 'stale-policy' }
   }
   if (decision.verdict === 'approve' && decision.approver?.kind !== 'human'
     && RISK_ORDER[decision.risk?.class] >= RISK_ORDER.high) {
-    return { ok: false, code: 'risk-not-approvable' }
+    const coverage = approvalCoverage(decision)
+    const twoAgentHigh = decision.risk?.class === 'high' && coverage.required >= 2 && coverage.missing === 0
+    if (!twoAgentHigh) return { ok: false, code: 'risk-not-approvable' }
   }
   if (decision.verdict === 'approve') {
     const coverage = approvalCoverage(decision)

@@ -91,3 +91,24 @@ test('V23/V24：语义前缀与写范围冲突只告警，不阻塞', () => {
   assert.ok(warnCodes(result).includes('unstable-id'), '新 id 不符合语义前缀应告警')
   assert.ok(warnCodes(result).includes('scope-duplicate'), '同一路径被两个任务写入应告警')
 })
+
+test('V25：acceptance 写了可执行命令但 checks 为空 → missing-checks 告警（不阻塞）', () => {
+  const withoutChecks = validatePlan({ project, input: plan() })
+  assert.equal(withoutChecks.ok, true, '告警不阻塞提交')
+  assert.ok(warnCodes(withoutChecks).includes('missing-checks'))
+  const warning = withoutChecks.warnings.find((item) => item.code === 'missing-checks')
+  assert.equal(warning.rule, 'V25')
+  assert.equal(warning.details.nodeId, 't-api')
+
+  // 把同一条命令登记成 checks 后，告警消失。
+  const input = plan()
+  input.nodes[2].checks = [{ id: 'api-tests', type: 'cmd', cmd: 'node --test', expectExit: 0 }]
+  const withChecks = validatePlan({ project, input })
+  assert.equal(withChecks.ok, true)
+  assert.equal(warnCodes(withChecks).includes('missing-checks'), false)
+
+  // 纯人话验收（无命令）不告警。
+  const prose = plan()
+  prose.nodes[2].acceptance = ['接口返回字段与契约一致']
+  assert.equal(warnCodes(validatePlan({ project, input: prose })).includes('missing-checks'), false)
+})

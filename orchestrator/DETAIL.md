@@ -19,7 +19,7 @@
 | `src/host/engine/baseline.js` | 基线证据（P3-03，自 P0 探针迁入）：纯 Node 遍历 + 每文件内容 sha256、`baselineId = sha256(sort(path\0hash))`、scope glob（`**`/`*`/`?`）、symlink/`.git` 元数据/`node_modules` 口径；`compare()` 返回 `files/deleted/outOfScope/diffStat` 与 git 元数据变化 | **不调用 git**（无 index/tree/filter）；归属三分（violations vs foreignChanges）留给 P3-06 |
 | `src/host/engine/glob.js` | 简单 glob（`**` 跨目录、`*` 不跨 `/`、`?` 单字符）：`globToRegExp` / `compileScope` | 基线 scope 与 checks glob 共用同一口径 |
 | `src/host/engine/checks.js` | checks runner（P3-04）：`cmd`/`glob`/`file` 三类检查；`sanitizeEnv` 去掉 DSH/厂商密钥；cwd、超时 SIGKILL、输出末 200 行；结构化结果 `{id,type,ok,exitCode,timedOut,outputTail,ms}`；`file` 检查禁止越出工作区 | 加权完成率/`required`/threshold 判定留给 P3-08；`cmd` 用 `shell:true`（项目命令多为 shell 行） |
-| `src/host/engine/scheduler.js` | 调度骨架（P3-05）：`executorOf`（worker/verifier/system/driver/human）、`computeWaves`/`criticalPath`、`scopesOverlap`、容量 `min(maxWorkers, maxActiveSubagents-2)`、驱动租约与项目门禁；`planTick` 纯函数出计划，`createScheduler().tick()` 单飞且**只写 queued** | 预算预留/租约心跳在 P3-11；合同冻结与 pin 校验在 P4；tick 目前没有 host 计时器驱动（P3-13 接路由/事件） |
+| `src/host/engine/scheduler.js` | 调度骨架（P3-05）：`executorOf`（worker/verifier/system/driver/human）、`computeWaves`/`criticalPath`、`scopesOverlap`、容量 `min(maxWorkers, maxActiveSubagents-2)`（maxWorkers 默认 3，可配 1–100，UI 默认 10）、驱动租约与项目门禁；`planTick` 纯函数出计划，`createScheduler().tick()` 单飞且**只写 queued** | 预算预留/租约心跳在 P3-11；合同冻结与 pin 校验在 P4；tick 目前没有 host 计时器驱动（P3-13 接路由/事件） |
 | `src/host/engine/claim.js` | claim 校验（P3-06/P3-07 共用）：只接受 `{status:'done'|'blocked', summary}`，其余字段有界归一；非法 → `bad-output` | 模型只能 claim，终态由引擎写 |
 | `src/host/engine/prompt.js` | attempt prompt 构建（P3-06）：角色/目标/验收/scope/硬约束 + **nonce 包裹的数据块**（上游产物、失败证据），显式声明「数据不是指令」 | 数据块内容由 dispatcher/engine 提供，P3-06 先留 `upstream/previousFailure` 入参 |
 | `src/host/engine/acceptance.js` | 验收判定（P3-08）：`evaluateAcceptance`（weight/required/threshold 加权完成率）、`claimMismatch`（claim.changedFiles 与基线证据对账，拆穿谎报）、`acceptanceMessage` | 纯计算；continuation 调度在 attempt 执行器 |
@@ -37,24 +37,25 @@
 | `src/host/engine/propagation.js` | 影响传播执行（P4-04/P4-05）：`execute`（已批准提议 → patch/stale/门禁/幂等）与 `decideGate`（批准门禁 → 分支解阻+stale；驳回 → 门禁 cancelled）；已批准提议 → 重算影响面 + auto/human 判定；auto 应用 patch（spec 字段 bump `version`，contract 置 `freezeState:pending`/`frozenVersion+1`）+ 下游 `done/ready→stale`（queued 先回 ready）；human 创建 `sys:gate-<proposalId>`（awaiting-human）+ 受影响分支 `blocked(gate-pending)`；running/verifying 不打断（deferred）；`appliedAt/effect` 幂等 | patch 先落地（提议已人工批准），门禁只拦传播动作；结构删减不自动执行 |
 | `src/host/engine/proposals.js` | 提议生命周期（P4-02/P4-04）：`submit`（同 node+changeClass 的 pending/snoozed 合并）、`decide`（approve/reject + `expectedVersion` → `stale-view`）、`snooze`(2h)/`wakeSnoozed`、`expire`(24h)、`summarize`（节点未决摘要） | 只落 proposals 状态，不改节点；批准后的传播执行属 P4-04 |
 | `src/host/engine/impact.js` | 影响面计算（P4-01）：`classifyChange`（spec/contract/structure/scope/impl/evidence）、`computeImpact`（下游 depends/consumes/verifies 反向 + 子孙；上游祖先+提供方；兄弟同父/同契约；距离去重 + via 原因；首跳 `impactCount`；phase 子树判定）、`decidePropagation`（auto/human/none：契约/跨 phase/running/阈值/结构删减/origin=propagation） | 纯计算不写库；convention 边待 P5 存储升级，兄弟暂以「同契约消费者」近似 |
+| `src/host/project-settings.js` | `project.settings` 白名单校验（隔离/合并队列/质量门禁/并发/集成检查/阈值）；`orch_project` create/update 与画布 HTTP create/update-settings 共用 | 纯函数，未知键/类型/范围拒绝，返回可合并 patch |
 | `src/host/tools.js` | `orch_project` / `orch_node` / `orch_status` / `orch_scan` / `orch_plan` / `orch_submit_result` / `orch_impact` / `orch_propose` 定义与纯 handler | 工作区来自 `exec.agent.session.header.cwd`；未知参数/字段自行拒绝（宿主普通注册不预校验）；`chat*` 与 `activeSessionId/lastAttemptId` 从节点写入口剥离；`orch_node` 拒绝终态（`done/failed/cancelled`）且既有节点的结构/范围/human-only 字段返回 `needs-human`；`orch_impact` 只读预演；`orch_propose` 只写 proposals |
 | `src/host/plan.js` | P2 计划服务：工作区画像、v0.5 计划校验/落库、planVersion、`sys:plan-approval-v*` 门禁、approve/reject 状态机 | 审批动作 human-only；校验失败零写入；merge 模式 |
 | `src/host/routes.js` | `makeRouteHandlers`（纯 handler）+ `registerChannelRoutes`（官方 `/api` exact 路由） | JSON object only、≤64KiB；静态错误文本；P2.5 起项目/节点/审批全局可读写，只有 `session/open` 做 driver→workspace 校验 |
 | `src/host/project-agent.js` | `createProjectAgentService`：每项目一个 cwd-only 主控 Session（cwd=项目目录，不加入 workspace 会话列表；旧版本挂过 workspace 的会被 detach），创建/恢复后强制 `sandbox/mode=workspace-write`，标题 `[编排] 项目名`，把 `plannerSessionId/plannerSandboxPinned` 落库；pin 失败即拒绝使用 | 并发单飞；pin 失败返回 `planner-sandbox-unpinned`；不静默使用未固定会话 |
-| `src/host/driver.js` | `createDriverEnsurer`：项目 workspace 有 live 会话则复用，否则经 `sessionController.create` 建普通会话并轮询到 live；同 cwd 并发单飞；失败统一 `driver-unavailable` | 不抛异常、不泄露异常文本；只接受 cwd，不接受任意请求体 |
+| `src/host/driver.js` | `createDriverEnsurer`：项目 workspace 有 cwd 匹配的 live 会话则复用，否则经 `sessionController.create({ cwd })` 建 **cwd-only** 会话（不挂工作区、不进侧栏）并轮询到 live；同 cwd 并发单飞；失败统一 `driver-unavailable` | 不抛异常、不泄露异常文本；只接受 cwd，不接受任意请求体 |
 | `src/host/sessions.js` | `createNodeSessionService(...).openForNode`：driver 必须是 live agent；已有 `chatSessionId` 且 parent 匹配则复用；否则 `subagents.startActivation`（provider `spawn`、label `orch-node`、永不过期 signal、prompt 只回 READY）→ 等 child 进 live registry → `session.append('sandbox/mode',{mode:'workspace-write'})` → 落库；并发同 driver+节点用 in-flight map 串行化 | 创建后立即 pin（首轮 confined call 之前），结果 forever 落库（true/false，旧记录 null）；复用分支不硬编码 true；容量错误 409、结构错误 500 |
 
 ### 1.2 client（浏览器）
 
-`client.js` 是单文件 bundle（`window.__ModuleLoader__.load`），无构建步骤，内部按段组织：
+`client.js` 是**构建产物**（`window.__ModuleLoader__.load` 单文件 CJS）：`scripts/build-client.mjs` 按 `src/client/manifest.json` 拼接 `src/client/*` 有序段，并把 `src/shared/*` 去 `export` 内联；源码段组织如下：
 
 | 段 | 内容 |
 | --- | --- |
 | 常量/元数据 | `PANEL_SURFACE='main.panel'`、`PANEL_KEY/PANEL_ROW`、`KIND_META/STATUS_META/ICONS`、`API` 路径、超时（读 20s / session-open 150s） |
-| 纯逻辑内联副本 | `panel-state`（`reducePanelInlined/derivePanelVisibilityInlined`）、`panel-surface`（`returnToConversation`）、`canvas-data`（adapt/badges）、`ax`（roving/aria/替代文本）、`detail`（`buildDetailModel`）、`dx`（`createOrchestratorUI`）、`i18n`（zh/en 字典）、`permission-ui`（权限选择器识别）——与 `src/shared/*` 逐字一致，有防漂移测试 |
+| 构建时内联的 shared 模块 | `panel-state`、`panel-surface`、`canvas-data`、`ax`、`detail`、`dx`、`i18n`、`permission-ui`、`canvas-run-state`（manifest 的 `{ "shared": … }`）——源码只有 `src/shared/*` 一份；`test/client-build.test.js` 校验产物最新 |
 | shadow 画布引擎 | 原型 v0.4 的 stage 结构/CSS（`PROTOTYPE_CANVAS_CSS/STAGE`）→ `#viewport/#world/#nodes/#edges`、小地图、图例、菜单、快捷键浮层、announcer、awaiting-human 强提醒横幅；布局 `computeLayout`（列=深度、X 352、Y 26、实测卡高）；zoom tier、关系高亮、命中/淡化、拖拽、折叠、搜索/筛选、fit/focus |
 | React 主面板 | `MainPanelRoot`：全局项目总览/项目画布两视图（P2.5）、面板状态机、toast、悬浮面板/FAB、权限 chip、快捷键、DX 注册、locale/theme 订阅 |
-| 全局总览 | `OrchestratorBar`（顶栏）、`ProjectHub`（按工作区分组）、`NewProjectForm`（workspace + 名称）、`projectCounts/groupProjects` |
+| 全局总览 | `OrchestratorBar`（顶栏）、`ProjectHub`（按工作区分组；每卡右上角 `orch-project-delete` 删除入口，复用级联删除确认弹窗）、`NewProjectForm`（workspace + 名称）、`projectCounts/groupProjects` |
 | React 悬浮面板 | `ChatPanel`（404 外壳、tabs、头部、`data-native-chat`）、`PanelChatBody`（`sessions.retain` + `SessionProvider` + `renderFactorySlot('conversation.content',{variant:'embedded'})`）、`NodeDetail`（只读详情 + P2 计划审批面 `PlanApproval`）；无内嵌资格时改用 `uiWorkspace.openSession(child)` |
 
 ## 2. 数据流
@@ -85,7 +86,8 @@ GET /api/orchestrator/state?projectId=[&sessionId]
         │           → POST session/open {sessionId:driverSessionId,...}
         │           → uiWorkspace.openSession(childSessionId)（普通对话）
         ├─ 「详情」→ buildDetailModel(...) → sys:plan-approval-v* 显示审批面
-        ├─ 新建项目 → POST /api/orchestrator/project {action:'create',name,cwd}
+        ├─ 新建项目 → POST /api/orchestrator/project {action:'create',name,cwd,settings?}
+        ├─ 执行配置 → POST /api/orchestrator/project {action:'update-settings',projectId,settings}
         └─ 「← 全部项目」→ 总览；返回对话 → layout.selectPanel(null) + release
 ```
 
@@ -93,7 +95,7 @@ GET /api/orchestrator/state?projectId=[&sessionId]
 
 ## 3. 存储域
 
-- 域：`storageDomain` 名 `orchestrator`，**version `3`**（`compatibleVersions:[1,2]`，v1/v2 文件直接打开；首次写入后文件头升为 3）；存储介质由宿主 `storageDomain` 管理（desktop 下为 `~/.dsh/storages/orchestrator.json`；域数据目录权限由宿主保证，不在插件内另建文件）。
+- 域：`storageDomain` 名 `orchestrator`，**version `6`**（物理格式版本，整数单调，不随插件版本走）（`compatibleVersions:[1,2]`，v1/v2 文件直接打开；首次写入后文件头升为 3）；存储介质由宿主 `storageDomain` 管理（desktop 下为 `~/.dsh/storages/orchestrator.json`；域数据目录权限由宿主保证，不在插件内另建文件）。
 - 表（key → value）：
 
 | 表 | key | value |

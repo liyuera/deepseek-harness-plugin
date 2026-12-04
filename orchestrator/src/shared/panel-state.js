@@ -1,9 +1,9 @@
 /**
  * 悬浮对话面板的纯状态机（P1 Task 5）。
  *
- * `client.js` 运行在浏览器的模块加载器里，拿不到本仓库的相对 import，所以它在文件内
- * **内联了一份同款 reducer**（`reducePanelInlined`）。这份模块是那份逻辑的可测试副本：
- * `orchestrator/test/panel-state.test.js` 直接跑这里；改规则时两处必须同步。
+ * `client.js` 是构建产物：构建时本模块去掉 `export` 内联进产物
+ * （manifest `{ "shared": "panel-state" }`）。`orchestrator/test/panel-state.test.js`
+ * 直接跑这里；改规则后跑 `npm run build:client`。
  *
  * 状态形状（照原型 v0.4 的 `.chatpanel` / `.chatfab`）：
  *
@@ -24,8 +24,12 @@
  *   - **只有离开编排台主面板**（`close-overlay` / 返回对话 / Esc 级联到顶层）才 unmount 面板并 release 会话；
  *   - `close-panel` 为旧 action，语义等同于 `collapse`（保留兼容，不再有独立 release 路径）；
  *   - `collapse` 对无选中是「隐藏空态面板」，对有选中是「collapsed=true」；均不 release 会话；
- *   - `select` 选中即打开面板：重置 `collapsed`、`emptyHidden`、`tab:'chat'`；
- *   - `deselect` 清空选中并关闭面板（回到 no-selection 空态；画布点空白 / Task 6 用）；
+ *   - `select` 选中即打开面板：重置 `collapsed` / `emptyHidden`；**面板此前没在显示节点**
+ *     （空态 / FAB / 覆盖层关闭）时默认 `tab:'detail'`，面板正开着且有选中节点时保持当前 tab
+ *     （切换节点不切 tab）；action 显式带 `tab` 时以显式值为准；
+ *   - `deselect` 画布点空白：有选中 → 清空选中并把面板收起到 FAB（`emptyHidden:true`）；
+ *     无选中 → no-op（不清空空态面板的展开/收起状态）；
+ *   - `clear-selection` 程序化重置（换项目 / driver 变更）：清空选中并恢复空态面板可见；
  *   - `close-overlay` 同时隐藏面板，但保留 selected（重进主面板时恢复上次节点面板）。
  */
 
@@ -67,15 +71,25 @@ export function reducePanel(state, action) {
       }
     case 'close-overlay':
       return { ...state, overlayOpen: false, open: false, collapsed: false, emptyHidden: false }
-    case 'select':
+    case 'select': {
+      // 面板「开着且正在显示某个节点」= 用户正在看它的对话/详情：切换节点保留当前 tab。
+      // 其余情况（空态面板 / 收起成 FAB / 覆盖层关闭）都算「对话栏没打开」：默认详情。
+      const showingNode = state.overlayOpen === true
+        && state.selectedNodeId !== null
+        && state.open === true
+        && state.collapsed === false
+      const tab = action.tab === 'chat' || action.tab === 'detail'
+        ? action.tab
+        : showingNode ? state.tab : 'detail'
       return {
         ...state,
         selectedNodeId: action.nodeId,
         open: true,
         collapsed: false,
         emptyHidden: false,
-        tab: 'chat',
+        tab,
       }
+    }
     case 'open-panel':
       return state.selectedNodeId === null
         ? state
@@ -96,7 +110,13 @@ export function reducePanel(state, action) {
       }
       return state.open && !state.collapsed ? state : { ...state, open: true, collapsed: false }
     case 'deselect':
-      // 无选中且面板已收起时是 no-op（保持快照稳定），否则清空选中并关闭面板。
+      // 画布点空白：没有选中时是无操作（别把用户展开的空态面板也收掉）。
+      // 有选中：清空选中并把面板收起到 FAB（emptyHidden 让空态面板也隐藏，露出 FAB）。
+      return state.selectedNodeId === null
+        ? state
+        : { ...state, selectedNodeId: null, open: false, collapsed: false, emptyHidden: true }
+    case 'clear-selection':
+      // 程序化重置（换项目 / driver 变更）：只清选中，空态面板恢复可见（保留重进后的工作区观感）。
       return state.selectedNodeId === null && state.open === false && state.collapsed === false
         && state.emptyHidden === false
         ? state
@@ -109,7 +129,7 @@ export function reducePanel(state, action) {
 }
 
 /**
- * 面板可见性派生（reducer 之外的纯派生；client 内联同款，测试与 DX 诊断共用一套规则）：
+ * 面板可见性派生（reducer 之外的纯派生；client 产物内联同一份，测试与 DX 诊断共用一套规则）：
  *
  *   - `panelHidden`：无选中时看 `emptyHidden`（空态面板收起），有选中时看 `open/collapsed`；
  *   - `panelVisible`：编排台 surface 打开（主面板挂载）且面板没有隐藏；
@@ -136,7 +156,7 @@ export function derivePanelVisibility(state) {
 }
 
 /**
- * 极简可订阅 store（client 里内联同款；这里供测试/其它调用方使用）。
+ * 极简可订阅 store（client 产物里也内联了本模块；`createPanelState` 客户端未使用，这里供测试/其它调用方使用）。
  *
  * @param {object} [initial] 覆盖 `PANEL_INITIAL_STATE` 的初始字段
  * @returns {{get: () => object, set: (patch: object) => object, dispatch: (action: object) => object, subscribe: (listener: () => void) => () => void}}

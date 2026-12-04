@@ -11,7 +11,7 @@ import {
 import { issueDecision } from './engine/decision.js'
 
 export const BLIND_REVIEWER_PROVIDER = 'spawn'
-export const BLIND_REVIEWER_LABEL = '编排台盲评审查者'
+export const BLIND_REVIEWER_LABEL = 'Lattice 盲评审查者'
 const DEFAULT_TIMEOUT_MS = 180_000
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -75,7 +75,9 @@ export function createBlindReviewer({
   async function resolveDriver(project) {
     const lease = isRecord(project?.driverLease) ? project.driverLease : null
     const leased = agentOf(typeof lease?.sessionId === 'string' ? lease.sessionId : '')
-    if (leased !== undefined) return leased
+    // cwd 已知且不匹配的租约不当作父会话（旧版本可能写入过跨工作区驱动）。
+    const leasedCwd = typeof leased?.session?.header?.cwd === 'string' ? leased.session.header.cwd : ''
+    if (leased !== undefined && (leasedCwd === '' || leasedCwd === project.cwd)) return leased
     if (typeof ensureDriver !== 'function') return undefined
     try {
       const ensured = await ensureDriver(project.cwd)

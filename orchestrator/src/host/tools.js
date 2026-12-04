@@ -26,6 +26,7 @@
  * clients that validate it, and as machine-readable documentation).
  */
 import { NODE_KINDS, NODE_STATUSES, stripHostManagedFields } from './domain.js'
+import { normalizeProjectSettings } from './project-settings.js'
 import { validateClaim } from './engine/claim.js'
 import { CHANGE_CLASSES, classifyChange, computeImpact, decidePropagation } from './engine/impact.js'
 import { createPlanService, scanWorkspace } from './plan.js'
@@ -168,7 +169,7 @@ export const TOOL_PARAMETERS = Object.freeze({
     projectId: { type: 'string', description: 'open/update/delete 的项目 id' },
     settings: objectSchema({
       isolateWorktrees: { type: 'boolean', description: '是否开启隔离工作区（可写节点在 .orchestrator/iso 副本执行，成功后按 scope 回写）' },
-      maxWorkers: { type: 'integer', minimum: 1, maximum: 3, description: '项目并发 worker 上限（≤3）' },
+      maxWorkers: { type: 'integer', minimum: 1, maximum: 100, description: '项目并发 worker 上限（1–100；实际并发还受宿主 maxActiveSubagents-2 限制）' },
       mergeQueue: { type: 'boolean', description: '开启延迟合并队列：验收通过先入队，由引擎合并并跑集成检查后再落 done' },
       integrationChecks: { type: 'array', items: { type: 'string' }, description: '项目级集成检查命令（合并后执行，≤10 条）' },
       qualityGate: { type: 'boolean', description: '开启质量门禁：叶子全部 done 后评估，通过 done / 失败 paused' },
@@ -336,25 +337,25 @@ export const TOOL_PARAMETERS = Object.freeze({
 
 /** Tool descriptions (shared by registration and diagnostics). */
 export const TOOL_DESCRIPTIONS = Object.freeze({
-  project: '编排台项目：create 新建、list 列出、open 读取（含节点/边）、update 改项目设置（isolateWorktrees/maxWorkers）、delete 删除（级联，不可恢复）。',
-  node: '编排台节点：在项目内 create/update/delete 节点（改父级/状态/验收等）；delete 有子节点时需要 cascade。',
-  status: '编排台项目状态：返回项目、节点、边与统计（total/done/running）。',
-  scan: '编排台工作区勘察：返回技术栈/包管理器/目录/测试/README/git 分支等有界画像（不跑子进程、不读凭据）。',
-  plan: '编排台计划提交：计划校验（V1–V24，含 V22 需求覆盖）→ merge 落库 → planVersion+1 → 生成 sys:plan-approval-vN 人工审批门禁；校验失败不写任何节点。',
-  impact: '编排台影响面预演（只读）：给出变更类别、受影响节点（下游/上游/兄弟+原因）、首跳计数与自动/人工传播判定；不落库。',
-  propose: '编排台变更提议：把既有节点的 spec/contract/structure/scope 变更写入 proposals（同 node+类别合并）、返回影响面；人工批准后由宿主执行传播，不直接改节点。',
-  submitResult: '编排台节点执行结果：在 task/review 或普通审批节点（gate/human，非系统门禁）会话里提交 claim（status/summary/changedFiles…）。claim 只触达验收流程，不直接写 done；终态由引擎写。',
-  retry: '编排台重试：把 blocked 节点解除阻塞回 ready（引擎会重新派发）；非 blocked 节点拒绝。与画布「重试」按钮同义。',
-  effect: '编排台副作用日志（S4）：get 先查幂等键、record 记录迁移/发布/外部调用结果、list 列表；同 project+key 重复 record 不新增行。',
-  exception: '编排台异常队列（S4）：list 按类查看受阻节点（含修复上限）；resolve 人工裁决关闭 open 异常；重试派发时会自动 resolve。',
-  review: '编排台盲评审查（S2/S3）：blind 用独立子代理只看节点契约/改动面/checks/证据做盲评（不看开发自述），结论落 blind-review 决策；list 只读。',
-  audit: '编排台审计（S3/S7）：list 返回按风险抽中的决策与复核状态；review 记录 human 复核结论（append-only audit-review decision，reject 作为误放信号）；verify-log 离线校验 agent/engine/ui/human 日志哈希链。',
-  security: '编排台安全报告（S7）：危险命令/凭据访问扫描、scope 覆盖、隔离/合并/质量门禁开关、证据篡改/越界统计与建议；只读，不执行命令。',
-  quality: '编排台质量报告（S5）：证据覆盖率、失效证据率、抽样误放率、合并集成失败率、审批/重开指标，以及按项目阈值判定的门禁结果；只读。',
-  metrics: '编排台度量（S3）：决策/变更集/证据统计、自动审批率、人工介入率、重开成本，以及按风险等级确定性抽样的人工复核清单；只读。',
-  evidence: '编排台证据（S2）：list 列出项目的可复现证据（内容哈希/环境锁/命令哈希/验收项）并校验哈希链；verify 只校验链；replay 复核单条证据（记录哈希/命令哈希/验收项/依赖锁）与当前状态是否一致。',
-  require: '编排台需求（v2）：list/create/update/drop 需求项（statement/priority/acceptance）；需求→节点→验收→证据可追踪，策略会检查覆盖。',
-  change: '编排台变更集（v2）：preview 生成草案并返回影响面/策略判定/进度预估；decide 人工审批（approve/reject，生成 human 决策并 revoke 旧 escalate）；apply 经决策或策略自动批准后应用，标 stale/失效证据/写新树版本；list/get 只读。',
+  project: 'Lattice 项目：create 新建、list 列出、open 读取（含节点/边）、update 改项目设置（isolateWorktrees/maxWorkers）、delete 删除（级联，不可恢复）。',
+  node: 'Lattice 节点：在项目内 create/update/delete 节点（改父级/状态/验收等）；delete 有子节点时需要 cascade。',
+  status: 'Lattice 项目状态：返回项目、节点、边与统计（total/done/running）。',
+  scan: 'Lattice 工作区勘察：返回技术栈/包管理器/目录/测试/README/git 分支等有界画像（不跑子进程、不读凭据）。',
+  plan: 'Lattice 计划提交：计划校验（V1–V24，含 V22 需求覆盖）→ merge 落库 → planVersion+1 → 生成 sys:plan-approval-vN 人工审批门禁；校验失败不写任何节点。',
+  impact: 'Lattice 影响面预演（只读）：给出变更类别、受影响节点（下游/上游/兄弟+原因）、首跳计数与自动/人工传播判定；不落库。',
+  propose: 'Lattice 变更提议：把既有节点的 spec/contract/structure/scope 变更写入 proposals（同 node+类别合并）、返回影响面；人工批准后由宿主执行传播，不直接改节点。',
+  submitResult: 'Lattice 节点执行结果：在 task/review 或普通审批节点（gate/human，非系统门禁）会话里提交 claim（status/summary/changedFiles…）。claim 只触达验收流程，不直接写 done；终态由引擎写。',
+  retry: 'Lattice 重试：把 blocked 节点解除阻塞回 ready（引擎会重新派发）；非 blocked 节点拒绝。与画布「重试」按钮同义。',
+  effect: 'Lattice 副作用日志（S4）：get 先查幂等键、record 记录迁移/发布/外部调用结果、list 列表；同 project+key 重复 record 不新增行。',
+  exception: 'Lattice 异常队列（S4）：list 按类查看受阻节点（含修复上限）；resolve 人工裁决关闭 open 异常；重试派发时会自动 resolve。',
+  review: 'Lattice 盲评审查（S2/S3）：blind 用独立子代理只看节点契约/改动面/checks/证据做盲评（不看开发自述），结论落 blind-review 决策；list 只读。',
+  audit: 'Lattice 审计（S3/S7）：list 返回按风险抽中的决策与复核状态；review 记录 human 复核结论（append-only audit-review decision，reject 作为误放信号）；verify-log 离线校验 agent/engine/ui/human 日志哈希链。',
+  security: 'Lattice 安全报告（S7）：危险命令/凭据访问扫描、scope 覆盖、隔离/合并/质量门禁开关、证据篡改/越界统计与建议；只读，不执行命令。',
+  quality: 'Lattice 质量报告（S5）：证据覆盖率、失效证据率、抽样误放率、合并集成失败率、审批/重开指标，以及按项目阈值判定的门禁结果；只读。',
+  metrics: 'Lattice 度量（S3）：决策/变更集/证据统计、自动审批率、人工介入率、重开成本，以及按风险等级确定性抽样的人工复核清单；只读。',
+  evidence: 'Lattice 证据（S2）：list 列出项目的可复现证据（内容哈希/环境锁/命令哈希/验收项）并校验哈希链；verify 只校验链；replay 复核单条证据（记录哈希/命令哈希/验收项/依赖锁）与当前状态是否一致。',
+  require: 'Lattice 需求（v2）：list/create/update/drop 需求项（statement/priority/acceptance）；需求→节点→验收→证据可追踪，策略会检查覆盖。',
+  change: 'Lattice 变更集（v2）：preview 生成草案并返回影响面/策略判定/进度预估；decide 人工审批（approve/reject，生成 human 决策并 revoke 旧 escalate）；apply 经决策或策略自动批准后应用，标 stale/失效证据/写新树版本；list/get 只读。',
 })
 
 /**
@@ -454,53 +455,11 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
         if (!guard.ok) return guard
         const raw = isPlainObject(input.settings) ? input.settings : null
         if (raw === null) return fail('invalid-arguments', 'update 需要 settings 对象')
-        const patch = {}
-        const unknown = Object.keys(raw).filter((key) => !['isolateWorktrees', 'maxWorkers', 'mergeQueue', 'integrationChecks', 'qualityGate', 'qualityThresholds', 'allowDangerousChecks'].includes(key))
-        if (unknown.length > 0) return fail('invalid-arguments', `未知设置项：${unknown.join(', ')}`)
-        if (raw.isolateWorktrees !== undefined) {
-          if (typeof raw.isolateWorktrees !== 'boolean') return fail('invalid-arguments', 'isolateWorktrees 必须是布尔值')
-          patch.isolateWorktrees = raw.isolateWorktrees
-        }
-        if (raw.maxWorkers !== undefined) {
-          if (!Number.isInteger(raw.maxWorkers) || raw.maxWorkers < 1 || raw.maxWorkers > 3) {
-            return fail('invalid-arguments', 'maxWorkers 必须是 1–3 的整数')
-          }
-          patch.maxWorkers = raw.maxWorkers
-        }
-        if (raw.mergeQueue !== undefined) {
-          if (typeof raw.mergeQueue !== 'boolean') return fail('invalid-arguments', 'mergeQueue 必须是布尔值')
-          patch.mergeQueue = raw.mergeQueue
-        }
-        if (raw.integrationChecks !== undefined) {
-          if (!Array.isArray(raw.integrationChecks) || raw.integrationChecks.length > 10) {
-            return fail('invalid-arguments', 'integrationChecks 必须是最多 10 条命令的数组')
-          }
-          if (raw.integrationChecks.some((item) => typeof item !== 'string' || item.trim() === '' || item.length > 500)) {
-            return fail('invalid-arguments', 'integrationChecks 每条必须是非空字符串（≤500 字）')
-          }
-          patch.integrationChecks = raw.integrationChecks.map((item) => item.trim())
-        }
-        if (raw.allowDangerousChecks !== undefined) {
-          if (typeof raw.allowDangerousChecks !== 'boolean') return fail('invalid-arguments', 'allowDangerousChecks 必须是布尔值')
-          patch.allowDangerousChecks = raw.allowDangerousChecks
-        }
-        if (raw.qualityGate !== undefined) {
-          if (typeof raw.qualityGate !== 'boolean') return fail('invalid-arguments', 'qualityGate 必须是布尔值')
-          patch.qualityGate = raw.qualityGate
-        }
-        if (raw.qualityThresholds !== undefined) {
-          if (!isPlainObject(raw.qualityThresholds)) return fail('invalid-arguments', 'qualityThresholds 必须是对象')
-          const allowed = ['minEvidenceCoverage', 'maxStaleEvidenceRate', 'maxAuditRejectRate', 'maxIntegrationFailureRate']
-          const badKey = Object.keys(raw.qualityThresholds).find((key) => !allowed.includes(key))
-          if (badKey !== undefined) return fail('invalid-arguments', `未知质量阈值：${badKey}`)
-          for (const [key, value] of Object.entries(raw.qualityThresholds)) {
-            if (!Number.isFinite(value) || value < 0 || value > 1) {
-              return fail('invalid-arguments', `质量阈值 ${key} 必须是 0–1 的数字`)
-            }
-          }
-          patch.qualityThresholds = { ...raw.qualityThresholds }
-        }
-        const updated = await store.updateProject(guard.project.id, { settings: { ...guard.project.settings, ...patch } })
+        const normalized = normalizeProjectSettings(raw)
+        if (normalized.ok !== true) return fail('invalid-arguments', normalized.message)
+        const updated = await store.updateProject(guard.project.id, {
+          settings: { ...guard.project.settings, ...normalized.patch },
+        })
         if (updated.ok !== true) return updated
         return { ok: true, data: { project: updated.project } }
       }
@@ -521,10 +480,15 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
       if (requestedCwd !== undefined && requestedCwd !== current.cwd) {
         return fail('invalid-cwd', '项目只能创建在当前会话工作区')
       }
+      const rawSettings = input.settings === undefined ? {} : input.settings
+      if (!isPlainObject(rawSettings)) return fail('invalid-arguments', 'create 的 settings 必须是对象')
+      const normalizedSettings = normalizeProjectSettings(rawSettings)
+      if (normalizedSettings.ok !== true) return fail('invalid-arguments', normalizedSettings.message)
       const project = {
         id: nextId('proj'),
         name: nonEmptyString(input.name) ? input.name : '未命名项目',
         cwd: current.cwd,
+        settings: normalizedSettings.patch,
       }
       const created = await store.openProject(project)
       if (!created.ok) return created
@@ -1169,6 +1133,15 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
       const summary = approval !== null && approval.ok === true && approval.applied === true
         ? `${approval.approved ? '审批员已批准' : '审批员已驳回'}计划 v${String(result.planVersion)}：${approval.reason}`
         : (result.next ?? '')
+      // 规划自检信号：acceptance 里写了命令却没登记 checks 的叶子要当场告诉规划代理，
+      // 否则它要等审批员驳回才知道（V25 告警，不阻塞提交）。
+      const missingChecks = (Array.isArray(result.warnings) ? result.warnings : [])
+        .filter((item) => item !== null && typeof item === 'object' && item.code === 'missing-checks')
+      const checksHint = missingChecks.length === 0
+        ? ''
+        : `；⚠ ${String(missingChecks.length)} 个叶子的 acceptance 有命令但 checks 为空（缺机器验收）：`
+          + `${missingChecks.slice(0, 8).map((item) => String(item.details?.nodeId ?? '?')).join('、')}`
+          + `${missingChecks.length > 8 ? ' 等' : ''} —— 按 acceptance 里的命令补 checks 后重新提交一次`
       return {
         ok: true,
         data: {
@@ -1176,9 +1149,9 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
           project,
           ...(approval !== null ? { approval } : {}),
           ...(engine !== null ? { engine } : {}),
-          next: approval !== null && approval.ok === true && approval.applied === true
+          next: `${approval !== null && approval.ok === true && approval.applied === true
             ? summary
-            : `${String(result.next ?? '')}${approval !== null && approval.ok !== true ? `（审批员不可用：${approval.code}）` : ''}`,
+            : `${String(result.next ?? '')}${approval !== null && approval.ok !== true ? `（审批员不可用：${approval.code}）` : ''}`}${checksHint}`,
         },
       }
     },
@@ -1208,7 +1181,7 @@ const unknownArgument = (parameters, args) => {
  *   (`exec.agent.session.header.cwd` / `exec.agent.id`); `index.js` supplies it.
  * @returns {object[]} three tool definitions
  */
-export function makeToolDefinitions({ store, workspaceOf, planService, proposalService, forgetProject, planApprover, changesetService, auditReviewService, blindReviewer, startEngine } = {}) {
+export function makeToolDefinitions({ store, workspaceOf, planService, proposalService, forgetProject, planApprover, changesetService, auditReviewService, blindReviewer, startEngine, onError } = {}) {
   if (typeof workspaceOf !== 'function') {
     throw new TypeError('makeToolDefinitions({ workspaceOf }) requires a workspace resolver')
   }
@@ -1238,9 +1211,11 @@ export function makeToolDefinitions({ store, workspaceOf, planService, proposalS
       }
       try {
         return await invoke(args, workspace)
-      } catch {
-        // Never leak storage/host error text to the model; the CLI log owns it.
-        return fail('internal-error', '编排台工具执行失败')
+      } catch (error) {
+        // Never leak storage/host error text to the model; the host log owns it（`onError`）。
+        // 没有这行日志时，「工具 internal-error 但数据已落库」这类问题完全不可定位。
+        try { onError?.({ tool: name, error }) } catch { /* 日志失败不影响返回 */ }
+        return fail('internal-error', 'Lattice 工具执行失败')
       }
     },
   })

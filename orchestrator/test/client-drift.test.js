@@ -1,14 +1,13 @@
 /**
- * client 内联副本 ↔ shared 模块的「防漂移」测试 + 画布复用原型的结构守卫（P1 Task 6b）。
+ * 产物内联块 ↔ shared 模块的「防漂移」测试 + 画布复用原型的结构守卫（P1 Task 6b）。
  *
- * `orchestrator/client.js` 跑在 DSH 的浏览器模块加载器里，拿不到仓库相对 import：
- *   - 画布数据适配（`src/shared/canvas-data.js`）在 client 里有一份**逐字内联副本**
- *     （同名函数、只差缩进）；本测试归一化空白后逐函数比对，任一边单独改动都会失败；
+ * `orchestrator/client.js` 是构建产物：构建时 `src/shared/canvas-data.js` 被去掉 `export`
+ * 内联进产物（manifest `{ "shared": "canvas-data" }`）。本测试归一化空白后逐函数比对，
+ * 防止构建规则回退或产物被手改；同时守卫画布复用的原型结构：
  *   - 画布样式/标记/脚本直接复用原型 v0.4（`docs/superpowers/mocks/orchestrator-ui.html`），
  *     这里守卫「确实搬进来了」并且「没有退回自绘画布 / 没有图层提升（will-change）」。
  *
- * 若确实要改适配规则：先改 `src/shared/canvas-data.js`，再同步 client 内联副本，
- * 然后跑 `node --test test/*.test.js`。
+ * 若确实要改适配规则：只改 `src/shared/canvas-data.js`，再跑 `npm run build:client`。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -105,7 +104,7 @@ for (const name of ADAPTER_FUNCTIONS) {
     assert.equal(
       inlineNormalized,
       sharedNormalized,
-      `client.js 的 ${name} 与 src/shared/canvas-data.js 已漂移；请以 shared 为准同步内联副本`,
+      `client.js 的 ${name} 与 src/shared/canvas-data.js 已漂移；跑 npm run build:client 重新生成产物`,
     )
   })
 }
@@ -190,6 +189,6 @@ test('canvas engine is mounted through a shadow root', () => {
   assert.ok(CLIENT_TEXT.includes('attachShadow({ mode: \'open\' })'), '画布必须挂到 attachShadow 的 shadow root')
   assert.ok(CLIENT_TEXT.includes('function createPrototypeCanvas('), '缺少原型画布引擎')
   assert.ok(CLIENT_TEXT.includes('function PrototypeCanvasSurface('), '缺少画布宿主组件')
-  assert.ok(CLIENT_TEXT.includes('adaptCanvasGraph({ project: canvasProject, nodes: canvasNodes, edges: canvasEdges, execution: data.execution })'),
-    '画布数据必须经 adaptCanvasGraph 适配成原型节点形状（含执行面）')
+  assert.ok(CLIENT_TEXT.includes('adaptCanvasGraph({ project: canvasProject, nodes: canvasNodes, edges: canvasEdges, execution: data.execution, approval: data.approval })'),
+    '画布数据必须经 adaptCanvasGraph 适配成原型节点形状（含执行面与审批进行中状态）')
 })

@@ -24,7 +24,8 @@
  *   GET  /api/orchestrator/projects                -> { ok, data:{projects,workspaces} }
  *   GET  /api/orchestrator/state?projectId=<id>    -> { ok, data:{project,nodes,edges,plan,context} }
  *        `sessionId` is optional; it only decides `context.inlineChat`.
- *   POST /api/orchestrator/project                 body { action, name?, cwd?, projectId?, sessionId? }
+ *   POST /api/orchestrator/project                 body { action, name?, cwd?, projectId?, sessionId?, settings? }
+ *        action: create（可带 settings）| update-settings（projectId + settings 白名单）| open | delete | list
  *   POST /api/orchestrator/node                    body { action, projectId, node?, nodeId?, cascade? }
  *   POST /api/orchestrator/action                  body { action:'approve-plan'|'reject-plan', projectId, ... }
  *   POST /api/orchestrator/session/open            body { sessionId, projectId, nodeId }
@@ -48,6 +49,7 @@
  */
 
 import { stripHostManagedFields } from './domain.js'
+import { normalizeProjectSettings } from './project-settings.js'
 import { CHANGE_CLASSES, computeImpact, decidePropagation } from './engine/impact.js'
 import { changesetView, taskTreeOf } from './engine/changeset.js'
 import { computeProgress } from './engine/traceability.js'
@@ -101,11 +103,12 @@ const SESSION_ERRORS = Object.freeze({
   'unknown-node': [404, '节点不存在'],
   'invalid-node': [400, '节点数据不合法'],
   // 容量类是可重试的「当前状态冲突」；P1 用 409 让客户端区分 retry-later 与 fatal。
-  'retry-later': [409, '编排台容量不足，请稍后重试'],
+  'retry-later': [409, 'Lattice 容量不足，请稍后重试'],
   fatal: [500, '节点会话不可用'],
   'activation-failed': [500, '节点会话创建失败'],
   'storage-failed': [500, '存储写入失败'],
   'driver-unavailable': [503, '项目工作区暂时没有可用会话'],
+  'driver-workspace-mismatch': [409, '当前会话不在项目工作区，请从项目工作区的会话打开'],
 })
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: JSON_HEADERS })
@@ -237,6 +240,7 @@ export function makeRouteHandlers({
   gateService,
   changesetService,
   auditReviewService,
+  planApprover,
   pubsub,
   audit,
 } = {}) {
@@ -571,6 +575,25 @@ export function makeRouteHandlers({
    * 单项目画布快照（GET /state 与 SSE `state` 事件共用）。
    * @returns {Promise<{data?: object, error?: Response}>}
    */
+  /**
+   * 计划审批进行中快照（P6-17）：审批员子代理在审时 UI 显示「自动审批中」，
+   * 而不是让用户以为要手动点批准。没有审批员服务时 `available:false`。
+   */
+  const approvalOf = (project) => {
+    const available = planApprover !== null && planApprover !== undefined && typeof planApprover.statusOf === 'function'
+    if (available !== true) {
+      return { available: false, inFlight: false, planVersion: null, sessionId: null, startedAt: null, label: null, elapsedMs: 0 }
+    }
+    let status = null
+    try {
+      status = planApprover.statusOf(project.id)
+    } catch {
+      status = null
+    }
+    const base = status !== null && typeof status === 'object' ? status : { inFlight: false }
+    return { available: true, ...base }
+  }
+
   const statePayload = async (projectId, sessionId) => {
     const global = globalProject(projectId)
     if (global.error !== undefined) return { error: global.error }
@@ -590,6 +613,7 @@ export function makeRouteHandlers({
         nodes: store.listNodes(global.project.id),
         edges: store.listEdges(global.project.id),
         plan: summary !== null && summary.ok === true ? summary.summary : null,
+        approval: approvalOf(global.project),
         context: {
           driverSessionId: inlineChat ? sessionId : null,
           driverCwd: inlineChat ? driverCwd : null,
@@ -625,6 +649,94 @@ export function makeRouteHandlers({
     return out
   }
   const text20 = (value) => (typeof value === 'string' && value !== '' ? value.slice(0, 80) : undefined)
+
+  /** 安全读一次 store（读失败不影响打开会话，只是回落到懒创建）。 */
+  function safeRead(read, fallback) {
+    try {
+      return read()
+    } catch {
+      return fallback
+    }
+  }
+
+  /**
+   * 计划门禁的审批员会话：从审批决策里取（`approver.kind === 'agent'` 时记了会话 id）。
+   * 门禁节点自己的 chatSessionId 可能被「人工点对话」覆盖，决策里的才是审批现场。
+   *
+   * @param {string} projectId
+   * @param {object} node
+   * @returns {string} 审批员会话 id，没有则空串
+   */
+  function approverSessionOf(projectId, node) {
+    if (typeof store?.listDecisions !== 'function') return ''
+    const match = /^sys:plan-approval-v(\d+)$/.exec(String(node.id))
+    if (match === null) return ''
+    const version = Number(match[1])
+    const decisions = safeRead(() => store.listDecisions(projectId), [])
+    const rows = (Array.isArray(decisions) ? decisions : [])
+      .filter((row) => row !== null && typeof row === 'object'
+        && row.kind === 'plan'
+        && row.subject !== null && typeof row.subject === 'object' && row.subject.treeVersion === version
+        && row.approver !== null && typeof row.approver === 'object'
+        && row.approver.kind === 'agent'
+        && typeof row.approver.id === 'string' && row.approver.id !== '')
+      .sort((left, right) => (Number(right.createdAt) || 0) - (Number(left.createdAt) || 0))
+    return rows.length === 0 ? '' : rows[0].approver.id
+  }
+
+  /**
+   * 「打开节点」应该落到哪个会话上（P6-18）。优先级：
+   *
+   * 1. **最近一次 attempt 的执行会话** —— 节点 = 子智能体，点「对话」要看的是真正跑过的那个；
+   * 2. **计划门禁的审批员会话** —— 审批也是子智能体，决策里记了 approver 会话；
+   * 3. **节点已绑定的会话** —— 只是查看，driver 换过也照样打开（不再另建只回 READY 的空会话）。
+   *
+   * 都没有才返回 null（交给 openSession 懒创建）。父会话优先用记录的派发者，
+   * 这样重启换了 driver 也能打开历史会话（DSH 的 retain 用对象地址时不校验父子归属）。
+   *
+   * @param {string} projectId
+   * @param {string} nodeId
+   * @param {string} driverSessionId
+   * @returns {object|null}
+   */
+  function preferredSessionOf(projectId, nodeId, driverSessionId) {
+    if (typeof store?.getNode !== 'function') return null
+    const node = safeRead(() => store.getNode(projectId, nodeId), undefined)
+    if (node === null || node === undefined) return null
+    const boundParent = typeof node.chatParentSessionId === 'string' && node.chatParentSessionId !== ''
+      ? node.chatParentSessionId
+      : driverSessionId
+    const wrap = (childSessionId, mode, parentSessionId) => ({
+      parentSessionId,
+      childSessionId,
+      mode,
+      created: false,
+      sandboxPinned: node.chatSandboxPinned === true,
+    })
+
+    // 1) 执行会话（最近一次 attempt）
+    const attempts = safeRead(() => (typeof store.listAttempts === 'function' ? store.listAttempts(projectId, nodeId) : []), [])
+    const rows = (Array.isArray(attempts) ? attempts : [])
+      .filter((row) => row !== null && typeof row === 'object' && typeof row.sessionId === 'string' && row.sessionId !== '')
+      .sort((left, right) => (Number(right.attemptNo) || 0) - (Number(left.attemptNo) || 0)
+        || (Number(right.startedAt) || 0) - (Number(left.startedAt) || 0))
+    if (rows.length > 0) {
+      const recorded = typeof rows[0].parentSessionId === 'string' && rows[0].parentSessionId !== ''
+        ? rows[0].parentSessionId
+        : ''
+      return wrap(rows[0].sessionId, 'execution', recorded !== '' ? recorded : boundParent)
+    }
+
+    // 2) 审批员会话（计划门禁）
+    const approver = approverSessionOf(projectId, node)
+    if (approver !== '') return wrap(approver, 'approval', boundParent)
+
+    // 3) 已绑定会话（人工对话/历史执行）
+    if (typeof node.chatSessionId === 'string' && node.chatSessionId !== '') {
+      return wrap(node.chatSessionId, 'bound', boundParent)
+    }
+    return null
+  }
 
   const api = {
     /** @param {{sessionId?: string, url: URL}} input */
@@ -675,6 +787,18 @@ export function makeRouteHandlers({
         if (removed.ok !== true) return storeError(400, removed)
         return ok({ projectId: found.project.id, removed: removed.removed })
       }
+      if (payload.action === 'update-settings') {
+        const found = globalProject(payload.projectId)
+        if (found.error !== undefined) return found.error
+        if (!isPlainObject(payload.settings)) return staticError(400, 'invalid-settings', 'settings 必填')
+        const normalized = normalizeProjectSettings(payload.settings)
+        if (normalized.ok !== true) return staticError(400, 'invalid-settings', normalized.message)
+        const updated = await store.updateProject(found.project.id, {
+          settings: { ...found.project.settings, ...normalized.patch },
+        })
+        if (!updated.ok) return storeError(400, updated)
+        return ok({ project: updated.project })
+      }
       if (payload.action !== 'create') return staticError(400, 'invalid-action', '未知 action')
 
       // Create targets a registered workspace. The browser picks one explicitly;
@@ -690,10 +814,14 @@ export function makeRouteHandlers({
       if (workspaces.length > 0 && !byPath.has(cwd)) {
         return staticError(400, 'unknown-workspace', '只能在工作区目录中创建编排项目')
       }
+      const rawSettings = payload.settings === undefined ? {} : payload.settings
+      const normalizedSettings = normalizeProjectSettings(rawSettings)
+      if (normalizedSettings.ok !== true) return staticError(400, 'invalid-settings', normalizedSettings.message)
       const created = await store.openProject({
         id: `proj-${Date.now().toString(36)}-${uniqueSuffix()}`,
         name: nonEmptyString(payload.name) ? payload.name : '未命名项目',
         cwd,
+        settings: normalizedSettings.patch,
       })
       if (!created.ok) return storeError(400, created)
       return ok({ project: created.project })
@@ -722,7 +850,7 @@ export function makeRouteHandlers({
       try {
         ensured = await ensurePlanner(found.project.id)
       } catch {
-        return staticError(500, 'internal-error', '编排台服务内部错误')
+        return staticError(500, 'internal-error', 'Lattice 服务内部错误')
       }
       if (ensured === null || ensured === undefined || ensured.ok !== true) {
         const code = typeof ensured?.code === 'string' ? ensured.code : 'planner-unavailable'
@@ -739,7 +867,7 @@ export function makeRouteHandlers({
           text: buildPlanDraftPrompt(found.project, requirement, planDraftContext(found.project, requirement)),
         })
       } catch {
-        return staticError(500, 'internal-error', '编排台服务内部错误')
+        return staticError(500, 'internal-error', 'Lattice 服务内部错误')
       }
       if (prompted === null || prompted === undefined || prompted.ok !== true) {
         const detail = typeof prompted?.detail === 'string' && prompted.detail !== '' ? prompted.detail : ''
@@ -1214,6 +1342,12 @@ export function makeRouteHandlers({
       if (!nonEmptyString(payload.nodeId)) {
         return staticError(400, 'invalid-arguments', 'nodeId 必填')
       }
+      // 视图优先：节点跑过就直接打开**执行会话**（同一个子智能体）。
+      // 否则面板会另建一个只回 READY 的空会话：用户看到「1 秒完成」，而真正跑了 8 分钟
+      // 的那个子智能体（工具调用/思考/输出全在那里）完全不可见。
+      const preferred = preferredSessionOf(owned.project.id, payload.nodeId, sessionId)
+      if (preferred !== null) return ok(preferred)
+
       if (typeof openSession !== 'function') {
         return staticError(500, 'session-service-unavailable', '节点会话服务不可用')
       }
@@ -1226,7 +1360,7 @@ export function makeRouteHandlers({
           nodeId: payload.nodeId,
         })
       } catch {
-        return staticError(500, 'internal-error', '编排台服务内部错误')
+        return staticError(500, 'internal-error', 'Lattice 服务内部错误')
       }
       if (result === null || result === undefined || result.ok !== true) {
         const code = typeof result?.code === 'string' && result.code !== '' ? result.code : 'activation-failed'
@@ -1254,7 +1388,7 @@ export function makeRouteHandlers({
       try {
         result = await ensureDriver(found.project.cwd)
       } catch {
-        return staticError(500, 'internal-error', '编排台服务内部错误')
+        return staticError(500, 'internal-error', 'Lattice 服务内部错误')
       }
       if (result === null || result === undefined || result.ok !== true) {
         const code = typeof result?.code === 'string' && result.code !== '' ? result.code : 'driver-unavailable'
@@ -1337,7 +1471,7 @@ export function makeRouteHandlers({
     try {
       response = await handler({ sessionId, body: payload })
     } catch {
-      return staticError(500, 'internal-error', '编排台服务内部错误')
+      return staticError(500, 'internal-error', 'Lattice 服务内部错误')
     }
     let result
     try {
@@ -1502,7 +1636,7 @@ async function dispatch(handler, request, { withBody }) {
     return await handler({ sessionId: parsed.body.sessionId, body: parsed.body, url, request })
   } catch {
     // Carrier/handler failure: answer with a static body, never the exception.
-    return staticError(500, 'internal-error', '编排台服务内部错误')
+    return staticError(500, 'internal-error', 'Lattice 服务内部错误')
   }
 }
 

@@ -11,9 +11,9 @@
  *   - 「停止」→「已停止」（red），再点一下恢复；暂停中可直接停止；
  *   - 每次切换都返回一条用户可读的 toast 文案。
  *
- * `client.js` 跑在浏览器模块加载器里，拿不到仓库相对 import，所以本函数在 `client.js`
- * 里有一份**逐字内联副本**（同名函数）；`test/canvas-feedback.test.js` 读两个文件做
- * 归一化比对，任何一边单独改动都会失败。
+ * `client.js` 是构建产物：构建时本模块去掉 `export` 内联进产物
+ * （manifest `{ "shared": "canvas-run-state" }`）；`test/canvas-feedback.test.js`
+ * 读两份源码做归一化比对，`test/client-build.test.js` 校验产物最新。
  */
 
 /** modechip 的状态名（与返回值的 `state` 一致）：idle=项目运行但引擎未启动。 */

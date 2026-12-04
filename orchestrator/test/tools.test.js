@@ -340,7 +340,7 @@ test('P6-16 orch_project update：白名单设置 isolateWorktrees/maxWorkers，
 
   const badBool = await handlers.project({ action: 'update', projectId, settings: { isolateWorktrees: 'yes' } }, workspace)
   assert.equal(badBool.code, 'invalid-arguments')
-  const badWorkers = await handlers.project({ action: 'update', projectId, settings: { maxWorkers: 9 } }, workspace)
+  const badWorkers = await handlers.project({ action: 'update', projectId, settings: { maxWorkers: 101 } }, workspace)
   assert.equal(badWorkers.code, 'invalid-arguments')
   const noSettings = await handlers.project({ action: 'update', projectId }, workspace)
   assert.equal(noSettings.code, 'invalid-arguments')
@@ -349,6 +349,25 @@ test('P6-16 orch_project update：白名单设置 isolateWorktrees/maxWorkers，
   const partial = await handlers.project({ action: 'update', projectId, settings: { maxWorkers: 1 } }, workspace)
   assert.equal(partial.ok, true)
   assert.deepEqual(partial.data.project.settings, { isolateWorktrees: true, maxWorkers: 1 })
+
+  // create 也接受白名单 settings（UI/agent 同一校验入口）；质量阈值包含置信度键。
+  const createdWithSettings = await handlers.project({
+    action: 'create',
+    name: '带配置项目',
+    settings: {
+      isolateWorktrees: true,
+      mergeQueue: true,
+      qualityGate: true,
+      integrationChecks: ['if [ -f scripts/verify-project.mjs ]; then node scripts/verify-project.mjs; fi'],
+      qualityThresholds: { minAutoAcceptanceConfidence: 0.9 },
+    },
+  }, workspace)
+  assert.equal(createdWithSettings.ok, true)
+  assert.equal(createdWithSettings.data.project.settings.mergeQueue, true)
+  assert.equal(createdWithSettings.data.project.settings.qualityThresholds.minAutoAcceptanceConfidence, 0.9)
+
+  const createdBadSettings = await handlers.project({ action: 'create', name: '坏配置', settings: { sandbox: 'copy' } }, workspace)
+  assert.equal(createdBadSettings.code, 'invalid-arguments')
 })
 
 test('P6-17 orch_plan：提交后调用计划审批员，结果合并进响应；审批员缺席时保持原样', async () => {
@@ -396,4 +415,33 @@ test('P6-17 orch_plan：提交后调用计划审批员，结果合并进响应�
   const legacyResult = await legacy.plan({ projectId: 'p1', nodes: [] }, workspace)
   assert.equal(legacyResult.ok, true)
   assert.equal('approval' in legacyResult.data, false)
+})
+
+test('orch_plan 返回里带 missing-checks 提示：规划代理当次就能补 checks，不必等审批驳回', async () => {
+  const store = createStore(fakeDomain())
+  const workspace = { cwd: '/tmp/plan-checks-hint' }
+  await store.openProject({ id: 'p1', name: '演示', cwd: workspace.cwd, status: 'planning', planVersion: 0, settings: {} })
+  const planService = {
+    async submitPlan({ projectId }) {
+      return {
+        ok: true,
+        planVersion: 1,
+        status: 'awaiting-approval',
+        gateNodeId: 'sys:plan-approval-v1',
+        summary: { planVersion: 1, nodeCount: 2, planNodeCount: 2 },
+        warnings: [
+          { rule: 'V25', code: 'missing-checks', message: 'x', details: { nodeId: 't-auth' } },
+          { rule: 'V25', code: 'missing-checks', message: 'y', details: { nodeId: 't-init' } },
+        ],
+        next: '等待审批「计划审批 v1」',
+        project: store.getProject(projectId),
+      }
+    },
+  }
+  const handlers = makeToolHandlers({ store, planService })
+  const result = await handlers.plan({ projectId: 'p1', nodes: [] }, workspace)
+  assert.equal(result.ok, true)
+  assert.match(result.data.next, /2 个叶子的 acceptance 有命令但 checks 为空/)
+  assert.match(result.data.next, /t-auth/)
+  assert.match(result.data.next, /重新提交/)
 })

@@ -1,10 +1,11 @@
 /**
- * DX 调试 API 工厂（P1 Task 7，spec §11.16 / §11.18 的 0.5.0 子集）。
+ * DX 调试 API 工厂（P1 Task 7，spec §11.16 / §11.18；协议版本从 0.1.0 起）。
  *
  * 产物挂到 `window.orchestratorUI`——唯一的 window 调试入口（P1 收尾已删除
  * `__orchP1`/`__orchP0`/`__orchU5` 旧别名）。
- * `client.js` 里有逐字内联副本（浏览器模块加载器拿不到相对 import），
- * `test/ax-contract.test.js` 做防漂移比对 + 行为测试。
+ * `client.js` 是构建产物：构建时本模块去掉 `export` 内联进产物
+ * （manifest `{ "shared": "dx" }`）；`test/ax-contract.test.js` 做行为测试，
+ * `test/client-build.test.js` 校验产物最新。
  *
  * 约定：
  *   - 只暴露只读快照与明确动作，不返回完整会话 id（节点会话只给 id / 前缀由 UI 处理）；
@@ -13,12 +14,12 @@
  */
 
 /** DX 契约版本（与 spec §11.16 的 `window.orchestratorUI` 版本对齐）。 */
-export const ORCHESTRATOR_UI_VERSION = '0.5.0'
+export const ORCHESTRATOR_UI_VERSION = '0.1.0'
 
 /** 六态名（画布视觉档位之外的 host 状态全集，调试时对照用）。 */
 export const DX_STATES = Object.freeze([
   'draft', 'ready', 'running', 'awaiting-human', 'blocked', 'done', 'failed', 'cancelled', 'stale',
-  // P3-02 执行状态：追加在尾部，保持既有 0.5.0 前缀不变。
+  // P3-02 执行状态：追加在尾部，保持既有 0.1.0 前缀不变。
   'queued', 'verifying',
 ])
 
@@ -106,7 +107,7 @@ export function remindersOf(nodes) {
 }
 
 /**
- * 构造 `window.orchestratorUI`（0.5.0）。
+ * 构造 `window.orchestratorUI`（协议 0.1.0）。
  *
  * 依赖集合（全部可选，缺席时 API 仍保持稳定形状）：
  *   - 读：`state()` / `panel()` / `surface()` / `selected()` / `view()` / `nodes()` / `nodeState(id)` / `measure()`

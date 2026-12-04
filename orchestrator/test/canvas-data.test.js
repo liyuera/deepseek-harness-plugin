@@ -2,7 +2,7 @@
  * 画布数据适配测试（P1 Task 6b）。
  *
  * `adaptCanvasNodes` 把 host `state` 的 nodes/edges 映射成原型 v0.4 画布消费的节点形状；
- * `client.js` 里有一份逐字内联副本（漂移由 `client-drift.test.js` 守）。
+ * `client.js` 是构建产物，构建时内联（漂移由 `client-drift.test.js` 守）。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -14,6 +14,7 @@ import {
   canvasProjectSummary,
   canvasStatusOf,
   canvasStatusText,
+  approvingGateIdOf,
 } from '../src/shared/canvas-data.js'
 
 /** host `NODE_SCHEMA.parse().value` 形状的最小节点。 */
@@ -229,4 +230,43 @@ test('canvasProjectSummary：已取消节点不算未完成叶子、也不算待
   assert.equal(summary.leaves, 2, '叶子只有 leaf-done 与 gate-new（取消的 gate-old 不计）')
   assert.equal(summary.done, 2)
   assert.equal(summary.gates, 0)
+})
+
+test('approvingGateIdOf：只有「审批中 + 整数版本」才换算成计划门禁 id', () => {
+  assert.equal(approvingGateIdOf({ inFlight: true, planVersion: 3 }), 'sys:plan-approval-v3')
+  assert.equal(approvingGateIdOf({ inFlight: true, planVersion: 0 }), 'sys:plan-approval-v0')
+  assert.equal(approvingGateIdOf({ inFlight: false, planVersion: 3 }), null)
+  assert.equal(approvingGateIdOf({ inFlight: true, planVersion: null }), null)
+  assert.equal(approvingGateIdOf({ inFlight: true }), null)
+  assert.equal(approvingGateIdOf(null), null)
+  assert.equal(approvingGateIdOf(undefined), null)
+})
+
+test('adaptCanvasNodes：审批中的门禁对外是「自动审批中」，别的 awaiting-human 仍是待人工', () => {
+  const nodes = [
+    hostNode({ id: 'root', kind: 'project', status: 'draft' }),
+    hostNode({ id: 'sys:plan-approval-v2', parentId: 'root', kind: 'gate', status: 'awaiting-human', system: true, executor: 'agent' }),
+    hostNode({ id: 'human-gate', parentId: 'root', kind: 'gate', status: 'awaiting-human', system: false, order: 1 }),
+  ]
+  const adapted = adaptCanvasNodes({
+    nodes,
+    edges: [],
+    approval: { inFlight: true, planVersion: 2, sessionId: 'child-9', startedAt: 1 },
+  })
+  const reviewing = adapted.find((node) => node.id === 'sys:plan-approval-v2')
+  assert.equal(reviewing.approving, true)
+  assert.equal(reviewing.hostStatus, 'approving')
+  assert.equal(reviewing.statusText, '自动审批中')
+  // 视觉档位仍是 stale（审批中和待人工都不算执行中），靠 approving 标记区分。
+  assert.equal(reviewing.status, 'stale')
+  const waiting = adapted.find((node) => node.id === 'human-gate')
+  assert.equal(waiting.approving, undefined)
+  assert.equal(waiting.hostStatus, 'awaiting-human')
+  assert.equal(waiting.statusText, '待人工')
+
+  // 没有在审（或版本不匹配）时回到普通 awaiting-human。
+  const idle = adaptCanvasNodes({ nodes, edges: [], approval: { inFlight: false } })
+  assert.equal(idle.find((node) => node.id === 'sys:plan-approval-v2').hostStatus, 'awaiting-human')
+  const otherVersion = adaptCanvasNodes({ nodes, edges: [], approval: { inFlight: true, planVersion: 7 } })
+  assert.equal(otherVersion.find((node) => node.id === 'sys:plan-approval-v2').hostStatus, 'awaiting-human')
 })

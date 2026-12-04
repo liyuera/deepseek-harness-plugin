@@ -17,7 +17,7 @@ test('plan prompt：内联 schema 速查，不要求阅读插件源码，且不�
     'consumes',
     '至少 1 条 acceptance',
     'requirementIds',
-    '不要读编排台插件源码',
+    '不要读 Lattice 插件源码',
     '复用既有根 id 与既有任务 id',
   ]) {
     assert.ok(prompt.includes(needle), `缺少 schema 提示：${needle}`)
@@ -143,14 +143,68 @@ test('buildPlanApprovalPrompt：包含审批关注点、计划摘要数据块与
   for (const needle of ['计划审批员', '需求覆盖', '写范围', '验收', '风险', '"approved"', 'JSON']) {
     assert.ok(text.includes(needle), `缺少提示：${needle}`)
   }
-  assert.ok(text.includes('"scopeUnion"'), '计划摘要应作为数据块')
+  assert.ok(text.includes('"checksCoverage"'), '计划摘要应作为数据块')
   assert.equal(text.includes('v0.5'), false, '审批提示词也不应出现内部 schema 版本号')
   assert.ok(text.includes('演示'))
 })
 
 test('buildPlanApprovalPrompt：缺字段/空计划时降级不抛错', () => {
   const { text } = buildPlanApprovalPrompt({ project: null, summary: null, nodes: null })
-  assert.ok(text.includes('规则') || text.includes('审批关注点'))
+  assert.ok(text.includes('计划审批员') && text.includes('只回答这 3 个问题'), '降级时仍要是可回答的判断题')
   assert.ok(text.includes('-BEGIN'))
   assert.ok(text.includes('-END'))
+})
+
+test('plan prompt：必须教规划代理写 checks（引擎执行的验收），而不只是 acceptance 文案', () => {
+  const prompt = buildPlanDraftPrompt(project, '加搜索与标签过滤')
+  for (const needle of [
+    'checks 才是引擎执行的验收',
+    '每个写盘叶子至少 1 条 checks',
+    'expectExit',
+    'type:"glob"',
+    'acceptance 里出现的命令必须同时登记成 checks',
+    'acceptance 里的命令都已登记为 checks',
+    'missing-checks',
+  ]) {
+    assert.ok(prompt.includes(needle), `规划 prompt 缺 checks 指引：${needle}`)
+  }
+})
+
+test('审批 prompt：给审批员每节点 checks 数与全计划覆盖，才能判断「有没有机器验收」', () => {
+  const { text } = buildPlanApprovalPrompt({
+    project,
+    summary: { planVersion: 2, nodeCount: 3, checks: [], safeguards: { leaves: 3, leavesWithChecks: 0, leafChecks: 0 } },
+    nodes: [
+      { id: 't-a', kind: 'task', name: 'A', scope: ['src/a.js'], acceptance: ['ok'], checks: [] },
+      { id: 't-b', kind: 'task', name: 'B', scope: ['src/b.js'], acceptance: ['ok'], checks: [{ id: 'c1', type: 'cmd', cmd: 'node --test' }] },
+    ],
+  })
+  assert.ok(text.includes('机器验收'), '审批要点缺「机器验收」')
+  assert.ok(text.includes('checksCoverage'), '数据块缺 checks 覆盖统计')
+  // 节点表是紧凑行：[id, 标题, 写盘路径数, checks 数, 首条验收]
+  assert.match(text, /\["t-a","A",1,0,/, 't-a 的 checks 数必须是 0')
+  assert.match(text, /\["t-b","B",1,1,/, 't-b 的 checks 数必须是 1')
+  assert.ok(text.includes('缺 checks：t-a'), '缺 checks 的叶子要直接点名')
+})
+
+test('审批 prompt：限时判断题——禁止穷举并压到一屏内，避免 180s 推理超时', () => {
+  const nodes = Array.from({ length: 150 }, (_, index) => ({
+    id: `t-${String(index)}`,
+    kind: 'task',
+    parentId: 'root',
+    name: `任务 ${String(index)} ${'x'.repeat(80)}`,
+    scope: ['src/a.js'],
+    checks: [{ id: 'c1', type: 'cmd', cmd: 'node --test' }],
+    acceptance: ['y'.repeat(300)],
+  }))
+  const { text } = buildPlanApprovalPrompt({
+    project,
+    summary: { planVersion: 1, nodeCount: 151, leafCount: 150, firstWave: [], tokenEstimate: 9, attemptsEstimate: 9 },
+    nodes,
+  })
+  for (const needle of ['禁止穷举', '不要罗列计划里「没有」的东西', '只回答这 3 个问题', '60 秒', '直接采信']) {
+    assert.ok(text.includes(needle), `审批 prompt 缺限时/反穷举约束：${needle}`)
+  }
+  assert.ok(text.length <= 14000, `审批 prompt 必须有字节预算（实际 ${String(text.length)}）`)
+  assert.ok(text.includes('只列前'), '节点表被截断时必须说明，否则审批员会以为计划只有这么多节点')
 })

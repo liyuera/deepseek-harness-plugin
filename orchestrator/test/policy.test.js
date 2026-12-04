@@ -130,3 +130,20 @@ test('空容器/孤儿 → reject（P-02）', () => {
   assert.equal(result.verdict, 'reject')
   assert.ok(result.reasons.some((reason) => reason.startsWith('P-02')))
 })
+
+test('classifyRisk：设计令牌（design token）不算安全风险；同节点同标签不重复', () => {
+  const design = classifyRisk({
+    nodes: [leaf({ name: '实现设计令牌与共用 UI 组件', intent: '落地 spacing/color design tokens' })],
+  })
+  assert.deepEqual(design.tags, [])
+  assert.equal(design.class, 'low')
+
+  // 真认证令牌仍然命中。
+  const auth = classifyRisk({ nodes: [leaf({ name: '实现访问令牌校验' })] })
+  assert.ok(auth.tags.includes('security'))
+
+  // 同一节点同一标签只记一条（文本命中 + kind 命中不再重复）。
+  const dup = classifyRisk({ nodes: [leaf({ id: 't-init', kind: 'migration', name: '编写数据库迁移' })] })
+  const migrationReasons = dup.reasons.filter((item) => item.tag === 'data-migration' && item.nodeId === 't-init')
+  assert.equal(migrationReasons.length, 1)
+})

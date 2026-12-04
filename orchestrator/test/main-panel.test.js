@@ -222,9 +222,9 @@ test('register smoke: main key=orchestrator + sidebar.panellist row, no footer a
 
   const row = registrations.find(entry => entry.name === 'sidebar.panellist')
   assert.equal(row.options.id, 'orchestrator')
-  assert.equal(row.options.order, 11, '编排台行必须紧跟「自动化任务」（schedules，order 10）')
+  assert.equal(row.options.order, 11, 'Lattice 行必须紧跟「自动化任务」（schedules，order 10）')
   const label = typeof row.options.label === 'function' ? row.options.label() : row.options.label
-  assert.equal(label, '编排台')
+  assert.equal(label, 'Lattice')
   assert.equal(typeof row.component, 'function', 'sidebar.panellist 注册的组件是行图标')
 
   assert.equal(registrations.some(entry => entry.name === 'shell.overlay'), false, '不得再注册全屏覆盖层')
@@ -355,7 +355,7 @@ test('shared contract constants match the shell panel mechanism', () => {
   assert.equal(PANEL_KEY, 'orchestrator')
   assert.equal(PANEL_ROW.id, PANEL_KEY, '侧栏行 id 必须与 main key 同名（shell 按 id 选面板）')
   assert.equal(PANEL_ROW.order, 11)
-  assert.equal(PANEL_ROW.label, '编排台')
+  assert.equal(PANEL_ROW.label, 'Lattice')
   assert.equal(Object.isFrozen(PANEL_ROW), true, 'PANEL_ROW 必须冻结，避免被就地改写')
 })
 

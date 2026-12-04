@@ -18,8 +18,11 @@ const isRecord = (value) => value !== null && typeof value === 'object' && !Arra
 const nonEmpty = (value) => typeof value === 'string' && value.trim() !== ''
 
 export const POLICY_ID = 'orchestrator-policy'
-/** 规则集版本：改规则/阈值必须 bump，旧 decision 会因版本不一致被要求重审。 */
-export const POLICY_VERSION = 1
+/**
+ * 规则集版本：改规则/阈值必须 bump，旧 decision 会因版本不一致被要求重审。
+ * 从 0.1.0 起（与插件版本同起点）；比较用严格相等，不要求整数。
+ */
+export const POLICY_VERSION = '0.1.0'
 
 export const RISK_CLASSES = Object.freeze(['low', 'medium', 'high', 'critical'])
 const RISK_ORDER = Object.freeze({ low: 0, medium: 1, high: 2, critical: 3 })
@@ -30,31 +33,52 @@ const BANNED_SCOPE = [/^\.git(?:\/|$)/, /^\.dsh(?:\/|$)/, /^node_modules(?:\/|$)
 /** 需要写范围的非只读叶子 kind（task 必须声明写范围；review/gate 等只读节点除外）。 */
 const WRITING_LEAF_KINDS = new Set(['task', 'bugfix', 'refactor', 'integration', 'migration', 'deploy', 'page', 'component', 'api', 'style', 'data'])
 
-/** 风险标签库：按命中文本升级风险等级。 */
+/**
+ * 风险标签库：按命中文本升级风险等级。
+ *
+ * 每个标签除了「怎么命中」还带「命中意味着什么」（`why`）和「人工该核验什么」（`verify`）：
+ * 审批人看到的不能只是任务名 + 关键词，否则等于让模型替人做判断。`verify` 是通用的核验清单，
+ * 不针对具体项目。
+ */
 export const RISK_TAG_RULES = Object.freeze([
   {
     tag: 'secrets', level: 'critical',
     pattern: /(?:^|[^a-z])(?:private[ _-]?key|api[ _-]?key|\.env(?:\b|$)|secret[ _-]?key|credential file)(?:[^a-z]|$)|密钥|私钥|凭证文件/i,
+    why: '会接触密钥/凭证：一旦被写入代码、日志或提交历史，泄露不可撤回，只能轮换。',
+    verify: ['确认密钥来自环境变量/密钥管理，不落库、不进日志', '确认 .env / 私钥路径不在写范围内'],
   },
   {
     tag: 'security', level: 'high',
     pattern: /\bauth(?:entication|orization)?\b|\boauth\b|\bjwt\b|\btoken\b|\bsecret\b|\bpassword\b|\bcredential\b|\bcrypto\b|\bencrypt|认证|鉴权|授权|令牌|密码|加密|解密|凭证/i,
+    // 「设计令牌 / design token」是前端设计变量，误判会把纯 UI 任务标成安全风险，
+    // 人工审批时看到假阳性反而更难判断。
+    negate: /设计令牌|设计变量|design[ _-]?tokens?|spacing[ _-]?tokens?/i,
+    why: '会改认证/鉴权/会话逻辑：配错通常是「全站登不上」或「越权访问」，且上线后才发现。',
+    verify: ['确认有未登录 401 / 越权 403 / 登录退出的可执行用例', '确认密码、令牌不写日志、不进响应'],
   },
   {
     tag: 'data-migration', level: 'high',
     pattern: /\bmigrat(?:e|ion|ing)\b|\bbackfill\b|\bschema[ _-]?(?:upgrade|change)\b|迁移|回填|数据升级/i,
+    why: '会改表结构或批量改数据：脚本不幂等或失败中断时，数据可能处于半迁移状态，回滚成本最高。',
+    verify: ['确认迁移脚本幂等、可重复执行', '确认失败能回滚或有备份/校验命令'],
   },
   {
     tag: 'destructive', level: 'high',
     pattern: /\b(?:delete|drop|truncate|purge|wipe|destroy)\b|\brm[ _-]?rf\b|删除|清空|销毁|截断/i,
+    why: '包含删除/清空一类不可逆操作：误执行（缺 where、路径算错）会直接丢数据。',
+    verify: ['确认删除有精确条件或白名单，不是整表/整目录', '确认有 dry-run、备份或事务保护'],
   },
   {
     tag: 'external-side-effect', level: 'high',
     pattern: /\b(?:deploy|publish|release|webhook|payment|stripe|email|sms|notify)\b|部署|发布|上线|支付|邮件|短信/i,
+    why: '会触发部署/发布/支付/通知等对外动作：失败不是回滚一行代码，而是已经作用到真实环境或用户。',
+    verify: ['确认先在本地/测试环境执行，不直连生产', '确认失败可重试、有回滚或确认步骤'],
   },
   {
     tag: 'permission', level: 'high',
     pattern: /\b(?:permission|rbac|acl|role[ _-]?based)\b|权限|角色/i,
+    why: '会改权限/角色模型：配错要么越权（安全事故），要么正常用户被挡在门外。',
+    verify: ['确认每种角色都有允许/禁止两条路径的用例', '确认权限变更可回滚（默认拒绝优于默认放行）'],
   },
 ])
 
@@ -372,7 +396,12 @@ export function classifyRisk({ nodes = [], extraText = [] } = {}) {
   const tags = new Set()
   const reasons = []
   let level = 'low'
+  // 同一节点 + 同一标签只记一次（文本命中与 kind/cat 命中会给同一条任务重复加噪）。
+  const seen = new Set()
   const bump = (tag, nodeId, matched, ruleLevel) => {
+    const key = `${tag}|${nodeId ?? ''}`
+    if (seen.has(key)) return
+    seen.add(key)
     tags.add(tag)
     if (RISK_ORDER[ruleLevel] > RISK_ORDER[level]) level = ruleLevel
     reasons.push({ tag, nodeId, match: String(matched).slice(0, 80), level: ruleLevel })
@@ -385,7 +414,7 @@ export function classifyRisk({ nodes = [], extraText = [] } = {}) {
       ...(Array.isArray(node.checks) ? node.checks.map((check) => `${check?.command ?? ''} ${check?.cmd ?? ''}`) : []),
     ].filter(nonEmpty)
     for (const entry of RISK_TAG_RULES) {
-      const match = texts.find((text) => entry.pattern.test(text))
+      const match = texts.find((text) => entry.pattern.test(text) && !(entry.negate !== undefined && entry.negate.test(text)))
       if (match !== undefined) bump(entry.tag, node.id, match, entry.level)
     }
     if (node.kind === 'deploy') bump('external-side-effect', node.id, 'kind=deploy', 'high')

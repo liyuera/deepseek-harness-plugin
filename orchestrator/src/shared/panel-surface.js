@@ -8,10 +8,9 @@
  *   - 「返回对话」/Esc 顶层 → `ctx.layout.selectPanel(null)` 回 conversation 面板，
  *     编排台主面板卸载（= 对话体 unmount → PanelChatBody cleanup release 会话）。
  *
- * 这份模块是上面契约的可测试副本；`orchestrator/client.js` 跑在 DSH 浏览器模块加载器里，
- * 拿不到仓库相对 import，所以常量与 `returnToConversation` 在 client 里有一份内联副本：
- * `orchestrator/test/main-panel.test.js` 用 Node stub ctx 跑 `apply` 做注册 smoke，
- * 并归一化空白后比对 `returnToConversation` 防漂移。改契约时两处必须同步。
+ * `orchestrator/client.js` 是构建产物：构建时本模块去掉 `export` 内联进产物
+ * （manifest `{ "shared": "panel-surface" }`），常量与 `returnToConversation` 不再手抄。
+ * `orchestrator/test/main-panel.test.js` 用 Node stub ctx 跑 `apply` 做注册 smoke。
  */
 
 /** 主面板根容器的 `data-surface`，也是 `window.orchestratorUI.state().surface` 的值。 */
@@ -24,7 +23,7 @@ export const PANEL_KEY = 'orchestrator'
 export const PANEL_ROW = Object.freeze({
   id: PANEL_KEY,
   order: 11,
-  label: '编排台',
+  label: 'Lattice',
 })
 
 /**

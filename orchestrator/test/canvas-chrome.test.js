@@ -9,7 +9,7 @@
  *   - 项目卡：`line3` 四个 `tbtn` 与原型一致，且暂停/停止**不是** disabled（点击给 overlay-notice）；
  *   - topbar：原型 5 个工具按钮顺序一致，「刷新」是唯一追加的 P1 按钮；
  *   - 快捷键浮层 / 右键菜单 / overlay-notice：原型标记原样搬入；
- *   - 卡片 class / data-* / 动作行可见性：`canvasCardPresentation` 纯函数（client 有逐字内联副本）；
+ *   - 卡片 class / data-* / 动作行可见性：`canvasCardPresentation` 纯函数（构建时内联）；
  *   - 叶子指标：`canvasLeafMetricItems` 的顺序与「尝试」warn 档。
  */
 import test from 'node:test'

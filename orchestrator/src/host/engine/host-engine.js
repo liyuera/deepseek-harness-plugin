@@ -37,7 +37,7 @@ const inertSignal = () => new AbortController().signal
  * @param {(cwd: string) => Promise<{ok: boolean, sessionId?: string, code?: string}>} deps.ensureDriver
  * @param {() => number} [deps.now]
  * @param {number} [deps.tickMs]
- * @param {number} [deps.capacity] 运行时 maxActiveSubagents（传给 scheduler 做容量上限）
+ * @param {number|(() => number)} [deps.capacity] 运行时 maxActiveSubagents（数字或每次 tick 求值的函数；传给 scheduler 做容量上限）
  * @param {object} [deps.isolation] 隔离工作区服务（默认 `createWorkspaceIsolation()`；测试可注入）
  * @param {{record: Function}} [deps.audit] 审计日志（审批结论等，可选）
  * @param {object} [deps.turnPortOptions] 传给 createSessionTurnPort（pollIntervalMs/timeoutMs，测试用）
@@ -74,6 +74,18 @@ export function createHostEngine({
     }
   }
   const liveSession = (sessionId) => agentOf(sessionId) !== undefined
+
+  /**
+   * A driver is only usable for a project when its session cwd matches the
+   * project workspace. Sessions without a cwd header keep the legacy behavior
+   * (unknown, not provably wrong); a *known* mismatch must never be reused —
+   * that is how web-project nodes were once executed in the sibling repo.
+   */
+  const driverFitsProject = (agent, project) => {
+    const cwd = typeof agent?.session?.header?.cwd === 'string' ? agent.session.header.cwd : ''
+    if (cwd === '') return true
+    return typeof project?.cwd === 'string' && project.cwd !== '' && cwd === project.cwd
+  }
 
   const turnPort = createSessionTurnPort({ store, agents, subagents, now, ...(turnPortOptions ?? {}) })
 
@@ -121,7 +133,14 @@ export function createHostEngine({
       }
       const result = await openSession({ driverSessionId, projectId, nodeId, ...(typeof cwd === 'string' && cwd !== '' ? { cwd } : {}) })
       if (result === null || result === undefined || result.ok !== true) return result ?? { ok: false, code: 'session-unavailable' }
-      return { ok: true, sessionId: result.data.childSessionId, created: result.data.created === true }
+      return {
+        ok: true,
+        sessionId: result.data.childSessionId,
+        created: result.data.created === true,
+        // 节点对话绑定要用：会话的父（driver）与 sandbox pin 状态。
+        parentSessionId: typeof result.data.parentSessionId === 'string' ? result.data.parentSessionId : driverSessionId,
+        sandboxPinned: typeof result.data.sandboxPinned === 'boolean' ? result.data.sandboxPinned : null,
+      }
     },
     sendTurn: turnPort.sendTurn,
   })
@@ -156,7 +175,7 @@ export function createHostEngine({
       try {
         await subagents.sendMessage(sender, sessionId, [{
           type: 'text',
-          text: '[编排台自检] 请报告当前进度/阻塞；无响应会升级人工处理。',
+          text: '[Lattice 自检] 请报告当前进度/阻塞；无响应会升级人工处理。',
         }], { signal: inertSignal() })
       } catch {
         // 自检 ping 失败不改变 stalled 判定
@@ -180,8 +199,21 @@ export function createHostEngine({
       now: timestamp(),
     }
   }
+  /** 宿主并发上限：支持数字或 volatile 配置读取函数；读不到时按「无容量信息」处理。 */
+  const capacityOf = () => {
+    try {
+      const value = typeof capacity === 'function' ? capacity() : capacity
+      return Number.isInteger(value) && value > 0 ? value : undefined
+    } catch {
+      return undefined
+    }
+  }
   const schedulerOf = (projectId) => createScheduler({
-    loadState: () => ({ ...tickStateOf(projectId), ...(Number.isInteger(capacity) ? { capacity } : {}) }),
+    loadState: () => {
+      const state = tickStateOf(projectId)
+      const limits = capacityOf()
+      return Number.isInteger(limits) ? { ...state, capacity: limits } : state
+    },
     transition: (nodeId, change) => store.transition(projectId, nodeId, change),
   })
 
@@ -316,8 +348,13 @@ export function createHostEngine({
   async function withDriver({ projectId, sessionId }, action) {
     const project = store.getProject(projectId)
     if (project === undefined) return { ok: false, code: 'unknown-project' }
-    let driver = sessionId
-    if (!liveSession(driver)) {
+    // The UI passes its on-screen conversation; only accept it when it belongs
+    // to this project's workspace. Otherwise resolve/create a driver in the
+    // project cwd — never let one project run inside another project's repo.
+    let driver = ''
+    const caller = liveSession(sessionId) ? agentOf(sessionId) : undefined
+    if (caller !== undefined && driverFitsProject(caller, project)) driver = sessionId
+    if (driver === '') {
       const ensured = await ensureDriver(project.cwd)
       if (ensured === null || ensured === undefined || ensured.ok !== true) {
         return { ok: false, code: 'driver-unavailable' }
@@ -350,8 +387,12 @@ export function createHostEngine({
       if (project.status !== 'running' || !(Number.isInteger(project.approvedPlanVersion) && project.approvedPlanVersion > 0)) {
         continue
       }
-      let driver = isRecord(project.driverLease) ? project.driverLease.sessionId : ''
-      if (!liveSession(driver)) {
+      let driver = ''
+      const leased = isRecord(project.driverLease) ? agentOf(project.driverLease.sessionId) : undefined
+      if (leased !== undefined && driverFitsProject(leased, project)) {
+        driver = project.driverLease.sessionId
+      }
+      if (driver === '') {
         const ensured = await ensureDriver(project.cwd)
         if (ensured === null || ensured === undefined || ensured.ok !== true) {
           results.push({ projectId: project.id, ok: false, code: 'driver-unavailable' })

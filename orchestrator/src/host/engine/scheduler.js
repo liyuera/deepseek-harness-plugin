@@ -20,8 +20,10 @@
  */
 import { globToRegExp } from './glob.js'
 
-/** spec §5.7：maxWorkers 默认 3，且上限 3。 */
+/** 未配置时的默认并发（保持历史行为 3）；项目可配到 MAX_WORKERS，实际还受宿主 maxActiveSubagents 限制。 */
 export const DEFAULT_MAX_WORKERS = 3
+/** maxWorkers 配置上限（UI 默认 10；调度仍会被 capacity-2 截断）。 */
+export const MAX_WORKERS = 100
 /** 占用调度容量的状态（§8.2：容量按 queued+running 计数，verifying 同样占名额）。 */
 export const ACTIVE_STATUSES = Object.freeze(['queued', 'running', 'verifying'])
 /** 叶子 kind（容器不派发）。 */
@@ -257,11 +259,13 @@ function gateOf(project, driver, now) {
 
 function resolveSlots(project, capacity) {
   const configuredRaw = isRecord(project) && isRecord(project.settings) ? project.settings.maxWorkers : undefined
-  const configured = Number.isInteger(configuredRaw) && configuredRaw > 0 ? configuredRaw : DEFAULT_MAX_WORKERS
-  const base = Math.min(DEFAULT_MAX_WORKERS, configured)
-  if (!(Number.isInteger(capacity) && capacity > 0)) return base
-  // spec §8.2：容量 = min(设置值, maxActiveSubagents - 2)，至少留 2 个名额给其它会话。
-  return Math.max(0, Math.min(base, capacity - 2))
+  const configured = Number.isInteger(configuredRaw) && configuredRaw > 0
+    ? Math.min(MAX_WORKERS, configuredRaw)
+    : DEFAULT_MAX_WORKERS
+  // 项目设置是「上限」；没有宿主容量信息时直接用它（旧行为），有容量再与
+  // maxActiveSubagents-2 取小，给其它会话至少留 2 个名额。
+  if (!(Number.isInteger(capacity) && capacity > 0)) return configured
+  return Math.max(0, Math.min(configured, capacity - 2))
 }
 
 function dependencyIssue(node, byId, edges) {
