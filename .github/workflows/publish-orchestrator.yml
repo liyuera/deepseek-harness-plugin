@@ -1,20 +1,14 @@
 # Publish @liyuera/dsh-orchestrator to npm with Trusted Publishing (OIDC).
 #
-# Bootstrap note: npm does not allow a Trusted Publisher to be configured for a
-# package that does not exist yet, so the *first* release (0.1.0) must be
-# published manually:
-#   cd orchestrator && npm login && npm publish --access public
-# Once 0.1.0 exists, add the trusted publisher on npmjs.com:
-#   Package Settings -> Trusted Publisher -> GitHub Actions
-#     Organization/user:  liyuera
-#     Repository:         deepseek-harness-plugin
-#     Workflow filename:  publish-orchestrator.yml
-#     Allowed actions:    npm publish
-# Then set Publishing access to "Require 2FA or trusted publisher, disallow
-# tokens" so long-lived tokens cannot publish this package.
+# Trusted publisher (already configured on npmjs.com, status: Valid):
+#   GitHub Actions · liyuera/deepseek-harness-plugin · publish-orchestrator.yml
+#   allowed actions: npm publish
+#   Publishing access: require 2FA and disallow bypass-2FA tokens.
+# Nothing needs an NPM_TOKEN secret.
 #
 # Release flow: bump orchestrator/package.json, commit, push, then push a tag
-# named `orchestrator-v<version>`. Nothing needs an NPM_TOKEN secret.
+# named `orchestrator-v<version>`. npm then runs an automated review; the new
+# version shows as "Validating" for a few minutes before it becomes latest.
 name: Publish orchestrator
 
 on:

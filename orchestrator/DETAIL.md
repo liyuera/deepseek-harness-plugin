@@ -195,19 +195,19 @@ P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approva
 | 策略规则集 | `0.1.0` | `src/host/engine/policy.js` 的 `POLICY_VERSION`，写进每条决策；改规则/阈值必须 bump |
 | 存储域格式 | `6` | `DOMAIN_VERSION`：DSH `DomainSpec.version` 要求**非负整数且单调**（compatibleVersions 必须小于当前值），不能重置，否则现有 `orchestrator.json`（`unit.version=6`）会 version-mismatch 打不开 |
 
-发布流程：
+发布流程（Trusted Publisher 已配置并在 0.1.1 上验证通过，状态 Valid）：
 
 1. `npm test` 全绿、`npm run check:client` 通过（CI 也会跑这两步）；
-2. 改 `orchestrator/package.json` 的 `version` 并提交；
-3. 打 tag `orchestrator-v<version>` 推到 GitHub → [`.github/workflows/publish-orchestrator.yml`](../.github/workflows/publish-orchestrator.yml) 自动 `npm publish`（OIDC Trusted Publishing，不需要 `NPM_TOKEN`）。
+2. 改 `orchestrator/package.json` 的 `version` 并提交/推送；
+3. 打 tag `orchestrator-v<version>` 推到 GitHub → [`.github/workflows/publish-orchestrator.yml`](../.github/workflows/publish-orchestrator.yml) 用 OIDC 发布，不需要任何 `NPM_TOKEN`。
 
-**首次发布要手动初始化**（npm 不允许给还不存在的包配置 Trusted Publisher）：
+npm 侧还有一道**自动安全审查**：`npm publish` 返回成功后，新版本会在包页面显示
+「Validating」几分钟（最长约 5 分钟），审查通过后自动成为 `latest`，不需要人工点批准。
 
-```sh
-cd orchestrator
-npm login
-npm publish --access public   # 0.1.0
-```
+包设置（npmjs.com → 包 → Settings）现状：
 
-然后在 npmjs.com 该包 Settings → Trusted Publisher 绑定 `liyuera/deepseek-harness-plugin` +
-`publish-orchestrator.yml`，并把 Publishing access 设为「Require 2FA or trusted publisher」。
+- Trusted Publisher：`liyuera/deepseek-harness-plugin` + `publish-orchestrator.yml`，允许 `npm publish`
+- Publishing access：Require 2FA and disallow bypass-2FA tokens
+
+只有**给还不存在的包**做首次引导时，才需要手动 `npm publish`（npm 不允许给不存在的包配置
+Trusted Publisher）；本包已于 0.1.0 完成引导。
