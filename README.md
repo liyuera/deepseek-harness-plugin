@@ -35,7 +35,7 @@ dsh plugin --profile desktop add link:/绝对路径/deepseek-harness-plugin/chro
 
 `desktop` 是桌面应用独占的 profile；源码启动的 `pnpm dsh web` 用 `web`。装完**退出重开**——宿主半边只在启动时加载，浏览器硬刷新只换得到 `lib/client.js`。
 
-七个包的 npm 名：`@liyuera/dsh-dev-dock`、`@liyuera/dsh-chrome-browser`、`@liyuera/dsh-favorite-prompts`、`@liyuera/dsh-user-ds-balance`、`@liyuera/dsh-wx-mp-tools`、`@liyuera/dsh-code-review`、`@liyuera/dsh-orchestrator`。`orchestrator` 从 **0.1.0** 起走 npm 发布（首发手动初始化，之后打 `orchestrator-v<version>` tag 自动发布，见[该插件 README](orchestrator/README.md#发布)）。
+七个包的 npm 名：`@liyuera/dsh-dev-dock`、`@liyuera/dsh-chrome-browser`、`@liyuera/dsh-favorite-prompts`、`@liyuera/dsh-user-ds-balance`、`@liyuera/dsh-wx-mp-tools`、`@liyuera/dsh-code-review`、`@liyuera/dsh-orchestrator`。`orchestrator` 从 **0.1.0** 起走 npm 发布（首发手动初始化，之后打 `orchestrator-v<version>` tag 自动发布，见[发布流程](orchestrator/DETAIL.md#7-版本与发布)）。
 
 `dsh-chrome-browser` 还要在 Chrome 里加载一次配套扩展（扩展随包发布，从 `<dsh 地址>/chrome-browser/extension.zip` 下载解压后「加载已解压的扩展程序」），步骤见[该插件 README](chrome-browser/README.md#2-装配套-chrome-扩展)。
 

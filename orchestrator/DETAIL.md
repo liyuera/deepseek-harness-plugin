@@ -4,6 +4,12 @@
 > `docs/superpowers/specs/2026-11-17-orchestrator-design.md` v0.5.0；验收清单见
 > `docs/superpowers/plans/2026-11-18-orchestrator-p1-acceptance.md`（P1）、`docs/superpowers/plans/2026-11-18-orchestrator-p2-acceptance.md`（P2）、`docs/superpowers/plans/2026-11-19-orchestrator-global-hub-acceptance.md`（P2.5）。
 
+## 0. UI 规范
+
+按钮语义色、hover/active/disabled 规则、弹窗层级与画布控件约束见
+[`docs/superpowers/specs/2026-11-21-orchestrator-ui-button-spec.md`](../docs/superpowers/specs/2026-11-21-orchestrator-ui-button-spec.md)。
+新增按钮必须按该规范选择 `orch-btn-danger/warn/success`（或画布 `.tbtn` 对应色）。
+
 ## 1. 半边与模块
 
 ### 1.1 host（Node）
@@ -179,3 +185,29 @@ P2 已完成：`orch_scan`、`orch_plan`、v0.5 计划校验、`sys:plan-approva
 7. **持久化/恢复**：P5 重载恢复、冷会话 resume、驱动租约；P2 计划数据已落库。
 8. **计划回滚**：P2 提交不是存储事务（校验失败零写入；极端存储失败可能部分写入）；P3 用批量事务/回滚补齐。
 
+
+## 7. 版本与发布
+
+| 层 | 版本 | 位置 / 说明 |
+| --- | --- | --- |
+| 插件包 | `0.1.0` | `package.json`，插件管理与市场显示的就是它 |
+| 界面协议（DX） | `0.1.0` | `src/shared/dx.js` 的 `ORCHESTRATOR_UI_VERSION`，即 `window.orchestratorUI.version` |
+| 策略规则集 | `0.1.0` | `src/host/engine/policy.js` 的 `POLICY_VERSION`，写进每条决策；改规则/阈值必须 bump |
+| 存储域格式 | `6` | `DOMAIN_VERSION`：DSH `DomainSpec.version` 要求**非负整数且单调**（compatibleVersions 必须小于当前值），不能重置，否则现有 `orchestrator.json`（`unit.version=6`）会 version-mismatch 打不开 |
+
+发布流程：
+
+1. `npm test` 全绿、`npm run check:client` 通过（CI 也会跑这两步）；
+2. 改 `orchestrator/package.json` 的 `version` 并提交；
+3. 打 tag `orchestrator-v<version>` 推到 GitHub → [`.github/workflows/publish-orchestrator.yml`](../.github/workflows/publish-orchestrator.yml) 自动 `npm publish`（OIDC Trusted Publishing，不需要 `NPM_TOKEN`）。
+
+**首次发布要手动初始化**（npm 不允许给还不存在的包配置 Trusted Publisher）：
+
+```sh
+cd orchestrator
+npm login
+npm publish --access public   # 0.1.0
+```
+
+然后在 npmjs.com 该包 Settings → Trusted Publisher 绑定 `liyuera/deepseek-harness-plugin` +
+`publish-orchestrator.yml`，并把 Publishing access 设为「Require 2FA or trusted publisher」。

@@ -1224,8 +1224,9 @@ test('P2.15 UI 规范文档存在且覆盖三色与层级', async () => {
   for (const key of ['orch-btn-danger', 'orch-btn-warn', 'orch-btn-success', 'z-index', 'hover', '右对齐']) {
     assert.ok(text.includes(key), `规范文档缺少 ${key}`)
   }
-  const readme = readFileSync(join(root, 'orchestrator', 'README.md'), 'utf8')
-  assert.ok(readme.includes('2026-11-21-orchestrator-ui-button-spec.md'), 'README 应链接 UI 规范')
+  // README 是用户文档（是什么/怎么用/怎么装），开发规范链接放在 DETAIL.md。
+  const detail = readFileSync(join(root, 'orchestrator', 'DETAIL.md'), 'utf8')
+  assert.ok(detail.includes('2026-11-21-orchestrator-ui-button-spec.md'), 'DETAIL.md 应链接 UI 规范')
 })
 
 
