@@ -16,6 +16,7 @@ DeepSeek Harness (dsh) 插件集。每个插件一个目录，目录名即插件
 | [`wx-mp-tools/`](wx-mp-tools/) | `@liyuera/dsh-wx-mp-tools` | 🆕 | 微信小程序控制(dsh-control-wxMpTools):通过微信开发者工具官方 `wechatide` agent CLI 编译刷新模拟器、截图(模型用 `read_image` 看)、console/network 日志、页面数据与元素读取、点击输入导航、执行 JS、预览上传 |
 | [`code-review/`](code-review/) | `@liyuera/dsh-code-review` | 🆕 | AI 生成代码自动审查:主代理改完代码时在后台派只读审查者子代理,按预制维度/检查项/团队规则审本 turn 的 workspace diff,findings（文件/行号/规则 id/严重度)以插件消息回灌开新 turn 让主代理修复,每条链最多 N 轮;`/review` 手动同步审查;v0.4 证据校验/证伪复验/修复策略/抑制,v0.5 跨轮账本与离线评测语料,v0.6 `/review --range`/`--patch` 范围审查+分块+超时自适应+敏感路径强制全量 |
 | [`orchestrator/`](orchestrator/) | `@liyuera/dsh-orchestrator` | 🧪 已移植 · v0.1.0 | 编码长任务编排:「编排台」全局项目总览 + 无限画布(树布局/折叠/小地图/200 节点);节点 = 子智能体,「对话」打开的就是它真正执行过的会话;`orch_scan`/`orch_plan` 计划校验(checks 覆盖/风险分级) → 人工或 agent 审批门禁(高风险双人复核 + 终审兄弟节点) → 执行引擎(隔离工作区/合并队列/质量门禁/证据链与审计) + 失败重试/异常队列;支持 npm 与 `link:` 两种装法 |
+| [`md-composer/`](md-composer/) | `@liyuera/dsh-md-composer` | 🆕 | MD 文档输入框:输入框工具行「MD」格式工具条(15 个动作,走官方 `inputActions` 改写草稿) + 输入框上方实时 MD 预览面板 + 发送后的用户消息卡片 GFM 渲染(标题/嵌套列表/任务/代码块/表格/引用/链接);纯 Client 半边,不替换宿主输入框、不拦键位 |
 
 ## 安装
 
@@ -35,7 +36,7 @@ dsh plugin --profile desktop add link:/绝对路径/deepseek-harness-plugin/chro
 
 `desktop` 是桌面应用独占的 profile；源码启动的 `pnpm dsh web` 用 `web`。装完**退出重开**——宿主半边只在启动时加载，浏览器硬刷新只换得到 `lib/client.js`。
 
-七个包的 npm 名：`@liyuera/dsh-dev-dock`、`@liyuera/dsh-chrome-browser`、`@liyuera/dsh-favorite-prompts`、`@liyuera/dsh-user-ds-balance`、`@liyuera/dsh-wx-mp-tools`、`@liyuera/dsh-code-review`、`@liyuera/dsh-orchestrator`。`orchestrator` 从 **0.1.0** 起走 npm 发布（首发手动初始化，之后打 `orchestrator-v<version>` tag 自动发布，见[发布流程](orchestrator/DETAIL.md#7-版本与发布)）。
+八个包的 npm 名：`@liyuera/dsh-dev-dock`、`@liyuera/dsh-chrome-browser`、`@liyuera/dsh-favorite-prompts`、`@liyuera/dsh-user-ds-balance`、`@liyuera/dsh-wx-mp-tools`、`@liyuera/dsh-code-review`、`@liyuera/dsh-orchestrator`、`@liyuera/dsh-md-composer`。`orchestrator` 从 **0.1.0** 起走 npm 发布（首发手动初始化，之后打 `orchestrator-v<version>` tag 自动发布，见[发布流程](orchestrator/DETAIL.md#7-版本与发布)）。
 
 `dsh-chrome-browser` 还要在 Chrome 里加载一次配套扩展（扩展随包发布，从 `<dsh 地址>/chrome-browser/extension.zip` 下载解压后「加载已解压的扩展程序」），步骤见[该插件 README](chrome-browser/README.md#2-装配套-chrome-扩展)。
 

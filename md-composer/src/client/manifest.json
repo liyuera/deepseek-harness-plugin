@@ -1,0 +1,15 @@
+{
+  "id": "@liyuera/dsh-md-composer",
+  "body": [
+    { "file": "0-header.js" },
+    { "shared": "markdown" },
+    { "shared": "format" },
+    { "file": "10-locale.js" },
+    { "file": "20-store.js" },
+    { "file": "30-icons.js" },
+    { "file": "40-toolbar.js" },
+    { "file": "50-preview.js" },
+    { "file": "60-usercard.js" },
+    { "file": "70-register.js" }
+  ]
+}

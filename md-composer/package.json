@@ -1,0 +1,49 @@
+{
+  "name": "@liyuera/dsh-md-composer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DSH 的 Markdown 文档输入框：输入框格式工具条 + 实时 MD 预览 + 用户消息卡片 GFM 渲染。",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "markdown",
+    "composer"
+  ],
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "build:client": "node scripts/build-client.mjs",
+    "check:client": "node scripts/build-client.mjs --check"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "src",
+    "scripts",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

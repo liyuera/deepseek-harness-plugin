@@ -1,0 +1,6 @@
+# dsh bundle layer: MD 文档输入框。
+# 纯 Client 半边：不注册 Host 路由、不改会话日志，
+# 只通过官方插槽增强输入框（格式工具条 / 实时预览）与用户消息卡片（GFM 渲染）。
+- insert:
+    - id: md-composer
+      name: '@liyuera/dsh-md-composer'
