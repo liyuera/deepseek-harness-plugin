@@ -1,0 +1,126 @@
+TLC2 Version 2026.12.03.193208 (rev: 5073dc5)
+Running breadth-first search Model-Checking with fp 48 and seed 8866365435312866619 with 2 workers on 12 cores with 7282MB heap and 64MB offheap memory [pid: 82255] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 24.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tla/MergeQueue.tla
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-8358299273309873698/Naturals.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-8358299273309873698/FiniteSets.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-8358299273309873698/TLC.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-8358299273309873698/_TLCTrace.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-8358299273309873698/Sequences.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-8358299273309873698/TLCExt.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-8358299273309873698/Integers.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module MergeQueue
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module MergeQueue
+Starting... (2026-12-06 00:45:01)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-06 00:45:02.
+Error: Invariant TwoWriterPreserved is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ wrote = [n1 |-> FALSE, n2 |-> FALSE]
+/\ ns = [n1 |-> "ready", n2 |-> "ready"]
+/\ prep = [n1 |-> "none", n2 |-> "none"]
+/\ pstatus = "running"
+/\ applied = [n1 |-> FALSE, n2 |-> FALSE]
+/\ lock = [n1 |-> "none", n2 |-> "none"]
+/\ merge = [n1 |-> "none", n2 |-> "none"]
+/\ main = "c0"
+/\ isolation = TRUE
+/\ mergeQueue = TRUE
+
+State 2: <ToggleIsolation line 37, col 3 to line 38, col 83 of module MergeQueue>
+/\ wrote = [n1 |-> FALSE, n2 |-> FALSE]
+/\ ns = [n1 |-> "ready", n2 |-> "ready"]
+/\ prep = [n1 |-> "none", n2 |-> "none"]
+/\ pstatus = "running"
+/\ applied = [n1 |-> FALSE, n2 |-> FALSE]
+/\ lock = [n1 |-> "none", n2 |-> "none"]
+/\ merge = [n1 |-> "none", n2 |-> "none"]
+/\ main = "c0"
+/\ isolation = FALSE
+/\ mergeQueue = TRUE
+
+State 3: <Dispatch("n1") line 55, col 3 to line 59, col 90 of module MergeQueue>
+/\ wrote = [n1 |-> FALSE, n2 |-> FALSE]
+/\ ns = [n1 |-> "running", n2 |-> "ready"]
+/\ prep = [n1 |-> "none", n2 |-> "none"]
+/\ pstatus = "running"
+/\ applied = [n1 |-> FALSE, n2 |-> FALSE]
+/\ lock = [n1 |-> "none", n2 |-> "none"]
+/\ merge = [n1 |-> "none", n2 |-> "none"]
+/\ main = "c0"
+/\ isolation = FALSE
+/\ mergeQueue = TRUE
+
+State 4: <FinishTurn("n1") line 64, col 3 to line 69, col 71 of module MergeQueue>
+/\ wrote = [n1 |-> TRUE, n2 |-> FALSE]
+/\ ns = [n1 |-> "verifying", n2 |-> "ready"]
+/\ prep = [n1 |-> "c1", n2 |-> "none"]
+/\ pstatus = "running"
+/\ applied = [n1 |-> FALSE, n2 |-> FALSE]
+/\ lock = [n1 |-> "none", n2 |-> "none"]
+/\ merge = [n1 |-> "none", n2 |-> "none"]
+/\ main = "c1"
+/\ isolation = FALSE
+/\ mergeQueue = TRUE
+
+State 5: <DirectDone("n1") line 149, col 3 to line 154, col 77 of module MergeQueue>
+/\ wrote = [n1 |-> TRUE, n2 |-> FALSE]
+/\ ns = [n1 |-> "done", n2 |-> "ready"]
+/\ prep = [n1 |-> "c1", n2 |-> "none"]
+/\ pstatus = "running"
+/\ applied = [n1 |-> FALSE, n2 |-> FALSE]
+/\ lock = [n1 |-> "c1", n2 |-> "none"]
+/\ merge = [n1 |-> "applied", n2 |-> "none"]
+/\ main = "c1"
+/\ isolation = FALSE
+/\ mergeQueue = TRUE
+
+State 6: <Dispatch("n2") line 55, col 3 to line 59, col 90 of module MergeQueue>
+/\ wrote = [n1 |-> TRUE, n2 |-> FALSE]
+/\ ns = [n1 |-> "done", n2 |-> "running"]
+/\ prep = [n1 |-> "c1", n2 |-> "none"]
+/\ pstatus = "running"
+/\ applied = [n1 |-> FALSE, n2 |-> FALSE]
+/\ lock = [n1 |-> "c1", n2 |-> "none"]
+/\ merge = [n1 |-> "applied", n2 |-> "none"]
+/\ main = "c1"
+/\ isolation = FALSE
+/\ mergeQueue = TRUE
+
+State 7: <FinishTurn("n2") line 64, col 3 to line 69, col 71 of module MergeQueue>
+/\ wrote = [n1 |-> TRUE, n2 |-> TRUE]
+/\ ns = [n1 |-> "done", n2 |-> "verifying"]
+/\ prep = [n1 |-> "c1", n2 |-> "c2"]
+/\ pstatus = "running"
+/\ applied = [n1 |-> FALSE, n2 |-> FALSE]
+/\ lock = [n1 |-> "c1", n2 |-> "none"]
+/\ merge = [n1 |-> "applied", n2 |-> "none"]
+/\ main = "c2"
+/\ isolation = FALSE
+/\ mergeQueue = TRUE
+
+State 8: <DirectDone("n2") line 149, col 3 to line 154, col 77 of module MergeQueue>
+/\ wrote = [n1 |-> TRUE, n2 |-> TRUE]
+/\ ns = [n1 |-> "done", n2 |-> "done"]
+/\ prep = [n1 |-> "c1", n2 |-> "c2"]
+/\ pstatus = "running"
+/\ applied = [n1 |-> FALSE, n2 |-> FALSE]
+/\ lock = [n1 |-> "c1", n2 |-> "c2"]
+/\ merge = [n1 |-> "applied", n2 |-> "applied"]
+/\ main = "c2"
+/\ isolation = FALSE
+/\ mergeQueue = TRUE
+
+2013 states generated, 771 distinct states found, 400 states left on queue.
+The depth of the complete state graph search is 8.
+Finished in 00s at (2026-12-06 00:45:02)
+Trace exploration spec path: ./MergeQueue_TTrace_1796489101.tla

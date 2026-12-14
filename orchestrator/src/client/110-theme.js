@@ -218,16 +218,11 @@
           const engine = data !== null && typeof data === 'object' && data.execution !== null && typeof data.execution === 'object'
             ? data.execution.engine
             : null
-          let desired = 'live'
-          if (project !== null && project !== undefined && project.status === 'paused') {
-            desired = project.statusReason !== null && project.statusReason !== undefined && project.statusReason.code === 'stopped'
-              ? 'stopped'
-              : 'paused'
-          } else if (engine === null || engine === undefined || engine.running !== true) {
-            // 项目 running 但引擎没跑：这是「待启动」，不是「已暂停」（避免总览运行中/画布已暂停的矛盾）。
-            desired = 'idle'
-          }
-          engineRef.current.setRunState(desired)
+          // 总览卡与画布共用同一套映射（shared）：项目 done 优先于引擎运行态，
+          // 避免总览「已完成」、画布「待启动/运行中」自相矛盾；节点树一起传进去，
+          // 才能把「引擎在跑但全部剩余节点受阻」显示成「受阻」而不是「运行中」。
+          const nodes = data !== null && typeof data === 'object' && Array.isArray(data.nodes) ? data.nodes : []
+          engineRef.current.setRunState(canvasRunStateOf(project, engine, nodes))
         }
       }, [data])
 
@@ -266,31 +261,6 @@
       })
     }
 
-    /** 画布空态：数据未就绪 / 无项目 / 项目无节点（画布骨架不挂载）。 */
-    function CanvasEmptyState(props) {
-      const { phase, detail, onRefresh, onStartPlan } = props
-      return h('div', { className: 'orch-canvas-empty', 'data-orch-surface': 'canvas', 'data-orch-stage': 'canvas', 'data-orch-state': phase },
-        h('div', { className: 'orch-empty' },
-          h('strong', null, detail.title),
-          h('span', null, detail.text),
-          h('div', { className: 'orch-empty-actions' },
-            detail.plan === true && typeof onStartPlan === 'function'
-              ? h('button', {
-                type: 'button',
-                className: 'orch-btn orch-btn-primary',
-                'data-orch-act': 'start-plan',
-                onClick: onStartPlan,
-              }, svgIcon('spark', 12), t('plan.emptyAction'))
-              : null,
-            detail.refresh === true
-              ? h('button', {
-                type: 'button',
-                className: 'orch-btn',
-                'data-orch-act': 'refresh',
-                onClick: onRefresh,
-              }, svgIcon('refresh', 12), '刷新')
-              : null)))
-    }
     /**
      * 200 节点合成 fixture —— 只给显式调试开关（`localStorage['orch:debug']='1'`）下的
      * `window.orchestratorDebug.perf(count)` 验收用（不入库、不落盘）。

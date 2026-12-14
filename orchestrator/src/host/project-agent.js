@@ -17,6 +17,8 @@
  * it returns an error and callers must not prompt the agent.
  */
 
+import { PLANNER_PRESET_ID, createSessionWithPresetFallback } from './agent-presets.js'
+
 const DEFAULT_WAIT = Object.freeze({ attempts: 20, intervalMs: 100 })
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 const fail = (code, message) => ({ ok: false, code, message })
@@ -44,6 +46,7 @@ export function createProjectAgentService({
   sandboxMode = 'workspace-write',
   wait,
   delay = sleep,
+  onPresetFallback,
 } = {}) {
   if (store === null || store === undefined || typeof store.getProject !== 'function') {
     throw new TypeError('createProjectAgentService({ store }) requires the orchestrator store')
@@ -154,7 +157,9 @@ export function createProjectAgentService({
     // conversation list. `cwd` remains the sandbox boundary.
     let created
     try {
-      created = await sessionController.create({ cwd: project.cwd })
+      // P4 token 压缩：planner 用窄 preset（只读探索 + orch_* 规划工具）；preset
+      // 不可用时回退默认 preset 建会话，保证旧宿主/未装 preset 的环境照常规划。
+      created = await createSessionWithPresetFallback(sessionController, { cwd: project.cwd }, PLANNER_PRESET_ID, onPresetFallback)
     } catch {
       return fail('planner-unavailable', '项目主控会话创建失败')
     }

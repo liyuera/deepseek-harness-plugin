@@ -233,3 +233,28 @@ test('governor：心跳续租与 not-driver 授权', async () => {
   await governor.heartbeat({ projectId: 'p1', sessionId: 'driver-1' })
   assert.deepEqual(governor.authorize({ projectId: 'p1', sessionId: 'driver-1' }), { ok: true })
 })
+
+test('budget（P7）：token 上限只对显式配置生效，未配置项目不会被默认 5M/8M 暂停', () => {
+  const used = {
+    attemptsRecorded: 0, attemptsRetryCounted: 0, attemptsBudgetCounted: 1,
+    tokensIn: 90_000_000, tokensOut: 10_000_000, activeMs: 0, reservedTokens: 0, dayTokensUsed: 100_000_000,
+  }
+  // 未配置 budget：attempts/activeHours 默认仍生效，token/dayTokens 不拦截（保持既有行为）。
+  const plain = projectOf({ budgetUsed: used })
+  assert.deepEqual(evaluateBudget({ project: plain }).reasons, [])
+  assert.deepEqual(budgetLimits(plain), DEFAULT_BUDGET)
+
+  // 显式配置后才按配置值拦截（tokens 超 → tokens；dayTokens 超 → day-tokens）。
+  const configured = projectOf({
+    budgetUsed: used,
+    settings: { budget: { tokens: 5_000_000, dayTokens: 8_000_000 } },
+  })
+  assert.deepEqual(evaluateBudget({ project: configured }).reasons, ['tokens', 'day-tokens'])
+
+  // 只配 tokens：dayTokens 未配置不额外拦截，tokens 仍拦截。
+  const onlyTokens = projectOf({
+    budgetUsed: used,
+    settings: { budget: { tokens: 5_000_000 } },
+  })
+  assert.deepEqual(evaluateBudget({ project: onlyTokens }).reasons, ['tokens'])
+})

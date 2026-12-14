@@ -172,6 +172,13 @@ export function planTick(state = {}) {
     const executor = executorOf(node)
     if (executor === 'human') { skipped.push({ nodeId: node.id, reason: 'human-gate' }); continue }
     if (executor === 'none') { skipped.push({ nodeId: node.id, reason: 'not-dispatchable' }); continue }
+    // 第三层验收：验收 review 子节点只能在被验收任务 done 后派发（不建依赖边，
+    // 避免污染画布依赖方向；单任务同时一个由 acceptance service 保证）。
+    if (typeof node.acceptanceOf === 'string' && node.acceptanceOf !== '') {
+      const target = byId.get(node.acceptanceOf)
+      if (target === undefined) { skipped.push({ nodeId: node.id, reason: 'acceptance-target-missing' }); continue }
+      if (target.status !== 'done') { skipped.push({ nodeId: node.id, reason: 'acceptance-target-not-done' }); continue }
+    }
     const dependency = dependencyIssue(node, byId, edges)
     if (dependency !== null) { skipped.push({ nodeId: node.id, reason: dependency }); continue }
     const ancestor = ancestorIssue(node, byId)

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { createStore } from '../src/host/store.js'
 import { createAttemptExecutor } from '../src/host/engine/attempt.js'
 import { createWorkspaceIsolation } from '../src/host/engine/isolation.js'
-import { buildAttemptPrompt } from '../src/host/engine/prompt.js'
+import { buildAttemptPrompt, buildContinuationPrompt } from '../src/host/engine/prompt.js'
 import { validateClaim } from '../src/host/engine/claim.js'
 
 // ---------------------------------------------------------------------------
@@ -58,6 +58,7 @@ async function seeded({
   status = 'queued',
   settings = {},
   readOnly = false,
+  expectedDuration = null,
 } = {}) {
   const store = createStore(fakeDomain())
   await store.openProject({ id: 'p1', name: '演示', cwd, status: 'running', planVersion: 1, approvedPlanVersion: 1, settings })
@@ -75,6 +76,7 @@ async function seeded({
     checks,
     intent: '实现登录接口',
     ...(readOnly ? { readOnly: true } : {}),
+    ...(expectedDuration === null ? {} : { expectedDuration }),
   })
   return { store }
 }
@@ -360,6 +362,40 @@ test('越界写：scope 外改动 → blocked(scope-violation)，立即停派发
   const attempt = store.getAttempt('p1', 't1', 1)
   assert.equal(attempt.failure.code, 'scope-violation')
   assert.deepEqual(attempt.evidence.violations, ['docs/x.md'])
+})
+
+test('系统改写 .DS_Store：不判越界、不阻断，只记 noise 证据', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd, scope: ['src/**'] })
+  // 直接把 .DS_Store 塞进 outOfScope：模拟旧基线 / includeIgnoredDirs 等绕过 walk 过滤的路径，
+  // 验证归属层兜底（baseline 已在源头跳过，这里测的是第二道防线）。
+  const { executor } = executorFor(store, {
+    baselineSnapshot: async () => ({ baselineId: 'b1' }),
+    compareSnapshot: async () => ({
+      files: [], deleted: [], outOfScope: ['.DS_Store'], diffStat: { added: 0, modified: 1, deleted: 0 },
+    }),
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, true)
+  const attempt = store.getAttempt('p1', 't1', 1)
+  assert.deepEqual(attempt.evidence.violations, [])
+  assert.deepEqual(attempt.evidence.noise, ['.DS_Store'])
+  assert.deepEqual(attempt.evidence.outOfScope, ['.DS_Store']) // 原始 diff 仍留在证据里
+  assert.equal(store.getNode('p1', 't1').status, 'done')
+})
+
+test('只读节点：系统改写 .DS_Store 不算它改文件（不判 readonly-violation）', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({ cwd, scope: [], readOnly: true })
+  const { executor } = executorFor(store, {
+    baselineSnapshot: async () => ({ baselineId: 'b1' }),
+    compareSnapshot: async () => ({
+      files: [], deleted: [], outOfScope: ['.DS_Store'], diffStat: { added: 0, modified: 1, deleted: 0 },
+    }),
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.ok, true)
+  assert.equal(store.getNode('p1', 't1').status, 'done')
 })
 
 test('并发 worker：scope 外但属于其它在途节点 → foreignChange 不阻断', async () => {
@@ -836,4 +872,161 @@ test('S7：危险 checks → blocked(unsafe-check)，不创建任何会话', asy
   assert.equal(node.status, 'blocked')
   assert.equal(node.blockedReason.code, 'unsafe-check')
   assert.equal(store.listAttempts('p1', 't1').length, 0)
+})
+
+// ---------------------------------------------------------------------------
+// P7 token 压缩改动（不改既有语义，只减少无效轮次/尝试）
+// ---------------------------------------------------------------------------
+
+test('prompt：隔离 attempt 明确「只改副本、禁止写回主工作区」（P7）', () => {
+  const isolationDir = '/tmp/main/.orchestrator/iso/t1-attempt-1'
+  const { text } = buildAttemptPrompt({
+    project: { name: '演示', cwd: '/tmp/main' },
+    node: { name: '文档', scope: ['docs/01.md'] },
+    isolation: { isolated: true, dir: isolationDir },
+  })
+  assert.match(text, /隔离执行/)
+  assert.equal(text.includes(isolationDir), true)
+  assert.match(text, /禁止写入主工作区 \/tmp\/main/)
+  assert.match(text, /cp\/mv/)
+  // 非隔离（共享工作区）保持旧 prompt，不出现隔离段落。
+  const shared = buildAttemptPrompt({ project: { name: '演示', cwd: '/tmp/main' }, node: { name: '文档' } })
+  assert.equal(shared.text.includes('隔离执行'), false)
+  // worker preset 关掉 runtime context 后，非隔离 attempt 在 prompt 里显式给工作目录。
+  assert.equal(shared.text.includes('工作目录：/tmp/main'), true)
+})
+
+test('continuation：引擎拒收原因写进数据块（tamper 等分支没有 failed 项也不盲改）（P7）', () => {
+  const { text } = buildContinuationPrompt({
+    project: { name: '演示' },
+    node: { name: '需求' },
+    round: 2,
+    claim: { status: 'done', summary: '改了文档' },
+    acceptance: { ok: false, failed: [], rate: 0, threshold: 1 },
+    evidence: { files: ['docs/01-requirements.md'] },
+    reason: { code: 'acceptance-tampered', message: '验收文件被修改：docs/01-requirements.md' },
+  })
+  assert.match(text, /失败原因：acceptance-tampered/)
+  assert.match(text, /验收文件被修改/)
+  // 没有 reason 时不伪造原因（保持旧形状）。
+  const legacy = buildContinuationPrompt({
+    node: { name: '需求' }, round: 1, claim: { status: 'done', summary: 'x' },
+    acceptance: { ok: false, failed: [] }, evidence: { files: [] },
+  })
+  assert.equal(legacy.text.includes('失败原因'), false)
+})
+
+test('attempt：tamper 拒收走 continuation 时带上真实原因（不再只给 claim）（P7）', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({
+    cwd,
+    scope: ['test/**'],
+    checks: [{ id: 'verify', type: 'cmd', cmd: 'node -e "process.exit(0)"', paths: ['test/**'] }],
+  })
+  const contents = []
+  let turn = 0
+  const { executor } = executorFor(store, {
+    maxCorrectionRounds: 1,
+    sendTurn: async (input) => {
+      turn += 1
+      contents.push(input.content[0].text)
+      await mkdir(join(cwd, 'test'), { recursive: true })
+      await writeFile(join(cwd, 'test', 'verify.mjs'), 'export {}\n')
+      return { claim: { status: 'done', summary: '完成', changedFiles: ['test/verify.mjs'] }, turnStart: turn, turnEnd: turn + 1 }
+    },
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.code, 'correction-exhausted')
+  assert.equal(contents.length, 2)
+  assert.match(contents[0], /执行 worker/)
+  assert.match(contents[1], /失败原因：acceptance-tampered/)
+  const attempt = store.getAttempt('p1', 't1', 1)
+  assert.equal(attempt.failure.code, 'correction-exhausted')
+  assert.match(attempt.failure.message, /验收文件被修改/)
+})
+
+test('attempt：tokenMeter 用量按 attempt 累计进 attempt.cost（含 continuation 轮）（P7）', async () => {
+  const cwd = await workspace()
+  const { store } = await seeded({
+    cwd,
+    checks: [{ id: 'fail', type: 'cmd', cmd: 'node -e "process.exit(1)"' }],
+  })
+  const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+  const { executor } = executorFor(store, {
+    maxCorrectionRounds: 1,
+    ensureSession: async () => ({
+      ok: true,
+      sessionId: 's-token',
+      created: true,
+      measure: () => ({ ...usage }),
+    }),
+    sendTurn: async () => {
+      usage.inputTokens += 100
+      usage.cacheReadTokens += 1000
+      usage.outputTokens += 20
+      return { claim: { status: 'done', summary: '完成' }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  const result = await executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.equal(result.code, 'correction-exhausted')
+  const attempt = store.getAttempt('p1', 't1', 1)
+  // 两轮各新增 input 100 + cacheRead 1000、output 20。
+  assert.equal(attempt.cost.tokensIn, 2200)
+  assert.equal(attempt.cost.tokensOut, 40)
+})
+
+test('attempt：expectedDuration / settings.turnTimeoutMs 作为 turn 超时下传（默认行为不变）（P7）', async () => {
+  const cwd = await workspace()
+  const withNode = await seeded({ cwd, expectedDuration: 900_000 })
+  const seenNode = []
+  const first = executorFor(withNode.store, {
+    sendTurn: async (input) => {
+      seenNode.push(input.timeoutMs)
+      return { claim: { status: 'done', summary: '完成' }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  await first.executor.run({ project: projectOf(cwd), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.deepEqual(seenNode, [900_000])
+
+  // 短于默认 10 分钟的 expectedDuration 不缩短超时（否则普通任务更容易超时重跑）。
+  const cwdShort = await workspace()
+  const shortNode = await seeded({ cwd: cwdShort, expectedDuration: 60_000 })
+  const seenShort = []
+  const shortExecutor = executorFor(shortNode.store, {
+    sendTurn: async (input) => {
+      seenShort.push(input.timeoutMs)
+      return { claim: { status: 'done', summary: '完成' }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  await shortExecutor.executor.run({ project: projectOf(cwdShort), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.deepEqual(seenShort, [600_000])
+
+  const cwd2 = await workspace()
+  const withSetting = await seeded({ cwd: cwd2 })
+  const seenProject = []
+  const second = executorFor(withSetting.store, {
+    sendTurn: async (input) => {
+      seenProject.push(input.timeoutMs)
+      return { claim: { status: 'done', summary: '完成' }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  await second.executor.run({
+    project: { ...projectOf(cwd2), settings: { turnTimeoutMs: 1_200_000 } },
+    nodeId: 't1',
+    driverSessionId: 'driver-1',
+  })
+  assert.deepEqual(seenProject, [1_200_000])
+
+  // 都没配置时不下传 timeoutMs（turn-port 用默认 10min，行为与旧版一致）。
+  const cwd3 = await workspace()
+  const plain = await seeded({ cwd: cwd3 })
+  const seenPlain = []
+  const third = executorFor(plain.store, {
+    sendTurn: async (input) => {
+      seenPlain.push(input.timeoutMs)
+      return { claim: { status: 'done', summary: '完成' }, turnStart: 1, turnEnd: 2 }
+    },
+  })
+  await third.executor.run({ project: projectOf(cwd3), nodeId: 't1', driverSessionId: 'driver-1' })
+  assert.deepEqual(seenPlain, [undefined])
 })

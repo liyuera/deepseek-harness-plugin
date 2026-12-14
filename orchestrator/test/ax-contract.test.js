@@ -39,6 +39,11 @@ import {
   ORCHESTRATOR_UI_VERSION,
   createOrchestratorUI,
 } from '../src/shared/dx.js'
+import {
+  MAX_PLAN_ATTACHMENTS,
+  MAX_PLAN_ATTACHMENT_BYTES,
+  MAX_PLAN_ATTACHMENT_TOTAL_BYTES,
+} from '../src/host/routes.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(HERE, '..')
@@ -568,7 +573,17 @@ test('详情 tab：完整只读区块 + P2 计划审批面（data-orch-detail / 
   assert.ok(CLIENT_TEXT.includes('onApprove: onApprovePlan'), '审批面必须把 onApprovePlan 映射到 onApprove')
   assert.ok(CLIENT_TEXT.includes('onReject: onRejectPlan'), '审批面必须把 onRejectPlan 映射到 onReject')
   assert.ok(CLIENT_TEXT.includes('buildDetailModel(node, { nodes, edges, driverId, execution })'), '详情未用 shared 详情模型（含执行面）')
-  assert.ok(CLIENT_TEXT.includes('h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, approval, execution, proposals, approvalBusy, versions, onApprovePlan, onRejectPlan, onProposalAction, onGateAction, onRetryNode, onChangesetAction, onAuditAction, onEvidenceReplay, onLocateNode })'), '面板未把 project/plan/approval/execution/proposals/回调传给详情')
+  assert.ok(CLIENT_TEXT.includes('h(NodeDetail, { node: selectedNode, nodes, edges, driverId, project, plan, approval, execution, proposals, approvalBusy, versions, onApprovePlan, onRejectPlan, onRetryPlan, onProposalAction, onGateAction, onRetryNode, onChangesetAction, onAuditAction, onEvidenceReplay, onLocateNode })'), '面板未把 project/plan/approval/execution/proposals/回调传给详情')
+  // 第三层验收：任务历史 + 验收子节点的核对项/文档/截图必须进详情，文档走受控只读路由。
+  assert.ok(CLIENT_TEXT.includes("'data-orch-detail-section': 'acceptance-review'"), '验收子节点详情区块缺失')
+  assert.ok(CLIENT_TEXT.includes("data-orch-acceptance-status"), '任务验收状态标记缺失')
+  assert.ok(CLIENT_TEXT.includes('/api/orchestrator/acceptance?projectId='), '详情未按验收节点读取验收文档')
+  assert.ok(CLIENT_TEXT.includes('orch-acc-doc'), '验收文档渲染缺失')
+  // 用户 2026-12-07：核对项从三列表格改成卡片（窄面板里表格会被长命令撑爆、列挤成一字一行）。
+  assert.ok(CLIENT_TEXT.includes("'data-orch-acceptance-checklist'"), '验收核对项列表缺失')
+  assert.ok(CLIENT_TEXT.includes("'data-orch-acc-check'"), '验收核对项缺少逐条结果标记')
+  assert.ok(CLIENT_TEXT.includes("'data-tone': tone"), '验收核对项缺少通过/不通过色调')
+  assert.equal(CLIENT_TEXT.includes('orch-acc-table'), false, '核对项不应再用会横向溢出的表格')
   // P4-05：影响卡/门禁 UI 稳定标记
   assert.ok(CLIENT_TEXT.includes("'data-orch-proposals': 'pending'"), '缺少待确认提议区')
   assert.ok(CLIENT_TEXT.includes("'data-orch-gate': 'pending'"), '缺少影响门禁区')
@@ -576,6 +591,38 @@ test('详情 tab：完整只读区块 + P2 计划审批面（data-orch-detail / 
   for (const act of ['approve-proposal', 'reject-proposal', 'snooze-proposal', 'approve-gate', 'reject-gate']) {
     assert.ok(CLIENT_TEXT.includes(`'data-orch-act': '${act}'`), `缺少动作 ${act}`)
   }
+})
+
+test('验收核对项：单列卡片（窄面板不横向溢出、长命令逐条换行）', () => {
+  // 用户 2026-12-07 反馈「验收节点详情样式错乱」：table-layout:auto 按核对项全文的最大
+  // 内容宽度分配列宽，一条几百字符的核对命令把整表撑到面板之外，ID/结果列挤成一字一行。
+  const overlayCss = templateLiteral('OVERLAY_CSS')
+  assert.match(overlayCss, /\.orch-acc-checks\{[^}]*flex-direction:column/, '核对项必须是单列卡片列表')
+  assert.match(overlayCss, /\.orch-acc-check\{[^}]*min-width:0/, '核对项卡片必须能随面板收窄')
+  assert.match(overlayCss, /\.orch-acc-check-text\{[^}]*overflow-wrap:anywhere/, '核对项全文必须能在任意位置断行')
+  assert.equal(overlayCss.includes('.orch-acc-table{'), false, '不应保留会被长命令撑爆的表格样式')
+})
+
+test('详情面板：任何内容都不得撑出横向滚动条（长命令/文档/截图）', () => {
+  // 用户 2026-12-07：验收标准里一条 node 命令（几百字符、没有空格）是 flex item，
+  // 默认 min-width:auto 会把最长 token 当成最小宽度，直接把 .orch-cp-body 撑出
+  // 横向滚动条。这里同时守两层：
+  //   1) 根因：详情内所有元素可收缩 + 任意断行，长 token 也会在面板内换行；
+  //   2) 兜底：滚动容器只允许纵向滚动，即使将来内容再变宽也不出现横向滚动条。
+  const overlayCss = templateLiteral('OVERLAY_CSS')
+  const bodyRule = /\.orch-cp-body\{([^}]*)\}/.exec(overlayCss)
+  assert.notEqual(bodyRule, null, '缺少 .orch-cp-body 规则')
+  assert.match(bodyRule[1], /overflow-y:auto/, '详情滚动容器必须保留纵向滚动')
+  assert.match(bodyRule[1], /overflow-x:(?:hidden|clip)/, '详情滚动容器必须禁止横向滚动条')
+  assert.equal(/\boverflow:auto\b/.test(bodyRule[1]), false, '不得再用 overflow:auto（会重新放回横向滚动条）')
+  assert.match(overlayCss, /\.orch-detail\{[^}]*overflow-wrap:anywhere/, '详情根必须允许任意位置断行')
+  assert.match(overlayCss, /\.orch-detail \*\{[^}]*min-width:0/, '详情后代必须能收缩到面板宽度')
+  assert.match(overlayCss, /\.orch-check-text\{[^}]*overflow-wrap:anywhere/, '验收标准全文必须能在任意位置断行')
+  assert.match(overlayCss, /\.orch-note\{[^}]*overflow-wrap:anywhere/, '说明/失败信息也必须能断行')
+  assert.match(overlayCss, /\.orch-kv\{[^}]*minmax\(0,1fr\)/, '键值网格的值列必须可收缩')
+  assert.match(overlayCss, /\.orch-acc-doc\{[^}]*max-width:100%/, '验收文档 pre 不得超出面板')
+  assert.match(overlayCss, /\.orch-acc-shots img\{[^}]*max-width:100%/, '验收截图必须缩放到面板宽度')
+  assert.ok(CLIENT_TEXT.includes("className: 'orch-check-text'"), '验收标准文本缺少可收缩/断行标记')
 })
 
 test('详情 tag：关联需求可点击定位、意图用 tag、依赖全文、会话 tag 撑满', () => {
@@ -975,7 +1022,7 @@ test('键盘菜单：Shift+F10 / 右键菜单键 / M 打开 #ctxMenu，↑↓/Ho
   assert.ok(CLIENT_TEXT.includes('returnTo.focus()'), '菜单关闭未还焦点到卡片')
 })
 
-test('roving 焦点跨 zoom tier / locale refresh / setData 重渲染保持', () => {
+test('roving 焦点跨重渲染（locale refresh / setData）保持；最小缩放 45% 且节点内容不隐藏', () => {
   // 恢复计划：节点还在 → 原卡片/原控件；节点折叠/删除 → 可视树首个（fallback）。
   assert.deepEqual(focusRestorePlan({ nodeId: 'a', control: 'node' }, ['p', 'a', 'b']), {
     nodeId: 'a', control: 'node', fallback: false,
@@ -1001,11 +1048,9 @@ test('roving 焦点跨 zoom tier / locale refresh / setData 重渲染保持', ()
   assert.ok(renderWrapper.includes('captureCanvasFocus()'), 'render 包装未捕获焦点')
   assert.ok(renderWrapper.includes('renderOnce()'), 'render 包装未调用内层渲染')
   assert.ok(renderWrapper.includes('restoreCanvasFocus(focusSnapshot)'), 'render 包装未恢复焦点')
-  // zoom tier 切换 / locale refresh / setData 都经过 render 包装。
-  assert.ok(CLIENT_TEXT.includes("world.dataset.zoomTier !== tier"), '缺少 zoom tier 切换')
-  assert.ok(CLIENT_TEXT.includes("world.dataset.zoomTier = tier"), '缺少 zoom tier 写入')
-  const applyView = CLIENT_TEXT.slice(CLIENT_TEXT.indexOf('function applyView()'), CLIENT_TEXT.indexOf('function treeBounds()'))
-  assert.ok(applyView.includes('render()'), 'tier 切换未走 render 包装')
+  // 用户 2026-12-06：最小缩放 45%，取消低缩放「small」精简档——节点内容在任何缩放下都可见。
+  assert.ok(CLIENT_TEXT.includes('const ZOOM_MIN = 0.45'), '最小缩放必须是 45%')
+  assert.equal(CLIENT_TEXT.includes('data-zoom-tier'), false, '不得再保留按缩放隐藏节点内容的档位')
   assert.ok(CLIENT_TEXT.includes('refresh() {'), '缺少 locale refresh 入口')
   const refresh = CLIENT_TEXT.slice(CLIENT_TEXT.indexOf('refresh() {'), CLIENT_TEXT.indexOf('showShortcuts,'))
   assert.ok(refresh.includes('render()'), 'locale refresh 未走 render 包装')
@@ -1076,12 +1121,13 @@ test('P3-14 补漏：画布项目卡有启动/继续引擎按钮（engineRunBtn�
   assert.ok(client.includes("data-action=\"start\""), '缺少 start 动作')
 })
 
-test('运行态同步接受 idle（待启动），不会被归一化成 live', async () => {
+test('运行态同步接受 idle（待启动）与 done（已完成），不会被归一化成 live', async () => {
   const { readFileSync } = await import('node:fs')
   const { fileURLToPath } = await import('node:url')
   const { dirname, join } = await import('node:path')
   const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
-  assert.ok(client.includes("state === 'paused' || state === 'stopped' || state === 'idle' ? state : 'live'"), 'setRunState 必须接受 idle')
+  assert.ok(client.includes("state === 'paused' || state === 'stopped' || state === 'idle' || state === 'done'"),
+    'setRunState 必须接受 idle/done')
 })
 
 
@@ -1093,7 +1139,11 @@ test('P5-07：总览卡运行态与画布一致（running+引擎未启动 → �
   assert.ok(client.includes("'hub.status.idle': '待启动'"), '缺少待启动文案')
   assert.ok(client.includes('hub.status.stopped'), '缺少已停止文案')
   assert.ok(client.includes('projectStatusMeta(project.status, project.runtime)'), '总览卡未使用 runtime 判定')
+  assert.ok(client.includes('runtime.stalled === true'), '总览卡缺少引擎空转（全受阻）判定')
   assert.ok(client.includes('runtime.engineRunning !== true'), '缺少引擎未运行判定')
+  // 全受阻的项目在总览也不能显示绿色的「运行中」（与画布 blocked modechip 同口径）。
+  assert.ok(client.includes('PROJECT_STATUS_META.blocked'), '总览卡缺少受阻档')
+  assert.ok(client.includes("'hub.status.blocked': '受阻'"), '缺少受阻文案')
 })
 
 test('P2.6：创建用 modal；生成计划留在画布；项目节点内嵌主控会话；空项目隐藏面板/FAB', async () => {
@@ -1136,13 +1186,13 @@ test('P2.7：顶部不再有「主控会话」按钮；待人工提醒按插件�
 })
 
 
-test('P2.8：节点间距翻倍（GAPX 168 / GAPY 52）与项目删除入口', async () => {
+test('P2.8 + 用户 2026-12-06：节点水平间距 252（168 再 +50%）/ GAPY 52，与项目删除入口', async () => {
   const { readFileSync } = await import('node:fs')
   const { fileURLToPath } = await import('node:url')
   const { dirname, join } = await import('node:path')
   const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
-  assert.ok(client.includes('const GAPX = 168'), '水平间距应为原来的 2 倍（168）')
-  assert.ok(client.includes('const GAPY = 52'), '垂直间距应为原来的 2 倍（52）')
+  assert.ok(client.includes('const GAPX = 252'), '水平间距应在 168 基础上 +50%（252）')
+  assert.ok(client.includes('const GAPY = 52'), '垂直间距保持翻倍后的 52（本次不动）')
   assert.ok(client.includes("'data-orch-act': 'delete-project'"), '顶栏缺少删除项目按钮')
   assert.ok(client.includes("'data-orch-act': 'confirm-delete-project'"), '缺少删除确认按钮')
   assert.ok(client.includes("action: 'delete'"), '删除请求应走 action:delete')
@@ -1251,8 +1301,8 @@ test('P2.17：计划审批门禁不再渲染「影响门禁」块（只认 sys:g
   const { dirname, join } = await import('node:path')
   const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
   assert.match(client, /const gatePending[\s\S]{0,400}?startsWith\('sys:gate-'\)/, '影响门禁判定必须限定 sys:gate- 前缀')
-  // 计划门禁判定仍以 sys:plan-approval-v 前缀为准
-  assert.ok(client.includes("node.id.startsWith('sys:plan-approval-v')"), '缺少计划门禁判定')
+  // 计划门禁只认顶层 sys:plan-approval-v<N>（子审批节点 -sub- 单独展示）
+  assert.match(client, /\/\^sys:plan-approval-v\\d\+\$\//, '缺少计划门禁判定（顶层门禁正则）')
 })
 
 test('P6-01：画布读写走订阅发布（SSE + 命令通道），不再轮询', async () => {
@@ -1295,4 +1345,41 @@ test('P6-06：命令通道优先用 payload.sessionId 作为认证身份（sessi
   assert.ok(client.includes("sessionId: (typeof payload?.sessionId === 'string' && payload.sessionId !== '')"),
     'psSendCommand 应优先使用 payload.sessionId')
   assert.ok(client.includes('否则宿主按“当前外壳会话的 cwd”校验项目所有权 → 404 unknown-project'), '缺少回归注释')
+})
+
+test('用户 2026-12-06：新项目落地页 = DSH 新会话构图（无 workspace/preset/工作树/权限/模型）', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const client = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8')
+  const start = client.indexOf('function ProjectLanding(')
+  const end = client.indexOf('function SubagentMonitor(', start)
+  assert.ok(start !== -1 && end > start, '找不到 ProjectLanding')
+  const body = client.slice(start, end)
+  assert.ok(body.includes("'data-orch-landing': 'composer'"), '缺少新会话式 composer')
+  assert.ok(body.includes("className: 'orch-brand-name'"), '缺少 Lattice 标题')
+  assert.ok(body.includes('`v${ORCHESTRATOR_VERSION}`'), '版本徽标应读构建注入的版本号')
+  assert.ok(body.includes('h(LatticeMark'), '品牌图标应使用插件图标')
+  assert.ok(body.includes("'data-orch-act': 'start-plan'"), '发送键应复用生成计划动作名')
+  // 图片/文件：粘贴、选择、移除与缩略图/文件卡都挂在 composer 上。
+  assert.ok(body.includes('onPaste'), '缺少粘贴附件处理')
+  assert.ok(body.includes("'data-orch-act': 'attach'"), '缺少选择文件入口')
+  assert.ok(body.includes("'data-orch-attachments'"), '缺少附件轨道')
+  assert.ok(body.includes("'data-orch-act': 'remove-attachment'"), '缺少移除附件入口')
+  assert.ok(body.includes("type: 'file'"), '缺少文件选择 input')
+  assert.ok(body.includes('attachmentsSupported !== true'), '缺少旧宿主能力门禁')
+  assert.ok(client.includes('attachmentsSupported: data.capabilities'), '落地页未接宿主 capabilities')
+  // FileList 是 live 视图：必须先 Array.from 再清空 input，否则 + 选的文件会“消失”。
+  const pickIndex = body.indexOf('Array.from(picked)')
+  const clearIndex = body.indexOf("event.currentTarget.value = ''")
+  assert.ok(pickIndex !== -1, '缺少 FileList 静态拷贝')
+  assert.ok(clearIndex !== -1, '缺少 input 清空')
+  assert.ok(pickIndex < clearIndex, '必须先拷贝 FileList 再清空 input')
+  // 客户端与服务端的附件限额必须一致（drift 守卫）。
+  assert.ok(client.includes(`const LANDING_MAX_ATTACHMENTS = ${MAX_PLAN_ATTACHMENTS}`), '附件数量上限与 host 不一致')
+  assert.ok(client.includes(`const LANDING_MAX_ATTACHMENT_BYTES = ${MAX_PLAN_ATTACHMENT_BYTES / (1024 * 1024)} * 1024 * 1024`), '单附件上限与 host 不一致')
+  assert.ok(client.includes(`const LANDING_MAX_ATTACHMENT_TOTAL_BYTES = ${MAX_PLAN_ATTACHMENT_TOTAL_BYTES / (1024 * 1024)} * 1024 * 1024`), '附件总大小上限与 host 不一致')
+  for (const banned of ['<select', '工作树', '完全权限', '模型选择', '预设模式']) {
+    assert.equal(body.includes(banned), false, `落地页不应包含 ${banned}`)
+  }
 })

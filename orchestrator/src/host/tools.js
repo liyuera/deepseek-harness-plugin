@@ -215,6 +215,22 @@ export const TOOL_PARAMETERS = Object.freeze({
     deviations: { type: 'array', items: { type: 'string' }, description: '偏离/越界的说明' },
     failedChecks: { type: 'array', items: { type: 'string' }, description: '失败/未完成的验收项' },
     evidence: { type: 'object', description: '结构化证据（可选）' },
+    acceptance: objectSchema({
+      verdict: { type: 'string', enum: ['pass', 'reject'], description: '验收结论：通过 / 不通过' },
+      checklist: {
+        type: 'array',
+        items: objectSchema({
+          id: { type: 'string', description: '核对项 id（必须来自节点 acceptanceChecklist）' },
+          ok: { type: 'boolean', description: '该项是否通过' },
+          note: { type: 'string', description: '实测结果（≤2000 字）' },
+          evidence: { type: 'string', description: '命令输出/截图/文件证据' },
+        }, ['id', 'ok']),
+        description: '逐条核对结果（必须覆盖全部核对项）',
+      },
+      issues: { type: 'array', items: { type: 'string' }, description: '不通过项与修复建议（reject 必填）' },
+      docPath: { type: 'string', description: '验收文档相对路径（必须是节点登记的路径）' },
+      screenshots: { type: 'array', items: { type: 'string' }, description: '截图相对路径（视觉项至少 1 张）' },
+    }, ['verdict', 'checklist', 'docPath']),
     code: { type: 'string', description: 'blocked 的原因码' },
   }, ['status', 'summary']),
   plan: objectSchema({
@@ -344,7 +360,7 @@ export const TOOL_DESCRIPTIONS = Object.freeze({
   plan: 'Lattice 计划提交：计划校验（V1–V24，含 V22 需求覆盖）→ merge 落库 → planVersion+1 → 生成 sys:plan-approval-vN 人工审批门禁；校验失败不写任何节点。',
   impact: 'Lattice 影响面预演（只读）：给出变更类别、受影响节点（下游/上游/兄弟+原因）、首跳计数与自动/人工传播判定；不落库。',
   propose: 'Lattice 变更提议：把既有节点的 spec/contract/structure/scope 变更写入 proposals（同 node+类别合并）、返回影响面；人工批准后由宿主执行传播，不直接改节点。',
-  submitResult: 'Lattice 节点执行结果：在 task/review 或普通审批节点（gate/human，非系统门禁）会话里提交 claim（status/summary/changedFiles…）。claim 只触达验收流程，不直接写 done；终态由引擎写。',
+  submitResult: 'Lattice 节点执行结果：在 task/review 或普通审批节点（gate/human，非系统门禁）会话里提交 claim（status/summary/changedFiles…）。claim 只触达验收流程，不直接写 done；终态由引擎写。验收评审节点还需附带 acceptance（verdict/checklist/docPath/screenshots/issues）。',
   retry: 'Lattice 重试：把 blocked 节点解除阻塞回 ready（引擎会重新派发）；非 blocked 节点拒绝。与画布「重试」按钮同义。',
   effect: 'Lattice 副作用日志（S4）：get 先查幂等键、record 记录迁移/发布/外部调用结果、list 列表；同 project+key 重复 record 不新增行。',
   exception: 'Lattice 异常队列（S4）：list 按类查看受阻节点（含修复上限）；resolve 人工裁决关闭 open 异常；重试派发时会自动 resolve。',
@@ -1131,7 +1147,9 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
         }
       }
       const summary = approval !== null && approval.ok === true && approval.applied === true
-        ? `${approval.approved ? '审批员已批准' : '审批员已驳回'}计划 v${String(result.planVersion)}：${approval.reason}`
+        ? (approval.review === 'final-review'
+            ? `${approval.approved ? '审批员与终审已批准' : '终审驳回'}计划 v${String(result.planVersion)}：${approval.reason}`
+            : `${approval.approved ? '审批员已批准' : '审批员已驳回'}计划 v${String(result.planVersion)}：${approval.reason}`)
         : (result.next ?? '')
       // 规划自检信号：acceptance 里写了命令却没登记 checks 的叶子要当场告诉规划代理，
       // 否则它要等审批员驳回才知道（V25 告警，不阻塞提交）。
@@ -1151,7 +1169,15 @@ export function makeToolHandlers({ store, planService: providedPlanService, prop
           ...(engine !== null ? { engine } : {}),
           next: `${approval !== null && approval.ok === true && approval.applied === true
             ? summary
-            : `${String(result.next ?? '')}${approval !== null && approval.ok !== true ? `（审批员不可用：${approval.code}）` : ''}`}${checksHint}`,
+            : `${String(result.next ?? '')}${approval !== null && approval.ok !== true
+              ? (approval.code === 'needs-human'
+                  ? '（策略要求人工最终裁决，等待人工批准/驳回）'
+                  : (approval.code === 'final-review-unavailable'
+                      ? '（终审员不可用，等待人工终审或重试）'
+                      : (['driver-unavailable', 'approval-unavailable', 'approval-timeout', 'approval-unparsed'].includes(approval.code)
+                          ? `（审批员不可用：${String(approval.code)}，可重试或重新提交）`
+                          : `（审批未完成：${String(approval.code)}，可重试或重新提交）`)))
+              : ''}`}${checksHint}`,
         },
       }
     },

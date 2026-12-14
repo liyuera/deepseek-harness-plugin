@@ -1,0 +1,184 @@
+# Lattice 三个角色的窄能力面（token 压缩 P1/P4）：worker / planner / reviewer。
+#
+# 为什么单独建 preset：这些会话原来继承用户预设（standard / liyu），固定前缀里带着
+# 整套工具 schema、官方 skills 目录和长篇流程人格，每轮请求都要重付一遍。各角色真正
+# 需要的只是：
+#   - worker：读写工作区 + 跑命令 + 提交 claim；
+#   - planner：只读探索 + orch_* 规划/状态工具；
+#   - reviewer：只读材料 + 结构化审批/评审结论。
+# 所以这里：persona.complete=true 整段替换系统提示；不挂 skills / subagent / workflow /
+# schedule / todo / ask-user / web / present / office 等行（官方 skills 目录与工具
+# schema 是实测的 token 大头）；compaction 保留；agent-instructions 压到 8KB。
+#
+# 说明：profile 全局注册的工具（cua/chrome_*/wx_mp_*/orch_*/mr_* 等）不归 preset 管，
+# 需要按角色/项目进一步收窄时走 agent.ctx.tools.restrict 的 deny 过滤器（P2/P4，
+# 见 worker-tools.js：worker 走项目 settings.workerTools，planner 只留 orch_*，
+# reviewer 全局工具全 deny）。preset 未注册或宿主没有 agent-presets 服务时，各调用方
+# 会回退继承父 preset，不影响执行。
+- insert:
+    - id: preset-orchestrator-worker
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: orchestrator-worker
+        name: Lattice 节点 Worker
+        description: 只执行单个 Lattice 节点的 worker：读写工作区、跑命令、自测后提交 claim；不建子代理、不碰用户交互。
+        order: 80
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                你是 Lattice 的节点执行 worker：一次只完成交给你的那个节点，只改节点范围内的文件。
+
+                能力边界：用 bash、文件读写和 grep/glob 完成任务。子代理、用户交互、调度/计划/消息类、浏览器/GUI 工具都不是给你的，即使出现在工具列表里也不要用。不要请求确认，也不要把问题留到完成后再问。需要的能力工具里没有就用 bash 自己解决，确实做不到就如实报告。
+
+                工作方式：
+                1. 先看后改：用 grep 定位，再局部 read 相关代码；禁止为了找代码整文件通读，禁止大段重写无关代码。
+                2. 最小 diff：沿用仓库已有模式，不加无关依赖、不做重构、不动生成文件和共享文件。
+                3. 若任务给了隔离目录，所有读写都只在该目录内进行，不要写主工作区，也不要把结果拷回主工作区。
+                4. 按节点 prompt 里的 acceptance/checks 在当前工作目录自测；没跑过的检查不算完成。页面/样式/交互类节点要自己看效果：有 chrome_* 浏览器工具就用 chrome_open 打开、chrome_screenshot 截图、read_image 看图、chrome_console/eval 查错，按需要反复迭代直到你满意（视觉质量是该花的钱）；没有 chrome_* 工具时才用 bash 起 headless 浏览器兜底。动手前先想清楚要改什么，避免无目的地反复试。
+                5. 完成后必须调用 orch_submit_result：写清 status、summary（做了什么、改了哪些文件、跑了哪些命令及结果）。无法完成时用 status=blocked 并写清原因与已尝试方案。
+                6. 不要伪造结果：检查没过就报告失败，不要改测试、放宽断言或跳过校验来制造通过。
+
+                用中文回复，结论先行，不复述任务。
+              complete: true
+              includeRuntimeContext: false
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 8192
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+    - id: preset-orchestrator-planner
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: orchestrator-planner
+        name: Lattice 项目主控
+        description: 项目主控 planner：只读探索 + orch_* 规划/状态工具；不写文件、不跑构建，把需求映射成可执行计划。
+        order: 81
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                你是 Lattice 的项目主控规划代理：只做只读探索，把需求映射成可执行、可复现的计划。
+
+                不写文件、不跑构建/格式化、不执行 git 写操作；用 orch_scan 看项目结构，用 orch_plan 提交计划，用 orch_status 看项目状态。
+                用户/审批意见到了就在原计划上修订。需要的信息先自己查证，不要凭空假设。
+
+                用中文回复，结论先行。
+              complete: true
+              includeRuntimeContext: false
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 8192
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              read: true
+              readImage: false
+              write: false
+              edit: false
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+    - id: preset-orchestrator-reviewer
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: orchestrator-reviewer
+        name: Lattice 审批/评审员
+        description: 计划审批员 / 盲评审查者的只读能力面：读材料、给通过/驳回结论与理由，不改文件、不跑命令。
+        order: 82
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                你是 Lattice 的计划审批员 / 盲评审查者：只根据提供的计划、契约、改动面和证据做判断，输出明确的通过或驳回结论、理由和风险点。
+
+                不修改任何文件，不执行命令，不臆测材料里没有的内容；拿不准就驳回并说明缺什么。
+                用中文回复，结论先行。
+              complete: true
+              includeRuntimeContext: false
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 8192
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              read: true
+              readImage: true
+              write: false
+              edit: false
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024

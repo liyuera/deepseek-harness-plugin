@@ -34,12 +34,19 @@ export function qualityThresholdsOf(project) {
   return thresholds
 }
 
-/** 叶子任务（非系统、无子节点）。 */
+/**
+ * 交付叶子 = 所有非系统 task 节点（无论是否有验收 review 子节点）。
+ *
+ * 第三层验收会在任务下挂 `kind=review` 的验收子节点；它不改变“任务是交付叶子”的
+ * 事实，否则任务树完成后质量门禁会永远看不到任务，项目无法收口。
+ */
 function leafTasksOf(nodes) {
-  const parentIds = new Set(nodes.map((node) => node.parentId).filter((id) => typeof id === 'string' && id !== ''))
-  return nodes.filter((node) => node.system !== true
-    && node.kind === 'task'
-    && !parentIds.has(node.id))
+  return nodes.filter((node) => node.system !== true && node.kind === 'task')
+}
+
+/** 第三层验收未完成（历史任务没有 acceptanceStatus，按已通过处理）。 */
+function acceptancePending(node) {
+  return node.acceptanceStatus === 'pending' || node.acceptanceStatus === 'rejected'
 }
 
 /**
@@ -139,6 +146,7 @@ export function completionReady({ nodes, merges } = {}) {
   const active = list.filter((node) => ['queued', 'running', 'verifying'].includes(node.status))
   if (active.length > 0) return { ready: false, reason: 'active-nodes' }
   if (leaves.some((node) => node.status !== 'done')) return { ready: false, reason: 'leaves-not-done' }
+  if (leaves.some((node) => acceptancePending(node))) return { ready: false, reason: 'acceptance-pending' }
   const pendingMerges = (Array.isArray(merges) ? merges : []).filter((merge) => merge.status === 'queued' || merge.status === 'merging')
   if (pendingMerges.length > 0) return { ready: false, reason: 'pending-merges' }
   return { ready: true, reason: null }

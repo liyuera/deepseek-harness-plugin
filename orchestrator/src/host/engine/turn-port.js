@@ -58,7 +58,9 @@ export function createSessionTurnPort({
     throw new TypeError('createSessionTurnPort({ subagents }) requires subagents.sendMessage')
   }
   const interval = Number.isInteger(pollIntervalMs) && pollIntervalMs >= 0 ? pollIntervalMs : 500
-  const limit = Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 10 * 60 * 1000
+  const defaultLimit = Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 10 * 60 * 1000
+  /** 单次 turn 的超时：调用方（attempt 执行器）可按节点 expectedDuration / 项目设置覆盖。 */
+  const turnLimit = (value) => (Number.isInteger(value) && value > 0 ? value : defaultLimit)
   const idleGrace = Number.isInteger(idleGraceMs) && idleGraceMs >= 0 ? idleGraceMs : 5000
   const idleConfirm = Number.isInteger(idleConfirmMs) && idleConfirmMs >= 0 ? idleConfirmMs : 1500
   const timestamp = () => (Number.isFinite(now()) ? now() : Date.now())
@@ -86,7 +88,7 @@ export function createSessionTurnPort({
   }
 
   /** 投递一轮并等待 claim（模型调用 orch_submit_result 后 claimedAt 前进）。 */
-  async function sendTurn({ sessionId, driverSessionId, content, signal, attempt } = {}) {
+  async function sendTurn({ sessionId, driverSessionId, content, signal, attempt, timeoutMs: turnTimeoutMs } = {}) {
     const active = store.getActiveAttemptBySession(sessionId)
     if (active === undefined) throw codedError('no-active-attempt')
     const baselineClaimedAt = Number.isFinite(active.claimedAt) ? active.claimedAt : 0
@@ -99,6 +101,7 @@ export function createSessionTurnPort({
     if (driver === null || driver === undefined) throw codedError('driver-offline')
     if (signal?.aborted === true) throw abortError()
 
+    const limit = turnLimit(turnTimeoutMs)
     await subagents.sendMessage(driver, sessionId, content, { signal })
     const turnStart = timestamp()
     let sawRunning = false

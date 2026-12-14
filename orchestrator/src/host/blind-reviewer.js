@@ -9,6 +9,7 @@ import {
   BLIND_REVIEW_OUTPUT_SCHEMA, buildBlindReviewInput, buildBlindReviewPrompt, parseBlindReviewOutput,
 } from './engine/blind-review.js'
 import { issueDecision } from './engine/decision.js'
+import { REVIEWER_PRESET_ID, startActivationWithPreset } from './agent-presets.js'
 
 export const BLIND_REVIEWER_PROVIDER = 'spawn'
 export const BLIND_REVIEWER_LABEL = 'Lattice 盲评审查者'
@@ -46,6 +47,7 @@ export function createBlindReviewer({
   buildInput = buildBlindReviewInput,
   buildPrompt = buildBlindReviewPrompt,
   outputSchema = BLIND_REVIEW_OUTPUT_SCHEMA,
+  onPresetFallback,
 } = {}) {
   if (store === null || typeof store !== 'object' || typeof store.getProject !== 'function') {
     throw new TypeError('createBlindReviewer({ store }) requires the opened store')
@@ -113,7 +115,8 @@ export function createBlindReviewer({
       : undefined
     let activation
     try {
-      activation = await subagents.startActivation({
+      // P4 token 压缩：盲评审查者跑只读窄 preset；preset 不可用时自动回退继承父 preset。
+      activation = await startActivationWithPreset(subagents, {
         provider,
         label,
         parent: driver,
@@ -122,7 +125,7 @@ export function createBlindReviewer({
         delivery: 'caller',
         signal,
         outputSchema,
-      })
+      }, REVIEWER_PRESET_ID, onPresetFallback)
     } catch (error) {
       return fail('review-unavailable', `盲评审查者启动失败：${error instanceof Error ? error.message : String(error)}`)
     }

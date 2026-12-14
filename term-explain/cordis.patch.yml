@@ -1,0 +1,6 @@
+# dsh bundle layer: 会话名词解释。
+# Host 半边注册 /api/term-explain（用当前会话的 live agent 派生一个 subagent 解释术语），
+# Client 半边注册右键手势、会话头部「术语表」按钮、整窗浮层与 CSS Highlight 高亮。
+- insert:
+    - id: term-explain
+      name: '@liyuera/dsh-term-explain'

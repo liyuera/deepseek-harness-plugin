@@ -2,10 +2,10 @@
  * attempt 执行器（P3-06，spec §8.3 / §8.4 / §8.10）。
  *
  * 一次 attempt = 节点会话上的一个 turn。端口全部注入（offline 可测）：
- *   - `ensureSession({projectId,nodeId,driverSessionId})` → `{ok, sessionId, created}`
+ *   - `ensureSession({projectId,nodeId,driverSessionId})` → `{ok, sessionId, created, measure?}`
  *     （宿主侧由 `sessions.js#openForNode` 的适配器提供：首次 startActivation + pin，
- *     之后复用同一 continuable 会话）；
- *   - `sendTurn({sessionId,driverSessionId,content,signal,attempt})` → `{claim,turnStart,turnEnd,...}`
+ *     之后复用同一 continuable 会话；`measure()` 读该会话累计 provider 用量）；
+ *   - `sendTurn({sessionId,driverSessionId,content,signal,attempt,timeoutMs?})` → `{claim,turnStart,turnEnd,...}`
  *     （宿主侧 P3-07 用 `subagents.sendMessage` 投递实时成交互，claim 来自
  *     `orch_submit_result` 工具结果绑定）；
  *   - `checks`（默认 P3-04 的 `runChecks`）、`baselineSnapshot`/`compareSnapshot`（默认 P3-03）。
@@ -25,21 +25,31 @@
  */
 import { randomUUID } from 'node:crypto'
 import { acceptanceMessage, claimMismatch, evaluateAcceptance, DEFAULT_THRESHOLD } from './acceptance.js'
-import { baseline, compare } from './baseline.js'
+import { baseline, compare, isNoisePath } from './baseline.js'
 import { compileScope } from './glob.js'
 import { runChecks } from './checks.js'
 import { recordAttemptEvidence } from './evidence-collector.js'
 import { assessNodeSecurity } from './security.js'
 import { validateClaim } from './claim.js'
 import { buildApprovalPrompt, buildAttemptPrompt, buildContinuationPrompt } from './prompt.js'
+import {
+  acceptanceShotsDirOf,
+  buildAcceptanceReviewPrompt,
+  validateAcceptanceReport,
+} from './acceptance-review.js'
 import { MAX_ATTEMPTS, decideRetry } from './retry.js'
 
 /** spec §8.10.2：单节点验收 continuation 轮次上限（每轮 = 一个 continuation turn）。 */
 export const DEFAULT_CORRECTION_ROUNDS = 5
 
+/** 默认单轮超时（与 turn-port 的默认值保持一致；节点 expectedDuration 只向上覆盖）。 */
+const DEFAULT_TURN_TIMEOUT_MS = 10 * 60 * 1000
+
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const errorMessage = (error) => (error instanceof Error ? error.message : String(error))
 const fail = (code, message, extra) => ({ ok: false, code, message, ...extra })
+/** 正整数（毫秒超时等）；非法/缺失返回 undefined，交给调用方回退默认值。 */
+const positiveInt = (value) => (Number.isInteger(value) && value > 0 ? value : undefined)
 
 /**
  * @param {object} deps
@@ -67,6 +77,7 @@ export function createAttemptExecutor({
   compareSnapshot = compare,
   isolation: isolationService,
   mergeService,
+  acceptanceService,
   audit,
   now = Date.now,
   createAttemptId = () => `attempt-${randomUUID()}`,
@@ -92,6 +103,8 @@ export function createAttemptExecutor({
     const node = store.getNode(project.id, nodeId)
     if (node === undefined || node === null) return fail('unknown-node', '节点不存在')
     if (node.status !== 'queued') return fail('not-queued', `节点状态 ${String(node.status)} 不可执行`)
+    /** 第三层验收：`acceptanceOf` 指向被验收任务；这类节点走独立评审 prompt/校验。 */
+    const isAcceptanceReview = typeof node.acceptanceOf === 'string' && node.acceptanceOf !== ''
 
     const attemptNo = store.listAttempts(project.id, nodeId)
       .reduce((max, attempt) => Math.max(max, attempt.attemptNo), 0) + 1
@@ -144,8 +157,11 @@ export function createAttemptExecutor({
     // P6-16：可写节点在隔离副本里执行（settings.isolateWorktrees）。准备失败则降级为
     // 共享工作区执行（记录 isolationFallback 证据），不阻塞主流程。
     const settings = isRecord(project.settings) ? project.settings : {}
+    // 验收评审必须在主工作区看真实产物；它只写 `.orchestrator/acceptance/**`，
+    // 不参与隔离/合并（否则评审看到的是副本，文档也回写不了）。
     const wantsIsolation = isRecord(isolationService) && typeof isolationService.prepare === 'function'
       && settings.isolateWorktrees === true
+      && isAcceptanceReview !== true
       && node.readOnly !== true
       && (node.kind === 'task' || node.kind === 'review')
     let isolation = null
@@ -248,6 +264,50 @@ export function createAttemptExecutor({
     }
     await store.putAttempt(attempt)
 
+    // P7：token 计量。会话服务在创建/复用时捕获 Session 引用并注入 `session.measure`，
+    // 它优先从 Session 日志累计**真实 provider 用量**（同 tokenUsage projection 口径；
+    // 日志不可用时才退回 tokenMeter 的上下文压力口径）。这里按 attempt 累计增量写
+    // attempt.cost，供预算结算与详情面板展示；拿不到 measure 时保持 0，不阻断执行。
+    const measureUsage = typeof session.measure === 'function' ? session.measure : null
+    const readUsage = () => {
+      if (measureUsage === null) return null
+      try {
+        const value = measureUsage()
+        if (!isRecord(value)) return null
+        const count = (field) => (Number.isFinite(value[field]) && value[field] >= 0 ? value[field] : 0)
+        return {
+          inputTokens: count('inputTokens'),
+          outputTokens: count('outputTokens'),
+          cacheReadTokens: count('cacheReadTokens'),
+          cacheWriteTokens: count('cacheWriteTokens'),
+        }
+      } catch {
+        return null
+      }
+    }
+    // 说明：measure 在 claim 返回后立即读，turn 收尾阶段的最后一小段 usage 可能尚未落账
+    // （P0 的稳定口径是「turn 结算后 measure」）；因此 attempt.cost 是**略保守的下界**，
+    // 用于预算与展示足够，且不会重复计费。
+    const zeroUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+    // 新会话：把创建期 READY 预热也算进本 attempt（它就是这次执行的开销）；
+    // 复用会话：以进入 attempt 前的累计用量为基线，只记增量，避免重复计费。
+    // 复用会话但此刻还读不到基线（meter 未就绪）→ 先置空，下一次读数作为基线。
+    let lastUsage = session.created === true ? zeroUsage : readUsage()
+    /** 把「本次 attempt 开始以来新增的 provider 用量」累加进 attempt.cost（幂等：只累增量）。 */
+    const recordUsage = () => {
+      const current = readUsage()
+      if (current === null) return
+      if (lastUsage === null) {
+        lastUsage = current
+        return
+      }
+      const currentIn = current.inputTokens + current.cacheReadTokens + current.cacheWriteTokens
+      const lastIn = lastUsage.inputTokens + lastUsage.cacheReadTokens + lastUsage.cacheWriteTokens
+      attempt.cost.tokensIn += Math.max(0, currentIn - lastIn)
+      attempt.cost.tokensOut += Math.max(0, current.outputTokens - lastUsage.outputTokens)
+      lastUsage = current
+    }
+
     if (signal?.aborted === true) {
       return finishBlocked({
         project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
@@ -258,9 +318,44 @@ export function createAttemptExecutor({
     // 4. prompt + turn
     // P6-17：gate/human 节点走审批 prompt（审批员不写文件，通过/驳回由 claim 回传）。
     const isApproval = node.kind === 'gate' || node.kind === 'human'
-    const prompt = isApproval
-      ? buildApprovalPrompt({ project, node, upstream })
-      : buildAttemptPrompt({ project, node, upstream, previousFailure })
+    let prompt
+    if (isAcceptanceReview) {
+      const targetTask = store.getNode(project.id, node.acceptanceOf)
+      if (targetTask === undefined) {
+        return finishBlocked({
+          project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
+          code: 'acceptance-target-missing', stopReason: 'completed',
+          reason: { code: 'acceptance-target-missing', message: `被验收任务不存在：${node.acceptanceOf}` },
+        })
+      }
+      prompt = buildAcceptanceReviewPrompt({
+        project,
+        task: targetTask,
+        review: node,
+        checklist: node.acceptanceChecklist,
+        docPath: node.acceptanceDocPath,
+        shotsDir: acceptanceShotsDirOf(node.acceptanceOf, node.acceptanceRound ?? 1),
+      })
+    } else {
+      prompt = isApproval
+        ? buildApprovalPrompt({ project, node, upstream })
+        : buildAttemptPrompt({
+          project,
+          node,
+          upstream,
+          previousFailure,
+          isolation: isolation !== null ? { isolated: true, dir: isolation.dir } : null,
+        })
+    }
+    // P7：turn 超时可按节点/项目声明（默认 10 分钟不变）。expectedDuration 是节点的
+    // 预计耗时（watchdog 同源），只在**超过默认 10 分钟**时抬高本 attempt 的 turn 超时，
+    // 避免「预计 15 分钟的活被 10 分钟砍掉再整轮重跑」；短于 10 分钟的预计不会缩短超时
+    // （缩短只会让普通任务更容易超时重跑，反而更烧 token）。项目 settings.turnTimeoutMs
+    // 是显式配置，可双向覆盖。
+    const configuredTimeoutMs = positiveInt(settings.turnTimeoutMs)
+    const expectedTimeoutMs = positiveInt(node.expectedDuration)
+    const turnTimeoutMs = configuredTimeoutMs
+      ?? (expectedTimeoutMs === undefined ? undefined : Math.max(expectedTimeoutMs, DEFAULT_TURN_TIMEOUT_MS))
     let turn
     try {
       turn = await sendTurn({
@@ -269,8 +364,10 @@ export function createAttemptExecutor({
         content: [{ type: 'text', text: prompt.text }],
         signal,
         attempt: { attemptId, attemptNo },
+        ...(turnTimeoutMs === undefined ? {} : { timeoutMs: turnTimeoutMs }),
       })
     } catch (error) {
+      recordUsage()
       const aborted = signal?.aborted === true || error?.name === 'AbortError'
       const code = aborted ? 'user-abort' : classifyTurnError(error)
       const stopReason = aborted ? 'user-abort' : (code === 'timeout' ? 'timeout' : 'error')
@@ -279,6 +376,7 @@ export function createAttemptExecutor({
         code, stopReason, reason: { code, message: errorMessage(error) }, extra: { error: errorMessage(error) },
       })
     }
+    recordUsage()
 
     // 5. claim 校验（模型只能声明）
     const verdict = validateClaim(isRecord(turn) ? turn.claim : undefined)
@@ -361,6 +459,14 @@ export function createAttemptExecutor({
         attemptStart: Number.isFinite(attempt.startedAt) ? attempt.startedAt : null,
         attemptEnd: Number.isFinite(now()) ? now() : null,
       })
+      // 系统噪声兜底：`.DS_Store` 这类目录元数据由 Finder 异步改写，不是节点写入。
+      // baseline.walk 已在源头跳过（见 baseline.js 的 OS_METADATA_NAMES）；这里再兜一层——
+      // 旧基线、includeIgnoredDirs 或其它遍历路径把噪声带进 outOfScope 时，只记 evidence.noise，
+      // 不判越界、也不算进只读节点的改动面（否则验收评审会因系统刷元数据被 blocked）。
+      const noiseChanges = attribution.violations.filter((path) => isNoisePath(path))
+      if (noiseChanges.length > 0) {
+        attribution.violations = attribution.violations.filter((path) => !isNoisePath(path))
+      }
       // P6-09：claim 归属兜底。worker 在 claim.changedFiles 里声明了自己改的文件；
       // 越界文件若**没有被 claim 声明**，更可能是同工作区里别人（用户/规划会话/其它
       // worker）在 attempt 期间写的，记为 unclaimedChanges（只提示），不判越界。
@@ -383,6 +489,7 @@ export function createAttemptExecutor({
         attribution.foreign = [...attribution.foreign, ...unclaimedChanges]
       }
       evidence.violations = attribution.violations
+      evidence.noise = noiseChanges
       evidence.foreignChanges = attribution.foreign
       evidence.foreignFrom = attribution.foreignFrom
       evidence.unclaimedChanges = unclaimedChanges
@@ -424,7 +531,14 @@ export function createAttemptExecutor({
       // S2 只读验收：checks.paths 声明的验收文件被开发侧改动 → 直接判失败。
       const acceptanceTamper = acceptanceTamperOf({ checks: checkList, evidence })
       if (acceptanceTamper !== null) evidence.acceptanceTamper = acceptanceTamper
-      const passed = acceptance.ok && mismatch === null && acceptanceTamper === null
+      // 第三层验收：评审节点除了文档 file check，还要校验 claim.acceptance 的结构、
+      // 核对项覆盖、文档/截图真实存在；任一不满足都走 continuation 让评审员重交。
+      const acceptanceReport = isAcceptanceReview
+        ? await validateAcceptanceReport({ review: node, claim: currentClaim, cwd: workspaceCwd })
+        : null
+      const reportFailed = isAcceptanceReview
+        && (acceptanceReport === null || acceptanceReport.ok !== true)
+      const passed = acceptance.ok && mismatch === null && acceptanceTamper === null && reportFailed === false
       const turnEnd = turnValues(currentTurn).turnEnd
       const turnStart = attemptTurnStart
 
@@ -513,6 +627,29 @@ export function createAttemptExecutor({
           }
           evidence.applied = { files: merged.files, deleted: merged.deleted }
         }
+        // 第三层验收：普通任务落 done 前先标 pending，堵住「done 但验收节点还没建」的
+        // 完成判定窗口；验收子节点本身不参与。
+        const shouldOpenAcceptance = isAcceptanceReview !== true
+          && node.kind === 'task'
+          && node.system !== true
+          && typeof acceptanceService?.openForTask === 'function'
+        if (shouldOpenAcceptance) {
+          const current = store.getNode(project.id, nodeId) ?? node
+          const marked = await store.putNode({
+            ...current,
+            acceptanceStatus: 'pending',
+            acceptanceReviewId: null,
+            acceptanceFeedback: null,
+          })
+          if (marked.ok !== true) {
+            return finishBlocked({
+              project, nodeId, attemptId, attemptNo, sessionId: session.sessionId, attempt,
+              code: 'acceptance-state-failed', stopReason: 'completed',
+              reason: { code: 'acceptance-state-failed', message: marked.message ?? '任务验收状态写入失败' },
+              turn: currentTurn, result: currentClaim, evidence, event: 'fail',
+            })
+          }
+        }
         const done = await store.transition(project.id, nodeId, {
           to: 'done',
           event: 'pass',
@@ -539,7 +676,8 @@ export function createAttemptExecutor({
           // best-effort
         }
         // S4：非隔离工作区也落一条合并记录（隔离路径已在 applyIsolated 里记）。
-        if (isolation === null && typeof mergeService?.recordDirect === 'function') {
+        // 验收评审只写 `.orchestrator/acceptance/**`（基线不采集），不需要合并记录。
+        if (isAcceptanceReview !== true && isolation === null && typeof mergeService?.recordDirect === 'function') {
           try {
             await mergeService.recordDirect({
               projectId: project.id,
@@ -553,7 +691,7 @@ export function createAttemptExecutor({
           }
         }
         // S4：验收后锁定 + 交叉漂移检测（把本次改动影响的其它 done 节点标 stale）。
-        if (typeof mergeService?.lockAcceptance === 'function') {
+        if (isAcceptanceReview !== true && typeof mergeService?.lockAcceptance === 'function') {
           try {
             await mergeService.lockAcceptance({
               projectId: project.id,
@@ -566,6 +704,40 @@ export function createAttemptExecutor({
             })
           } catch {
             // 锁写失败不阻塞 done；下一次 sweep/attempt 重试
+          }
+        }
+        // 第三层验收：
+        // - 普通任务：两层机器验收通过 → 在任务下创建验收 review 子节点（失败由 sweep 补偿）；
+        // - 验收子节点：把评审结论写回任务；reject 时任务 done→stale，调度器自动重跑。
+        let acceptanceOpen = null
+        let acceptanceCompletion = null
+        if (isAcceptanceReview && typeof acceptanceService?.completeReview === 'function') {
+          try {
+            acceptanceCompletion = await acceptanceService.completeReview({
+              projectId: project.id,
+              reviewId: nodeId,
+              claim: currentClaim,
+            })
+          } catch (error) {
+            acceptanceCompletion = { ok: false, code: 'acceptance-complete-failed', message: errorMessage(error) }
+          }
+        } else if (shouldOpenAcceptance) {
+          try {
+            acceptanceOpen = await acceptanceService.openForTask({
+              project,
+              task: store.getNode(project.id, nodeId) ?? node,
+              machine: {
+                attemptId,
+                nodeVersion: node.version,
+                treeVersion: project.planVersion,
+                files: Array.isArray(evidence.applied?.files) ? evidence.applied.files : evidence.files,
+                deleted: Array.isArray(evidence.applied?.deleted) ? evidence.applied.deleted : evidence.deleted,
+                checks: checkResult.results,
+                layers: ['attempt'],
+              },
+            })
+          } catch (error) {
+            acceptanceOpen = { ok: false, code: 'acceptance-open-failed', message: errorMessage(error) }
           }
         }
         await store.putAttempt({
@@ -589,17 +761,26 @@ export function createAttemptExecutor({
           evidence,
           checks: checkResult,
           acceptance,
+          ...(acceptanceReport !== null
+            ? { acceptanceReport: acceptanceReport.ok === true
+              ? { ok: true, docPath: acceptanceReport.docPath, verdict: acceptanceReport.verdict, screenshots: acceptanceReport.screenshots.map((item) => item.path) }
+              : acceptanceReport }
+            : {}),
+          ...(acceptanceOpen !== null ? { acceptanceOpen } : {}),
+          ...(acceptanceCompletion !== null ? { acceptanceCompletion } : {}),
           correctionRounds,
           turnStart,
           turnEnd,
         }
       }
 
-      const reason = acceptanceTamper !== null
-        ? { code: acceptanceTamper.code, message: acceptanceTamper.message }
-        : (mismatch !== null && mismatch !== undefined
-          ? mismatch
-          : { code: 'checks-failed', message: acceptanceMessage(acceptance) })
+      const reason = reportFailed
+        ? { code: acceptanceReport?.code ?? 'acceptance-report-invalid', message: acceptanceReport?.message ?? '验收报告不合法' }
+        : (acceptanceTamper !== null
+          ? { code: acceptanceTamper.code, message: acceptanceTamper.message }
+          : (mismatch !== null && mismatch !== undefined
+            ? mismatch
+            : { code: 'checks-failed', message: acceptanceMessage(acceptance) }))
 
       // 审批节点：驳回 = 终态决定，不做 continuation（人工可在 UI 重新发起）。
       if (correctionRounds >= (isApproval ? 0 : maxCorrectionRounds)) {
@@ -649,6 +830,7 @@ export function createAttemptExecutor({
         claim: currentClaim,
         acceptance: { ...acceptance, mismatch },
         evidence,
+        reason,
       })
       let nextTurn
       try {
@@ -658,8 +840,10 @@ export function createAttemptExecutor({
           content: [{ type: 'text', text: continuation.text }],
           signal,
           attempt: { attemptId, attemptNo, correctionRound: correctionRounds },
+          ...(turnTimeoutMs === undefined ? {} : { timeoutMs: turnTimeoutMs }),
         })
       } catch (error) {
+        recordUsage()
         const aborted = signal?.aborted === true || error?.name === 'AbortError'
         const code = aborted ? 'user-abort' : classifyTurnError(error)
         const stopReason = aborted ? 'user-abort' : (code === 'timeout' ? 'timeout' : 'error')
@@ -669,6 +853,7 @@ export function createAttemptExecutor({
           turn: { turnStart, turnEnd }, event: 'fail', correctionRounds,
         })
       }
+      recordUsage()
       const verdictNext = validateClaim(isRecord(nextTurn) ? nextTurn.claim : undefined)
       if (!verdictNext.ok) {
         return finishBlocked({
@@ -862,6 +1047,8 @@ function turnValues(turn) {
 function normalizeChecks(node, project) {
   const nodeChecks = Array.isArray(node.checks) ? node.checks.filter((check) => isRecord(check)) : []
   if (nodeChecks.length > 0) return nodeChecks
+  // 验收评审节点只跑自己的文档检查；不能回落到项目级 checks（会把整套项目验收重跑一遍）。
+  if (typeof node.acceptanceOf === 'string' && node.acceptanceOf !== '') return []
   const settings = isRecord(project.settings) ? project.settings : {}
   return Array.isArray(settings.checks) ? settings.checks.filter((check) => isRecord(check)) : []
 }
@@ -935,18 +1122,28 @@ function attributeOutOfScope({ store, project, nodeId, outOfScope, attemptStart 
  * 只读验收守卫（S2）：checks 里声明 `paths` 的验收脚本/夹具在 attempt 期间不得被开发侧改动。
  * 命中返回 `{code:'acceptance-tampered', message}`；否则 null。
  * `evidence` 为 collectEvidence 的 diff（files/deleted/outOfScope）。
+ *
+ * P7 修正：只有 **命令类 check** 的 `paths` 才是验收脚本/夹具；`glob`/`file` 类
+ * check 的 `paths`/`path` 是**交付物**（plan-prompt 教的是「这次改动必须命中这些
+ * 文件」）。旧实现把 glob 的交付物路径也当验收文件保护，导致写盘节点只要按验收
+ * 命中交付物就必被判 acceptance-tampered（真机 P7：plan v1 的 34 个写盘节点全部
+ * 带这一配置；t-01 因此连判 5 轮失败、盲改 22M tokens 后放弃）。
  */
 export function acceptanceTamperOf({ checks, evidence } = {}) {
+  const isCommandCheck = (check) => isRecord(check)
+    && (check.type === 'cmd' || typeof check.cmd === 'string' || typeof check.command === 'string')
   const paths = (Array.isArray(checks) ? checks : [])
+    .filter(isCommandCheck)
     .flatMap((check) => (Array.isArray(check?.paths) ? check.paths : []))
     .filter((glob) => typeof glob === 'string' && glob !== '')
   if (paths.length === 0) return null
   const matcher = compileScope(paths)
+  // OS 元数据（.DS_Store 等）不是开发侧改动，不能拿它去判「验收文件被篡改」。
   const touched = [
     ...(Array.isArray(evidence?.files) ? evidence.files : []),
     ...(Array.isArray(evidence?.deleted) ? evidence.deleted : []),
     ...(Array.isArray(evidence?.outOfScope) ? evidence.outOfScope : []),
-  ].filter((path) => typeof path === 'string')
+  ].filter((path) => typeof path === 'string' && !isNoisePath(path))
   const hit = [...new Set(touched.filter((path) => matcher(path)))]
   if (hit.length === 0) return null
   return {

@@ -5,11 +5,14 @@
     const PROJECT_STATUS_META = Object.freeze({
       planning: { key: 'hub.status.planning', tone: 'slate' },
       'awaiting-approval': { key: 'hub.status.awaitingApproval', tone: 'amber' },
+      'awaiting-final-review': { key: 'hub.status.awaitingFinalReview', tone: 'amber' },
       running: { key: 'hub.status.running', tone: 'green' },
       idle: { key: 'hub.status.idle', tone: 'amber' },
       paused: { key: 'hub.status.paused', tone: 'amber' },
       stopped: { key: 'hub.status.stopped', tone: 'red' },
       done: { key: 'hub.status.done', tone: 'accent' },
+      // 引擎在跑，但已经派不出任何活（全部剩余节点受阻）：不能沿用绿色的「运行中」。
+      blocked: { key: 'hub.status.blocked', tone: 'red' },
     })
 
     /**
@@ -22,6 +25,11 @@
       }
       if (status === 'paused' && runtime !== null && runtime !== undefined && runtime.stopped === true) {
         return PROJECT_STATUS_META.stopped
+      }
+      // 总览与画布同口径（宿主侧用同一个 shared 判据算 runtime.stalled）：
+      // 引擎在跑却已经派不出任何活、且有受阻节点 → 受阻，不能沿用绿色「运行中」。
+      if (status === 'running' && runtime !== null && runtime !== undefined && runtime.stalled === true) {
+        return PROJECT_STATUS_META.blocked
       }
       return PROJECT_STATUS_META[status] ?? { key: 'hub.status.planning', tone: 'slate' }
     }
@@ -406,7 +414,7 @@
                   type: 'button',
                   className: 'orch-project-open',
                   'aria-label': `打开项目 ${project.name}`,
-                  onClick: () => { onOpenProject(project.id) },
+                  onClick: () => { onOpenProject(project.id, project.status) },
                 }),
                 h('div', { className: 'orch-project-content' },
                   h('div', { className: 'orch-project-top' },
@@ -460,53 +468,393 @@
       )
     }
 
-    /** 新项目的计划起点：在项目 workspace 发起一个只做规划的会话。 */
-    function PlanDraftForm({ project, busy, error, onSubmit, onCancel }) {
+    /** 插件图标（`icon.svg` 内联）：新项目落地页的品牌标记。 */
+    function LatticeMark({ size }) {
+      const dimension = Number.isFinite(size) ? size : 46
+      return h('svg', {
+        className: 'orch-brand-mark',
+        viewBox: '0 0 24 24',
+        width: dimension,
+        height: dimension,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 2,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        focusable: 'false',
+      },
+      h('circle', { cx: 12, cy: 12, r: 8.5, strokeOpacity: 0.8 }),
+      h('rect', { x: 9.5, y: 9.5, width: 5, height: 5, rx: 1.5, fill: 'currentColor', stroke: 'none' }),
+      h('circle', { cx: 6, cy: 6, r: 1.75, fill: 'currentColor', stroke: 'none' }),
+      h('circle', { cx: 18, cy: 18, r: 1.75, fill: 'currentColor', stroke: 'none' }))
+    }
+
+    /** 发送箭头（DSH 新会话 composer 同款，16×16 基准）。 */
+    function SendArrow({ size }) {
+      const dimension = Number.isFinite(size) ? size : 16
+      return h('svg', {
+        viewBox: '0 0 16 16',
+        width: dimension,
+        height: dimension,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        focusable: 'false',
+      },
+      h('path', { d: 'M8 13V3.4' }),
+      h('path', { d: 'M3.7 7.6 8 3.3l4.3 4.3' }))
+    }
+
+    // ── 新项目 composer 的附件（粘贴 / 选择 / 拖入）────────────────────────────
+    // 数量/大小与 src/host/routes.js 的 MAX_PLAN_ATTACHMENTS / ... 保持一致。
+    const LANDING_MAX_ATTACHMENTS = 8
+    const LANDING_MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
+    const LANDING_MAX_ATTACHMENT_TOTAL_BYTES = 12 * 1024 * 1024
+    const LANDING_IMAGE_EXTENSIONS = Object.freeze({
+      'image/png': 'png',
+      'image/jpeg': 'jpg',
+      'image/webp': 'webp',
+      'image/gif': 'gif',
+    })
+
+    /** 受支持的四类图片走原生 ImageBlock；其余文件走只读 FileBlock（附件服务只认这四种图片）。 */
+    function landingAttachmentKindOf(file) {
+      const type = file !== null && file !== undefined && typeof file.type === 'string' ? file.type.toLowerCase() : ''
+      const extension = LANDING_IMAGE_EXTENSIONS[type]
+      if (extension !== undefined) return { kind: 'image', mediaType: type, extension }
+      return { kind: 'file', mediaType: type === '' ? 'application/octet-stream' : type, extension: '' }
+    }
+
+    function newAttachmentId() {
+      try {
+        if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+      } catch {
+        /* fall through */
+      }
+      return `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    }
+
+    function formatAttachmentBytes(bytes) {
+      const value = Number.isFinite(bytes) ? Math.max(0, bytes) : 0
+      if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`
+      if (value >= 1024) return `${Math.max(1, Math.round(value / 1024))} KB`
+      return `${value} B`
+    }
+
+    function readAttachmentAsDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onerror = () => reject(new Error('read-failed'))
+        reader.onload = () => { resolve(typeof reader.result === 'string' ? reader.result : '') }
+        reader.readAsDataURL(file)
+      })
+    }
+
+    /**
+     * 新项目落地页（用户 2026-12-06）：沿用 DSH 新会话页的构图——品牌图标 + 标题 + 版本徽标 +
+     * 一句话 composer。按需求去掉了 workspace/preset 选择、工作树、权限与模型选择；
+     * 输入框内容就是规划会话的 requirement，回车 / 发送 = 原来的「生成计划」。
+     */
+    function ProjectLanding({ phase, project, busy, attachmentsSupported, error, onSubmit, onRefresh }) {
       const [requirement, setRequirement] = React.useState('')
+      const [attachments, setAttachments] = React.useState([])
+      const [readingAttachments, setReadingAttachments] = React.useState(false)
+      const [attachmentError, setAttachmentError] = React.useState(null)
+      const [dragActive, setDragActive] = React.useState(false)
+      const fileInputRef = React.useRef(null)
+      const attachmentsRef = React.useRef(attachments)
+      const readingRef = React.useRef(false)
+      React.useEffect(() => { attachmentsRef.current = attachments }, [attachments])
+      const ready = phase === 'no-nodes' || phase === 'ready'
+      const failed = phase === 'error' || phase === 'project-error'
+      const canSubmit = ready && !busy && !readingAttachments && (requirement.trim() !== '' || attachments.length > 0)
+
+      const removeAttachment = (id) => {
+        setAttachments(previous => previous.filter(item => item.id !== id))
+        setAttachmentError(null)
+      }
+
+      /** 校验数量/大小后读入 base64；图片同时保留 data URL 供缩略图。 */
+      const addFiles = async (fileList) => {
+        if (!ready || readingRef.current || busy) return
+        if (attachmentsSupported !== true) {
+          setAttachmentError(t('landing.attachHostStale'))
+          return
+        }
+        const files = []
+        for (const file of Array.from(fileList ?? [])) {
+          if (file === null || typeof file !== 'object') continue
+          if (typeof file.size !== 'number' || typeof file.type !== 'string') continue
+          files.push(file)
+        }
+        if (files.length === 0) return
+        const current = attachmentsRef.current
+        let count = current.length
+        let total = current.reduce((sum, item) => sum + (Number.isFinite(item.size) ? item.size : 0), 0)
+        let nextError = null
+        const accepted = []
+        for (const file of files) {
+          if (count >= LANDING_MAX_ATTACHMENTS) {
+            nextError = t('landing.attachTooMany', { max: String(LANDING_MAX_ATTACHMENTS) })
+            break
+          }
+          if (file.size > LANDING_MAX_ATTACHMENT_BYTES) {
+            nextError = t('landing.attachTooLarge', { name: file.name || t('landing.attachFallbackName'), max: '8' })
+            continue
+          }
+          if (total + file.size > LANDING_MAX_ATTACHMENT_TOTAL_BYTES) {
+            nextError = t('landing.attachTotalTooLarge', { max: '12' })
+            break
+          }
+          accepted.push(file)
+          count += 1
+          total += file.size
+        }
+        if (accepted.length === 0) {
+          setAttachmentError(nextError)
+          return
+        }
+        readingRef.current = true
+        setReadingAttachments(true)
+        setAttachmentError(null)
+        try {
+          const loaded = []
+          for (let index = 0; index < accepted.length; index += 1) {
+            const file = accepted[index]
+            const dataUrl = await readAttachmentAsDataUrl(file)
+            const comma = dataUrl.indexOf(',')
+            const data = comma >= 0 ? dataUrl.slice(comma + 1) : ''
+            if (data === '') continue
+            const kind = landingAttachmentKindOf(file)
+            const fallbackName = kind.kind === 'image'
+              ? `pasted-image-${Date.now().toString(36)}-${String(index + 1)}.${kind.extension}`
+              : `attachment-${Date.now().toString(36)}-${String(index + 1)}`
+            const rawName = typeof file.name === 'string' && file.name.trim() !== '' ? file.name.trim() : fallbackName
+            loaded.push({
+              id: newAttachmentId(),
+              kind: kind.kind,
+              mediaType: kind.mediaType,
+              name: rawName.slice(0, 255),
+              size: file.size,
+              data,
+              previewUrl: kind.kind === 'image' ? dataUrl : null,
+            })
+          }
+          if (loaded.length > 0) setAttachments(previous => [...previous, ...loaded])
+          if (nextError !== null) setAttachmentError(nextError)
+        } catch {
+          setAttachmentError(t('landing.attachReadFailed'))
+        } finally {
+          readingRef.current = false
+          setReadingAttachments(false)
+        }
+      }
+
+      /** 粘贴：只接管文件/图片，纯文本粘贴保持浏览器默认行为。 */
+      const onPaste = (event) => {
+        const clipboard = event.clipboardData
+        if (clipboard === null || clipboard === undefined) return
+        let files = []
+        try { files = Array.from(clipboard.files ?? []) } catch { files = [] }
+        if (files.length === 0) {
+          try {
+            for (const item of Array.from(clipboard.items ?? [])) {
+              if (item?.kind !== 'file' || typeof item.getAsFile !== 'function') continue
+              const file = item.getAsFile()
+              if (file !== null && file !== undefined) files.push(file)
+            }
+          } catch {
+            /* ignore unusual clipboard shapes */
+          }
+        }
+        if (files.length === 0) return
+        event.preventDefault()
+        void addFiles(files)
+      }
+
+      const onDrop = (event) => {
+        event.preventDefault()
+        setDragActive(false)
+        let files = []
+        try { files = Array.from(event.dataTransfer?.files ?? []) } catch { files = [] }
+        if (files.length > 0) void addFiles(files)
+      }
+
+      const submitDraft = () => {
+        if (!canSubmit) return
+        setAttachmentError(null)
+        onSubmit({
+          requirement: requirement.trim(),
+          attachments: attachments.map(item => ({
+            kind: item.kind,
+            ...(item.kind === 'image' ? { mediaType: item.mediaType } : {}),
+            name: item.name,
+            data: item.data,
+          })),
+        })
+      }
       const submit = (event) => {
         event.preventDefault()
-        const text = requirement.trim()
-        if (busy || text === '') return
-        onSubmit(text)
+        submitDraft()
       }
+      // Enter 发送、Shift+Enter 换行（中文输入法组词中不抢 Enter）。
+      const onKeyDown = (event) => {
+        if (event.key !== 'Enter' || event.shiftKey) return
+        const native = event.nativeEvent
+        if (native !== null && native !== undefined && (native.isComposing === true || native.keyCode === 229)) return
+        event.preventDefault()
+        submitDraft()
+      }
+      if (!ready) {
+        return h('div', {
+          className: 'orch-canvas-empty',
+          'data-orch-surface': 'canvas',
+          'data-orch-stage': 'canvas',
+          'data-orch-state': phase,
+        },
+        h('div', { className: 'orch-landing' },
+          h('div', { className: 'orch-landing-state' },
+            failed
+              ? h('strong', null, t('landing.error'))
+              : h('span', { className: 'orch-spinner', 'aria-hidden': 'true' }),
+            failed
+              ? h('span', null, error ?? '未知错误')
+              : h('span', null, phase === 'idle' ? t('landing.preparing') : t('landing.loading')),
+            failed
+              ? h('div', { className: 'orch-empty-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'orch-btn',
+                  'data-orch-act': 'refresh',
+                  onClick: onRefresh,
+                }, svgIcon('refresh', 12), t('landing.retry')))
+              : null)))
+      }
+      const attachmentRail = attachments.length > 0 || readingAttachments
       return h('div', {
-        className: 'orch-plan-draft',
-        role: 'dialog',
-        'aria-modal': 'true',
-        'aria-label': t('plan.title'),
-        'data-orch-plan-draft': 'true',
+        className: 'orch-canvas-empty',
+        'data-orch-surface': 'canvas',
+        'data-orch-stage': 'canvas',
+        'data-orch-state': 'no-nodes',
       },
-      h('form', { className: 'orch-plan-card', onSubmit: submit },
-        h('div', { className: 'orch-plan-title' }, t('plan.title')),
-        h('div', { className: 'orch-plan-project' },
-          h('strong', null, project.name),
-          h('code', null, project.cwd)),
-        h('div', { className: 'orch-note' }, t('plan.intro')),
-        h('div', { className: 'orch-field' },
-          h('label', null, t('plan.requirement')),
+      h('div', { className: 'orch-landing' },
+        h('div', { className: 'orch-landing-inner' },
+          h('div', { className: 'orch-brand' },
+            h(LatticeMark, { size: 34 }),
+            h('div', { className: 'orch-brand-title-group' },
+              h('h1', { className: 'orch-brand-name' }, 'Lattice'),
+              h('span', { className: 'orch-brand-version' }, `v${ORCHESTRATOR_VERSION}`))),
+          h('form', {
+            className: `orch-composer${dragActive ? ' is-dropping' : ''}`,
+            'data-orch-landing': 'composer',
+            'aria-label': t('plan.title'),
+            onSubmit: submit,
+            onPaste,
+            onDragOver: (event) => {
+              event.preventDefault()
+              if (!dragActive) setDragActive(true)
+            },
+            onDragLeave: (event) => {
+              if (event.currentTarget.contains(event.relatedTarget)) return
+              setDragActive(false)
+            },
+            onDrop,
+          },
+          attachmentRail
+            ? h('div', { className: 'orch-attachments', 'data-orch-attachments': String(attachments.length) },
+              attachments.map(item => h('div', {
+                key: item.id,
+                className: `orch-attachment orch-attachment-${item.kind}`,
+                'data-orch-attachment': item.kind,
+              },
+              item.kind === 'image'
+                ? h('img', { className: 'orch-attachment-thumb', src: item.previewUrl, alt: item.name })
+                : h('span', { className: 'orch-attachment-fileicon', 'aria-hidden': 'true' }, svgIcon('file', 18)),
+              item.kind === 'image'
+                ? null
+                : h('span', { className: 'orch-attachment-meta' },
+                  h('span', { className: 'orch-attachment-name', title: item.name }, item.name),
+                  h('span', { className: 'orch-attachment-size' }, formatAttachmentBytes(item.size))),
+              h('button', {
+                type: 'button',
+                className: 'orch-attachment-remove',
+                'data-orch-act': 'remove-attachment',
+                'aria-label': t('landing.attachRemove', { name: item.name }),
+                title: t('landing.attachRemove', { name: item.name }),
+                disabled: busy || readingAttachments,
+                onClick: () => { removeAttachment(item.id) },
+              }, svgIcon('close', 12)))),
+              readingAttachments
+                ? h('span', { className: 'orch-attachment-reading' },
+                  h('span', { className: 'orch-spinner orch-spinner-sm', 'aria-hidden': 'true' }),
+                  t('landing.attachReading'))
+                : null)
+            : null,
           h('textarea', {
-            rows: 4,
             value: requirement,
-            placeholder: t('plan.placeholder'),
-            disabled: busy,
+            placeholder: t('landing.placeholder'),
+            'aria-label': t('landing.placeholder'),
+            rows: 3,
             autoFocus: true,
-            onChange: (event) => { setRequirement(event.target.value) },
-          })),
-        error === null || error === undefined
-          ? null
-          : h('div', { className: 'orch-form-error', role: 'alert' }, error),
-        h('div', { className: 'orch-plan-actions' },
-          h('button', {
-            type: 'submit',
-            className: 'orch-btn orch-btn-primary',
-            disabled: busy || requirement.trim() === '',
-          }, svgIcon('spark', 13), busy ? t('plan.starting') : t('plan.submit')),
-          h('button', {
-            type: 'button',
-            className: 'orch-btn',
             disabled: busy,
-            onClick: onCancel,
-          }, t('plan.cancel')))))
+            onChange: (event) => { setRequirement(event.target.value) },
+            onKeyDown,
+          }),
+          h('div', { className: 'orch-composer-foot' },
+            h('div', { className: 'orch-composer-tools' },
+              h('button', {
+                type: 'button',
+                className: 'orch-attach',
+                'data-orch-act': 'attach',
+                'aria-label': attachmentsSupported === true ? t('landing.attach') : t('landing.attachHostStale'),
+                title: attachmentsSupported === true ? t('landing.attach') : t('landing.attachHostStale'),
+                disabled: busy || readingAttachments || attachments.length >= LANDING_MAX_ATTACHMENTS,
+                onClick: () => {
+                  if (attachmentsSupported !== true) {
+                    setAttachmentError(t('landing.attachHostStale'))
+                    return
+                  }
+                  fileInputRef.current?.click?.()
+                },
+              }, svgIcon('plus', 16)),
+              h('span', { className: 'orch-composer-hint' },
+                t('landing.hint', { project: project === null || project === undefined ? '' : project.name }))),
+            h('button', {
+              type: 'submit',
+              className: 'orch-send',
+              'data-orch-act': 'start-plan',
+              disabled: !canSubmit,
+              'aria-label': busy ? t('plan.starting') : t('landing.send'),
+              title: busy ? t('plan.starting') : t('landing.send'),
+            }, busy
+              ? h('span', { className: 'orch-send-spin', 'aria-hidden': 'true' })
+              : h(SendArrow, { size: 16 }))),
+          h('input', {
+            ref: fileInputRef,
+            className: 'orch-file-input',
+            type: 'file',
+            multiple: true,
+            tabIndex: -1,
+            'aria-hidden': 'true',
+            onChange: (event) => {
+              // FileList 是 input 的 live 视图：先把 File 拷成静态数组，再清空 input，
+              // 否则 value='' 会让 picked 立刻变空，用户通过 + 选的文件就“消失”了。
+              const picked = event.currentTarget.files
+              const files = picked === null || picked === undefined ? [] : Array.from(picked)
+              event.currentTarget.value = ''
+              if (files.length > 0) void addFiles(files)
+            },
+          }),
+          attachmentError !== null
+            ? h('div', { className: 'orch-form-error', role: 'alert' }, attachmentError)
+            : null,
+          error === null || error === undefined
+            ? null
+            : h('div', { className: 'orch-form-error', role: 'alert' }, error)))))
     }
 
     /**
@@ -795,6 +1143,8 @@
         proposals: null,
         /** v2/S1：版本/变更集/决策/需求（state 路由的 versions）。 */
         versions: null,
+        /** 宿主能力（新 host 返回 `{attachments:boolean}`；旧 host 为 null → 附件入口禁用）。 */
+        capabilities: null,
         error: null,
       })
       /** 当前打开的项目 id；null = 项目总览。 */
@@ -804,8 +1154,7 @@
       const [creatingProject, setCreatingProject] = React.useState(false)
       const [createBusy, setCreateBusy] = React.useState(false)
       const [createError, setCreateError] = React.useState(null)
-      /** 新项目空态的「生成计划」表单。 */
-      const [planDraftOpen, setPlanDraftOpen] = React.useState(false)
+      /** 新项目落地页 composer 的提交状态与错误（发起到项目规划会话）。 */
       const [planDraftBusy, setPlanDraftBusy] = React.useState(false)
       const [planDraftError, setPlanDraftError] = React.useState(null)
       /** 删除项目确认弹窗：{ id, name, running }（总览卡片与项目顶栏共用）。 */
@@ -829,6 +1178,23 @@
       /** light DOM toast（`data-orch-toast`）：画布 `onNotice` 推来的可见反馈，2.6s 自动消失。 */
       const [toast, setToast] = React.useState(null)
       const toastNonceRef = React.useRef(0)
+      /**
+       * 面板内文件预览请求（`{ path, line, sessionId, cwd }`）：聊天里点文件链接时由
+       * `installFilePreviewBridge`（100-panel.js）接住宿主抛的「没有在屏会话」错误后填进来；
+       * null = 没有打开的预览。
+       */
+      const [filePreview, setFilePreview] = React.useState(null)
+      // 宿主右侧栏在面板模式下没有「在屏会话」，聊天里的文件链接改由面板内预览（见
+      // 100-panel.js 的 installFilePreviewBridge）。只在主面板挂载期间接管，卸载即撤；
+      // 相对路径的根用当前项目工作区（节点会话都跑在项目工作区/它的隔离副本里）。
+      const previewCwd = data.project !== null && data.project !== undefined && typeof data.project.cwd === 'string'
+        ? data.project.cwd
+        : (data.context !== null && data.context !== undefined && typeof data.context.driverCwd === 'string' ? data.context.driverCwd : null)
+      const previewCwdRef = React.useRef(previewCwd)
+      React.useEffect(() => { previewCwdRef.current = previewCwd }, [previewCwd])
+      React.useLayoutEffect(() => filePreviewBridge.arm((request) => {
+        setFilePreview({ ...request, cwd: previewCwdRef.current })
+      }), [])
       /**
        * 画布可见反馈入口（Task 6d）：主面板 light DOM toast。重复文案用 nonce 重置计时，
        * 保证连点同一个按钮也每次都能看到提示。
@@ -919,7 +1285,12 @@
             setOpeningNodeId(null)
             openingRef.current = null
             // driver 变了：清选中但保留空态面板（不是用户点空白，别把面板收掉）。
-            dispatchPanel({ type: 'clear-selection' })
+            // 用户 2026-12-06：进入非规划项目时面板已主动收起（无选中 + emptyHidden），
+            // 这里不能再 clear-selection 把它重新展开。
+            const panelSnapshot = getPanelSnapshot()
+            if (panelSnapshot.selectedNodeId !== null || panelSnapshot.emptyHidden !== true) {
+              dispatchPanel({ type: 'clear-selection' })
+            }
           }
           loadedDriverRef.current = nextDriver
           diag.dataPhase = 'ready'
@@ -936,6 +1307,7 @@
             execution: event.execution ?? null,
             proposals: event.proposals ?? null,
             versions: event.versions ?? previous.versions ?? null,
+            capabilities: event.capabilities ?? previous.capabilities ?? null,
             error: null,
           }))
         }
@@ -978,18 +1350,20 @@
       }, [panel.overlayOpen, selectedProjectId, reloadToken])
 
       /** 打开一个项目（总览卡片点击 / 新建成功）。 */
-      const openProject = React.useCallback((projectId) => {
+      const openProject = React.useCallback((projectId, projectStatus) => {
         if (typeof projectId !== 'string' || projectId === '') return
         selectedProjectRef.current = projectId
         resumeProjectId = projectId
         setSelectedProjectId(projectId)
         setCreatingProject(false)
         setCreateError(null)
-        setPlanDraftOpen(false)
         setPlanDraftError(null)
         // 换项目时重置「合成项目节点」显式开关（已有 planner 的项目会自动重新显示）。
         setShowProjectNode(false)
         dispatchPanel({ type: 'clear-selection' })
+        // 用户 2026-12-06：进入项目默认收起右侧悬浮栏（只留右下角 FAB，点卡片再展开）；
+        // 项目规划阶段（status=planning）例外，保留空态面板/规划入口。
+        if (projectStatus !== 'planning') dispatchPanel({ type: 'collapse' })
         setData(previous => ({ ...previous, view: 'project', phase: 'project-loading', error: null }))
       }, [])
 
@@ -1000,7 +1374,6 @@
         setSelectedProjectId(null)
         setCreatingProject(false)
         setCreateError(null)
-        setPlanDraftOpen(false)
         setPlanDraftError(null)
         setDeleteTarget(null)
         setShowProjectNode(false)
@@ -1103,7 +1476,8 @@
             if (notApplied) showToast('项目已创建，但执行配置未写入：请重启 DSH 后重试')
           }
           setCreatingProject(false)
-          openProject(created.id)
+          // 新项目处于规划阶段：按 planning 处理，保留右侧面板（规划入口）。
+          openProject(created.id, created.status ?? 'planning')
           setReloadToken(value => value + 1)
         } finally {
           setCreateBusy(false)
@@ -1144,28 +1518,30 @@
         }
       }, [data.project, showToast])
 
-      const startPlanDraft = React.useCallback(() => {
-        setPlanDraftOpen(true)
-        setPlanDraftError(null)
-      }, [])
-
-      const cancelPlanDraft = React.useCallback(() => {
-        if (planDraftBusy) return
-        setPlanDraftOpen(false)
-        setPlanDraftError(null)
-      }, [planDraftBusy])
-
       /** 在项目 workspace 发起规划会话；agent 只拆计划，审批仍回编排台。 */
-      const createPlanDraft = React.useCallback(async (requirement) => {
+      const createPlanDraft = React.useCallback(async (input) => {
         const project = data.project
         if (project === null || planDraftBusy) return
+        const requirement = typeof input === 'string'
+          ? input
+          : (input !== null && typeof input === 'object' && typeof input.requirement === 'string' ? input.requirement : '')
+        const attachments = input !== null && typeof input === 'object' && Array.isArray(input.attachments)
+          ? input.attachments
+          : []
+        const text = requirement.trim()
+        if (text === '' && attachments.length === 0) return
         setPlanDraftBusy(true)
         setPlanDraftError(null)
         try {
-          const body = await postJson(API.planDraft, {
+          const payload = {
             projectId: project.id,
-            requirement,
-          })
+            requirement: text,
+            ...(attachments.length === 0 ? {} : { attachments }),
+          }
+          // 带附件要绕过命令通道：它的 JSON body 上限是 64 KiB；plan/draft 路由单独放宽。
+          const body = attachments.length === 0
+            ? await postJson(API.planDraft, payload)
+            : await postJsonDirect(API.planDraft, payload)
           if (body.ok !== true) {
             setPlanDraftError(errorText(body))
             return
@@ -1175,7 +1551,6 @@
             setPlanDraftError('规划已发起，但响应缺少 driverSessionId')
             return
           }
-          setPlanDraftOpen(false)
           // 不再跳转到会话：留在画布，立即绘制并选中项目节点；悬浮窗「对话」= 项目主控会话。
           setData(previous => previous.project === null
             ? previous
@@ -1618,9 +1993,20 @@
             showToast(errorText(body))
             return
           }
+          const planVersion = body.data?.plan?.planVersion ?? project.planVersion
           showToast(action === 'approve-plan'
-            ? `已批准计划 v${String(body.data?.plan?.planVersion ?? project.planVersion)}，叶子已置 ready`
-            : '已驳回计划，项目回到 planning')
+            ? `已批准计划 v${String(planVersion)}，叶子已置 ready`
+            : action === 'reject-plan'
+              ? '已驳回计划，项目回到 planning'
+              : action === 'approve-final-review'
+                ? `终审通过，计划 v${String(planVersion)} 已生效`
+                : action === 'reject-final-review'
+                  ? '终审驳回，项目回到 planning'
+                  : action === 'retry-approval'
+                    ? '已重新发起自动审批，进度见审批节点'
+                    : action === 'retry-final-review'
+                      ? '已重新发起终审，进度见终审节点'
+                      : '计划动作已完成')
           refresh()
         } finally {
           setApprovalBusy(false)
@@ -1802,6 +2188,9 @@
         return () => { perfRunner = null }
       }, [])
 
+      // 文件预览的打开状态（Esc 级联用布尔值做依赖，避免每次请求都重装监听）。
+      const filePreviewOpen = filePreview !== null
+
       // 全局快捷键（只在编排台主面板挂载且焦点不在输入框时生效）：
       //   Esc  原型级联：先收画布浮层/右键菜单 → 再收起面板 → 最后离开主面板；
       //   O    切换面板（收起 ↔ 展开）；? 打开原型快捷键浮层。
@@ -1824,6 +2213,12 @@
           // 画布内的 Esc 前两级（快捷键浮层 / 右键菜单）在画布 shadowRoot 里就消费并 stopPropagation；
           // 焦点在 light DOM（面板）时这里补问一次，保证「? 浮层 → 菜单 → 面板 → 返回对话」的级联一致。
           if (event.key === 'Escape') {
+            // 文件预览在最上层：Esc 先关预览，不级联到「收起面板 / 离开主面板」。
+            if (filePreviewOpen) {
+              event.preventDefault()
+              setFilePreview(null)
+              return
+            }
             const canvas = canvasApiRef.current
             if (canvas !== null && typeof canvas.hideTransient === 'function' && canvas.hideTransient()) {
               event.preventDefault()
@@ -1860,7 +2255,7 @@
         }
         window.addEventListener('keydown', onKeyDown)
         return () => { window.removeEventListener('keydown', onKeyDown) }
-      }, [panel.overlayOpen, showToast])
+      }, [panel.overlayOpen, showToast, filePreviewOpen])
 
       if (!panel.overlayOpen) return null
 
@@ -1881,18 +2276,6 @@
       const emptyNoPlan = !inOverview && fixture === null && data.phase === 'ready'
         && data.project !== null && realNodes.length === 0 && syntheticProjectNode === null
       const emptyPhase = data.phase === 'ready' ? 'no-nodes' : data.phase
-      const emptyTitle = data.phase === 'loading' || data.phase === 'project-loading' ? '读取编排项目…'
-        : data.phase === 'error' || data.phase === 'project-error' ? '读取失败'
-          : data.phase === 'idle' ? '准备中…'
-            : `项目「${data.project === null ? '未命名' : data.project.name}」还没有节点`
-      const emptyText = data.phase === 'loading' || data.phase === 'project-loading'
-        ? '正在读取项目与节点。'
-        : data.phase === 'error' || data.phase === 'project-error'
-          ? data.error ?? '未知错误'
-          : data.phase === 'idle'
-            ? '切换到 Lattice 后读取项目。'
-            : '点「生成计划」让 agent 在项目工作区拆解任务，或点「刷新」重读。'
-      const emptyRefresh = data.phase === 'project-error' || data.phase === 'project-loading' || data.phase === 'ready'
 
       return h('div', {
         className: 'orch-main',
@@ -1956,21 +2339,18 @@
               onUiAction: (action, detail) => reportUiAction(action, detail ?? null),
               onEngineAction: runEngineAction,
             })
-            : h(CanvasEmptyState, {
+            : h(ProjectLanding, {
               phase: emptyPhase,
-              detail: { title: emptyTitle, text: emptyText, refresh: emptyRefresh, plan: data.phase === 'ready' },
-              onRefresh: refresh,
-              onStartPlan: data.phase === 'ready' ? startPlanDraft : null,
-            }),
-          planDraftOpen && data.project !== null
-            ? h(PlanDraftForm, {
               project: data.project,
               busy: planDraftBusy,
-              error: planDraftError,
+              // 旧 host 的 state 没有 capabilities 字段：禁用附件入口，避免静默丢附件。
+              attachmentsSupported: data.capabilities !== null && data.capabilities !== undefined
+                && data.capabilities.attachments === true,
+              // ready 时显示 composer 的提交错误；加载/失败相位显示 state 读取错误。
+              error: data.phase === 'ready' ? planDraftError : (data.error ?? null),
               onSubmit: createPlanDraft,
-              onCancel: cancelPlanDraft,
-            })
-            : null,
+              onRefresh: refresh,
+            }),
           emptyNoPlan
             ? null
             : h(ChatFab, {
@@ -2003,8 +2383,9 @@
             proposals: data.proposals,
             approvalBusy,
             inlineChat: data.context?.inlineChat === true,
-            onApprovePlan: () => { void runPlanAction('approve-plan') },
-            onRejectPlan: (reason) => { void runPlanAction('reject-plan', { reason }) },
+            onApprovePlan: (stage) => { void runPlanAction(stage === 'final' ? 'approve-final-review' : 'approve-plan') },
+            onRejectPlan: (reason, stage) => { void runPlanAction(stage === 'final' ? 'reject-final-review' : 'reject-plan', { reason }) },
+            onRetryPlan: (stage) => { void runPlanAction(stage === 'final' ? 'retry-final-review' : 'retry-approval') },
             onProposalAction: (proposalId, action) => { void runProposalAction(proposalId, action) },
             onGateAction: (gateId, action) => { void runGateAction(gateId, action) },
             onRetryNode: (nodeId) => { void runRetryNode(nodeId) },
@@ -2075,6 +2456,10 @@
           onCancel: () => { if (!settingsBusy) setSettingsOpen(false) },
         })))
         : null,
+      // 面板内文件预览：聊天里点文件链接时（面板模式下宿主的右侧栏不可用）走这里。
+      filePreview === null
+        ? null
+        : h(FilePreviewModal, { request: filePreview, onClose: () => { setFilePreview(null) } }),
       // 画布反馈 toast：light DOM + 固定底部居中 + z-index 高于面板（原型 `.overlay-notice` 同款
       // 位置，但不再受 shadow 层叠/面板遮挡）。`role=status` 让读屏也能读到。
       toast === null

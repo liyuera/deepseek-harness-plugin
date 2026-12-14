@@ -187,3 +187,30 @@ test('叶子指标顺序与「尝试」warn 档符合原型 leafMetrics', () => 
     { label: '上次', value: '验收 2 项未过', tone: 'err' },
   ])
 })
+
+test('进入画布首屏：可见树在可用区内水平 + 垂直居中（面板打开时避开面板）', () => {
+  const initial = CLIENT_TEXT.slice(CLIENT_TEXT.indexOf('function initialView()'), CLIENT_TEXT.indexOf('function centerOn('))
+  assert.ok(initial.includes('const k = ZOOM_MIN'), '进入画布必须先缩到 45%（最小缩放）')
+  assert.ok(initial.includes('const areaW = Math.max(240, rect.width - (panelVisible ? 430 : 0))'),
+    '可用宽度必须扣除右侧面板')
+  assert.ok(initial.includes('view.x = areaW / 2 - (bounds.minX + contentW / 2) * k'),
+    '水平方向必须按整棵可见树居中')
+  assert.ok(initial.includes('view.y = rect.height / 2 - (bounds.minY + contentH / 2) * k'),
+    '垂直方向必须按整棵可见树居中')
+  assert.equal(initial.includes('view.x = 24 - bounds.minX * k'), false, '首屏不能再固定左缘')
+  // 首屏算居中前必须已经知道面板是否可见（否则会把收起的面板宽度也算掉）。
+  const panelInit = CLIENT_TEXT.indexOf('if (opts.panelVisible !== undefined) setPanelVisible(opts.panelVisible)')
+  const dataInit = CLIENT_TEXT.indexOf('setData(opts.data)')
+  assert.ok(panelInit !== -1 && dataInit !== -1 && panelInit < dataInit, '面板可见性必须先于 setData 同步')
+})
+
+test('用户 2026-12-06：最小缩放 45%，节点内容不随缩放隐藏', () => {
+  assert.ok(CLIENT_TEXT.includes('const ZOOM_MIN = 0.45'), '最小缩放必须是 45%')
+  assert.ok(CLIENT_TEXT.includes('Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, view.k * factor))'), '滚轮缩放必须夹到新的最小值')
+  assert.ok(CLIENT_TEXT.includes('Math.min(1.05, Math.max(ZOOM_MIN, '), '适应画面也必须夹到 45%')
+  // 低缩放精简档（<50%）整体取消：intent/meta/metrics/progress 与徽标文案在任何缩放下都可见。
+  assert.equal(CLIENT_TEXT.includes('data-zoom-tier'), false, '不得再按缩放隐藏节点内容')
+  assert.equal(/view\.k < 0\.5/.test(CLIENT_TEXT), false, '不得再按 50% 切精简档')
+  assert.ok(CLIENT_TEXT.includes('.node .intent{'), '节点正文样式必须保留')
+  assert.ok(CLIENT_TEXT.includes('.node .metrics{'), '节点指标样式必须保留')
+})

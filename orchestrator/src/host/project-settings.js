@@ -13,7 +13,18 @@
  *   qualityGate        布尔：叶子完成后评估质量门禁
  *   qualityThresholds  0–1 数字；未知阈值键拒绝
  *   allowDangerousChecks 布尔：危险 checks 逃生阀（UI 不暴露，只给 agent/运维）
+ *   turnTimeoutMs      60000–3600000 整数毫秒：单轮 turn 超时（默认 10 分钟；节点 expectedDuration 优先）
+ *   budget             预算是对象：attempts / tokens / activeHours / dayTokens 为正数；
+ *                      tokens/dayTokens 未配置时不做运行时上限（保持既有行为）
+ *   workerTools        worker 全局工具白名单（token 压缩 P2）：mode minimal/inherit、
+ *                      groups（browser/gui/miniprogram）、allow/deny（精确工具名）；
+ *                      deny 不能排除 claim 工具 orch_submit_result
+ *   workerNotices      worker 完成通知策略（token 压缩 P3）：'drop'（默认，撤掉主控
+ *                      planner 上的 subagent-settled 通知，避免无谓的管理回合）/
+ *                      'keep'（保留通知，旧行为）
  */
+
+import { CLAIM_TOOL_NAME, WORKER_TOOL_GROUP_KEYS } from './worker-tools.js'
 
 export const PROJECT_SETTING_KEYS = Object.freeze([
   'isolateWorktrees',
@@ -23,7 +34,13 @@ export const PROJECT_SETTING_KEYS = Object.freeze([
   'qualityGate',
   'qualityThresholds',
   'allowDangerousChecks',
+  'turnTimeoutMs',
+  'budget',
+  'workerTools',
+  'workerNotices',
 ])
+
+export const BUDGET_KEYS = Object.freeze(['attempts', 'tokens', 'activeHours', 'dayTokens'])
 
 export const QUALITY_THRESHOLD_KEYS = Object.freeze([
   'minEvidenceCoverage',
@@ -79,6 +96,79 @@ export function normalizeProjectSettings(raw) {
   if (raw.qualityGate !== undefined) {
     if (typeof raw.qualityGate !== 'boolean') return invalid('qualityGate 必须是布尔值')
     patch.qualityGate = raw.qualityGate
+  }
+  if (raw.turnTimeoutMs !== undefined) {
+    if (!Number.isInteger(raw.turnTimeoutMs) || raw.turnTimeoutMs < 60_000 || raw.turnTimeoutMs > 3_600_000) {
+      return invalid('turnTimeoutMs 必须是 60000–3600000 的整数毫秒')
+    }
+    patch.turnTimeoutMs = raw.turnTimeoutMs
+  }
+  if (raw.budget !== undefined) {
+    if (!isPlainObject(raw.budget)) return invalid('budget 必须是对象')
+    const badKey = Object.keys(raw.budget).find((key) => !BUDGET_KEYS.includes(key))
+    if (badKey !== undefined) return invalid(`未知预算项：${badKey}`)
+    const budget = {}
+    for (const [key, value] of Object.entries(raw.budget)) {
+      if (key === 'attempts') {
+        if (!Number.isInteger(value) || value < 1 || value > 1000) return invalid('budget.attempts 必须是 1–1000 的整数')
+      } else if (key === 'tokens' || key === 'dayTokens') {
+        if (!Number.isInteger(value) || value < 1) return invalid(`budget.${key} 必须是正整数`)
+      } else if (!Number.isFinite(value) || value <= 0 || value > 8760) {
+        return invalid('budget.activeHours 必须是 0–8760 的正数')
+      }
+      budget[key] = value
+    }
+    patch.budget = budget
+  }
+  if (raw.workerNotices !== undefined) {
+    if (raw.workerNotices !== 'drop' && raw.workerNotices !== 'keep') {
+      return invalid("workerNotices 必须是 'drop' 或 'keep'")
+    }
+    patch.workerNotices = raw.workerNotices
+  }
+  if (raw.workerTools !== undefined) {
+    if (!isPlainObject(raw.workerTools)) return invalid('workerTools 必须是对象')
+    const allowedKeys = ['mode', 'groups', 'allow', 'deny']
+    const badKey = Object.keys(raw.workerTools).find((key) => !allowedKeys.includes(key))
+    if (badKey !== undefined) return invalid(`未知 workerTools 项：${badKey}`)
+    const workerTools = {}
+    if (raw.workerTools.mode !== undefined) {
+      if (raw.workerTools.mode !== 'minimal' && raw.workerTools.mode !== 'inherit') {
+        return invalid('workerTools.mode 必须是 minimal 或 inherit')
+      }
+      workerTools.mode = raw.workerTools.mode
+    }
+    if (raw.workerTools.groups !== undefined) {
+      if (!Array.isArray(raw.workerTools.groups) || raw.workerTools.groups.length > WORKER_TOOL_GROUP_KEYS.length) {
+        return invalid('workerTools.groups 必须是能力组数组')
+      }
+      const groups = []
+      for (const group of raw.workerTools.groups) {
+        if (typeof group !== 'string' || !WORKER_TOOL_GROUP_KEYS.includes(group)) {
+          return invalid(`未知 workerTools 能力组：${String(group)}`)
+        }
+        if (!groups.includes(group)) groups.push(group)
+      }
+      workerTools.groups = groups
+    }
+    for (const key of ['allow', 'deny']) {
+      if (raw.workerTools[key] === undefined) continue
+      if (!Array.isArray(raw.workerTools[key]) || raw.workerTools[key].length > 50) {
+        return invalid(`workerTools.${key} 必须是最多 50 个工具名的数组`)
+      }
+      const names = []
+      for (const name of raw.workerTools[key]) {
+        if (typeof name !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(name)) {
+          return invalid(`workerTools.${key} 的工具名必须是小写标识符`)
+        }
+        if (key === 'deny' && name === CLAIM_TOOL_NAME) {
+          return invalid(`workerTools.deny 不能包含 ${CLAIM_TOOL_NAME}（节点 claim 需要）`)
+        }
+        if (!names.includes(name)) names.push(name)
+      }
+      workerTools[key] = names
+    }
+    patch.workerTools = workerTools
   }
   if (raw.qualityThresholds !== undefined) {
     if (!isPlainObject(raw.qualityThresholds)) return invalid('qualityThresholds 必须是对象')

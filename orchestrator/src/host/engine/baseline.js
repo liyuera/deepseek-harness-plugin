@@ -30,6 +30,24 @@ const MAX_DIR_ENTRIES = 200
 /** 统一成 posix 分隔符，Map 的 key 在 Windows 上也稳定。 */
 const posix = (path) => path.split(sep).join('/')
 
+/**
+ * 操作系统/桌面环境写入的目录元数据：不是项目内容，任何节点都不该为它背越界。
+ *
+ * 为什么必须在这里挡住：macOS Finder 会异步改写 `.DS_Store`（打开/关闭目录、内容变化都会
+ * 刷 mtime），而验收评审按设计跑在**主工作区**（见 attempt.js 的 wantsIsolation），
+ * 一旦这次改写落在 attempt 窗口里，比对就会把它算成「本节点越界」→ blocked(scope-violation)，
+ * 评审结论明明是 pass 也会被顶掉（真机 v0.1.1「测试5：登陆页面」连挂 3 个评审节点）。
+ *
+ * 只放**操作系统自己写**的噪声；项目文件想排除请走 scope / project.settings，不要往这里加。
+ */
+const OS_METADATA_NAMES = Object.freeze(['.DS_Store'])
+
+/** 单个路径段是否是 OS 元数据（遍历时按 entry.name 判断）。 */
+export const isOsMetadataName = (name) => OS_METADATA_NAMES.includes(name)
+
+/** 相对路径里任一段是 OS 元数据（含子目录里的）→ 噪声，不算任何节点的改动面。 */
+export const isNoisePath = (path) => typeof path === 'string' && path.split('/').some(isOsMetadataName)
+
 const readOr = (path) => readFile(path, 'utf8').catch(() => '')
 
 /**
@@ -77,6 +95,8 @@ async function walk(dir, options, base = dir, out = []) {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     if (entry.name === '.git') continue
     if (entry.name === '.orchestrator') continue
+    // OS 元数据（Finder 的 .DS_Store）不计入项目改动面：它不是任何节点的写入（见上方 OS_METADATA_NAMES）。
+    if (isOsMetadataName(entry.name)) continue
     if (entry.name === 'node_modules' && options.includeIgnoredDirs !== true) continue
     const path = join(dir, entry.name)
     const rel = posix(relative(base, path))

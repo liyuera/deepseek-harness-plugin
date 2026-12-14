@@ -88,3 +88,16 @@ test('validateGraph rejects duplicate edge id', () => {
   ]
   assert.equal(validateGraph({ nodes: base, edges }).code, 'duplicate-edge-id')
 })
+
+test('validateGraph：系统审批门禁可以挂系统子审批节点；普通 gate 仍是叶子', () => {
+  const root = { id: 'p', projectId: 'p1', kind: 'project', name: '项目', parentId: null }
+  const gate = { id: 'sys:plan-approval-v1', projectId: 'p1', kind: 'gate', system: true, name: '审批', parentId: 'p', status: 'awaiting-human' }
+  const sub = { id: 'sys:plan-approval-v1-sub-1', projectId: 'p1', kind: 'gate', system: true, name: '分片', parentId: 'sys:plan-approval-v1', status: 'running' }
+  assert.equal(validateGraph({ nodes: [root, gate, sub], edges: [] }).ok, true)
+
+  const normalGate = { id: 'g', projectId: 'p1', kind: 'gate', system: false, name: '门禁', parentId: 'p', status: 'ready' }
+  const child = { id: 'h', projectId: 'p1', kind: 'human', system: false, name: '确认', parentId: 'g', status: 'ready' }
+  const invalid = validateGraph({ nodes: [root, normalGate, child], edges: [] })
+  assert.equal(invalid.ok, false)
+  assert.equal(invalid.code, 'parent-not-container')
+})

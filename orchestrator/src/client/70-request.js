@@ -51,3 +51,16 @@
       }, timeoutMs)
     }
 
+    /**
+     * 绕过命令通道，直接 POST 到 route（用于带图片/文件的 plan/draft：命令通道的
+     * JSON body 上限仍是 64 KiB，附件 base64 会超限；该路由单独放宽到 24 MiB）。
+     * 默认给更长的超时：图片要在宿主侧解码/规范化。
+     */
+    function postJsonDirect(url, payload, timeoutMs = 60_000) {
+      return requestJson(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(payload ?? {}),
+      }, timeoutMs)
+    }
+

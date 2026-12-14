@@ -227,3 +227,27 @@ test('P6-12b：拿不到 agent.status 时用 whenIdle() 判定 turn 结束（no-
     return true
   })
 })
+
+test('sendTurn（P7）：timeoutMs 可按 turn 覆盖，默认值不变', async () => {
+  const store = await seeded()
+  const { port } = harness(store)
+  await assert.rejects(
+    port.sendTurn({
+      sessionId: 's-1', driverSessionId: 'driver-1', content, timeoutMs: 500,
+      attempt: { attemptId: 'attempt-1' },
+    }),
+    (error) => {
+      assert.equal(error.code, 'timeout')
+      assert.match(error.message, /500ms/)
+      return true
+    },
+  )
+  await assert.rejects(
+    port.sendTurn({ sessionId: 's-1', driverSessionId: 'driver-1', content, attempt: { attemptId: 'attempt-1' } }),
+    (error) => {
+      assert.equal(error.code, 'timeout')
+      assert.match(error.message, /100ms/, '未传 timeoutMs 时沿用端口默认值')
+      return true
+    },
+  )
+})

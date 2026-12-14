@@ -38,6 +38,7 @@
     "index.js",
     "client.js",
     "cordis.patch.yml",
+    "presets/orchestrator-worker.patch.yml",
     "icon.svg",
     "src",
     "scripts",
@@ -52,7 +53,10 @@
   },
   "dsh": {
     "bundle": {
-      "patch": "./cordis.patch.yml"
+      "patch": [
+        "./cordis.patch.yml",
+        "./presets/orchestrator-worker.patch.yml"
+      ]
     },
     "client": {
       "platform": "web",

@@ -91,6 +91,7 @@ function extractFunction (text, signature) {
  */
 function loadClient (options = {}) {
   const withLayout = options.withLayout !== false
+  const sidebarRight = options.sidebarRight ?? undefined
   const registrations = []
   const layoutCalls = []
   const layout = withLayout ? { selectPanel: (id) => { layoutCalls.push(id) } } : null
@@ -172,6 +173,7 @@ function loadClient (options = {}) {
         on: () => () => {},
       }
       if (hasLayout) scope.layout = layout
+      if (deps.includes('sidebarRight')) scope.sidebarRight = sidebarRight
       if (deps.includes('uiSession')) scope.uiSession = undefined
       if (deps.includes('theme')) scope.theme = undefined
       const dispose = callback(scope)
@@ -252,7 +254,30 @@ test('sidebar row icon adapts to shell size (16/18) and stays aria-hidden', () =
   assert.equal(rail.props['data-orch-icon-active'], 'false')
 })
 
-// ───────────────────────── 2. 返回对话 / 卸载 release ─────────────────────────
+// ───────────────────────── 2. 文件链接预览桥 ─────────────────────────
+
+test('apply() wraps sidebarRight.openResource for in-panel file previews', () => {
+  // 复刻宿主的写路径：主列被 main 面板占用时没有「在屏会话」，openResource 抛这一条。
+  const sidebarRight = {
+    openResource () { throw new Error('sidebarRight: no session surface is mounted') },
+  }
+  const original = sidebarRight.openResource
+  loadClient({ sidebarRight })
+  assert.notEqual(sidebarRight.openResource, original, 'apply 必须包一层 openResource（面板模式兜底）')
+  // 面板没挂载时桥不接管：面板外的行为保持宿主原样（这里仍是原错误）。
+  assert.throws(
+    () => sidebarRight.openResource('dsh-resource://file/session/s-1/a.md'),
+    /no session surface is mounted/,
+  )
+})
+
+test('file preview bridge survives a sidebarRight service that never appears', () => {
+  // sidebarRight 缺席（更老的宿主）：apply 不能抛，面板照常注册。
+  const { registrations } = loadClient({ sidebarRight: undefined })
+  assert.equal(registrations.some(entry => entry.name === 'main'), true)
+})
+
+// ───────────────────────── 3. 返回对话 / 卸载 release ─────────────────────────
 
 test('backToConversation calls layout.selectPanel(null) and closes the panel state', () => {
   const { sandbox, layoutCalls } = loadClient()
@@ -384,6 +409,31 @@ test('global hub: overview reads /projects, not the on-screen session workspace'
   assert.match(CLIENT_TEXT, /API\.projects, \{ method: 'GET'/)
   assert.match(CLIENT_TEXT, /driverId === null \? '' : `&sessionId=/)
   assert.match(CLIENT_TEXT, /GET \/api\/orchestrator\/projects/)
+})
+
+test('侧栏收起：主面板头部与画布项目卡让出 DSH 左上角 leading seat（展开按钮可点）', () => {
+  // DSH 收起侧栏后会在主面板左上角浮出 frame .leadingSeat（z-index 15）；
+  // 插件头部 z-index 55 的实心底与画布项目卡都会盖住它，必须按宿主契约让位。
+  assert.match(CLIENT_TEXT, /\.orch-head\{[^}]*margin-left:var\(--dsh-frame-leading-clearance/,
+    '主面板头部未让出侧栏收起后的 leading seat')
+  assert.match(CLIENT_TEXT, /\.project-card\{left:calc\(16px \+ max\(0px, var\(--dsh-frame-leading-clearance/,
+    '画布项目卡未让出侧栏收起后的 leading seat')
+})
+
+test('进入项目默认收起右侧悬浮栏；项目规划阶段（status=planning）例外', () => {
+  const openProject = CLIENT_TEXT.slice(
+    CLIENT_TEXT.indexOf('const openProject = React.useCallback'),
+    CLIENT_TEXT.indexOf('/** 回到全局项目总览。 */'),
+  )
+  assert.ok(openProject.includes("if (projectStatus !== 'planning') dispatchPanel({ type: 'collapse' })"),
+    '非规划阶段进入项目必须收起面板（clear-selection 后 collapse）')
+  assert.ok(CLIENT_TEXT.includes('onOpenProject(project.id, project.status)'),
+    '总览卡打开项目必须带上项目状态')
+  assert.ok(CLIENT_TEXT.includes("openProject(created.id, created.status ?? 'planning')"),
+    '新建项目按规划阶段处理（保留面板）')
+  // 首次 state 到达时 driver 若变化，不能再用 clear-selection 把已收起的面板重新展开。
+  assert.ok(CLIENT_TEXT.includes('panelSnapshot.emptyHidden !== true'),
+    'driver 变更时必须尊重「进入项目已收起」的面板状态')
 })
 
 test('node chat always embeds the subagent inside the panel (no conversation jump)', () => {

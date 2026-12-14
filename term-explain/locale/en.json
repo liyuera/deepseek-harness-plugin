@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session glossary",
+    "description": "Explains a term you select in a reply with an AI subagent of the same session. Select a word in a settled reply, right-click it, and choose “Explain this term”; the session header gains a Glossary button that lists explained terms on hover and highlights them in the conversation with a definition tooltip. Each explanation runs one extra subagent request on this session's route and adds a subagent catalog entry, not a chat message. Replies still streaming cannot be selected; a session without a running agent reports an error instead of explaining."
+  }
+}

@@ -30,6 +30,18 @@ export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const CLIENT_DIR = join(ROOT, 'src', 'client')
 export const SHARED_DIR = join(ROOT, 'src', 'shared')
 export const CLIENT_PATH = join(ROOT, 'client.js')
+export const PACKAGE_PATH = join(ROOT, 'package.json')
+
+/**
+ * 版本号占位符：client 源码里写 `const ORCHESTRATOR_VERSION = '__ORCHESTRATOR_VERSION__'`，
+ * 构建时替换成 package.json 的 `version`（唯一版本源，新项目 UI 的版本徽标用它）。
+ */
+export const VERSION_TOKEN = '__ORCHESTRATOR_VERSION__'
+
+/** 读 package.json 的版本号（构建时注入 client.js）。 */
+export function readPackageVersion (path = PACKAGE_PATH) {
+  return JSON.parse(readFileSync(path, 'utf8')).version
+}
 
 export const BANNER = [
   '// GENERATED FILE — do not edit client.js directly.',
@@ -67,7 +79,7 @@ export function inlineShared (name, sharedDir = SHARED_DIR) {
 /**
  * 按 manifest 拼出完整的 client.js 文本。
  *
- * @param {{ dir?: string, sharedDir?: string, banner?: boolean }} [options]
+ * @param {{ dir?: string, sharedDir?: string, banner?: boolean, version?: string }} [options]
  * @returns {string}
  */
 export function buildClientSource (options = {}) {
@@ -90,7 +102,9 @@ export function buildClientSource (options = {}) {
     }
   }
   parts.push('  },\n})\n')
-  return parts.join('')
+  // 版本号单源：从 package.json 注入，避免 client 里再维护一份会漂移的字面量。
+  const version = options.version ?? readPackageVersion()
+  return parts.join('').replaceAll(`'${VERSION_TOKEN}'`, JSON.stringify(version))
 }
 
 /** 读一个段并把结尾归一化成恰好一个换行（防止手工新增段缺少末尾换行时粘行）。 */

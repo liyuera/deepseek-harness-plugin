@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createProjectAgentService } from '../src/host/project-agent.js'
 
-function fixture({ project, workspace, resolveByPath, liveAgents = new Map(), createResult = 's-new', resolveAgentResult } = {}) {
+function fixture({ project, workspace, resolveByPath, liveAgents = new Map(), createResult = 's-new', resolveAgentResult, presetUnavailable = false } = {}) {
   const projects = new Map([[project.id, { ...project }]])
   const store = {
     getProject: (id) => projects.get(id),
@@ -18,7 +18,15 @@ function fixture({ project, workspace, resolveByPath, liveAgents = new Map(), cr
   const created = []
   const renamed = []
   const sessionController = {
-    async create (request) { created.push(request); return { sessionId: createResult } },
+    async create (request) {
+      if (presetUnavailable === true && request.agentPreset !== undefined) {
+        const error = new Error('unknown agent preset')
+        error.code = 'agent-preset/not-found'
+        throw error
+      }
+      created.push(request)
+      return { sessionId: createResult }
+    },
     async resolveAgent (sessionId) { return resolveAgentResult === undefined ? undefined : resolveAgentResult(sessionId) },
     async rename (request) { renamed.push(request); return { title: request.title, seq: 0 } },
   }
@@ -57,10 +65,25 @@ test('project agent: creates a cwd-only planner and pins workspace-write', async
   })
   const result = await service.ensureProjectAgent('p1')
   assert.deepEqual(result, { ok: true, sessionId: 's-new', created: true, sandboxPinned: true })
-  assert.deepEqual(created, [{ cwd: '/tmp/demo' }])
+  assert.deepEqual(created, [{ cwd: '/tmp/demo', agentPreset: 'orchestrator-planner' }])
   assert.deepEqual(appends, [{ type: 'sandbox/mode', value: { mode: 'workspace-write' } }])
   assert.equal(projects.get('p1').plannerSessionId, 's-new')
   assert.equal(projects.get('p1').plannerSandboxPinned, true)
+})
+
+test('project agent: planner preset 不可用时回退默认 preset 建会话', async () => {
+  const appends = []
+  const liveAgents = new Map([['s-new', agent('s-new', appends)]])
+  const { service, created } = fixture({
+    project: { id: 'p1', name: 'Demo', cwd: '/tmp/demo' },
+    liveAgents,
+    createResult: 's-new',
+    presetUnavailable: true,
+  })
+  const result = await service.ensureProjectAgent('p1')
+  assert.deepEqual(result, { ok: true, sessionId: 's-new', created: true, sandboxPinned: true })
+  // 第一次带 preset 被拒（未注册），回退为不带 preset 的默认会话。
+  assert.deepEqual(created, [{ cwd: '/tmp/demo' }])
 })
 
 test('project agent: stays cwd-only even when the directory is a workspace (no workspace session list)', async () => {
@@ -75,7 +98,7 @@ test('project agent: stays cwd-only even when the directory is a workspace (no w
   })
   const result = await service.ensureProjectAgent('p2')
   assert.equal(result.ok, true)
-  assert.deepEqual(created, [{ cwd: '/tmp/demo' }])
+  assert.deepEqual(created, [{ cwd: '/tmp/demo', agentPreset: 'orchestrator-planner' }])
 })
 
 test('project agent: reuses a persisted live planner and re-pins it', async () => {

@@ -1,0 +1,190 @@
+TLC2 Version 2026.12.03.193208 (rev: 5073dc5)
+Running breadth-first search Model-Checking with fp 96 and seed -8623946344242771554 with 2 workers on 12 cores with 7282MB heap and 64MB offheap memory [pid: 82874] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 24.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tla/ChangesetApply.tla
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-11861941905763202257/Naturals.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-11861941905763202257/TLC.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-11861941905763202257/_TLCTrace.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-11861941905763202257/Sequences.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-11861941905763202257/FiniteSets.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-11861941905763202257/TLCExt.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-11861941905763202257/Integers.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module ChangesetApply
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module ChangesetApply
+Starting... (2026-12-06 00:46:20)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-06 00:46:20.
+Error: Invariant SingleDecisionUse is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ partialLeft = FALSE
+/\ b1 = 0
+/\ b2 = 0
+/\ treeRev = 0
+/\ appliedCount = 0
+/\ consumedCount = 0
+/\ decision = "none"
+/\ csTo = 0
+/\ cs = "none"
+/\ approvedV = 0
+/\ use1 = FALSE
+/\ use2 = FALSE
+/\ t1 = 0
+/\ t2 = 0
+/\ h1 = "idle"
+/\ h2 = "idle"
+/\ csBase = 0
+/\ planV = 0
+
+State 2: <Preview line 44, col 3 to line 53, col 66 of module ChangesetApply>
+/\ partialLeft = FALSE
+/\ b1 = 0
+/\ b2 = 0
+/\ treeRev = 0
+/\ appliedCount = 0
+/\ consumedCount = 0
+/\ decision = "none"
+/\ csTo = 2
+/\ cs = "draft"
+/\ approvedV = 0
+/\ use1 = FALSE
+/\ use2 = FALSE
+/\ t1 = 0
+/\ t2 = 0
+/\ h1 = "idle"
+/\ h2 = "idle"
+/\ csBase = 0
+/\ planV = 0
+
+State 3: <RequestApproval line 56, col 3 to line 60, col 33 of module ChangesetApply>
+/\ partialLeft = FALSE
+/\ b1 = 0
+/\ b2 = 0
+/\ treeRev = 0
+/\ appliedCount = 0
+/\ consumedCount = 0
+/\ decision = "none"
+/\ csTo = 2
+/\ cs = "pending"
+/\ approvedV = 0
+/\ use1 = FALSE
+/\ use2 = FALSE
+/\ t1 = 0
+/\ t2 = 0
+/\ h1 = "idle"
+/\ h2 = "idle"
+/\ csBase = 0
+/\ planV = 0
+
+State 4: <IssueDecision line 63, col 3 to line 67, col 80 of module ChangesetApply>
+/\ partialLeft = FALSE
+/\ b1 = 0
+/\ b2 = 0
+/\ treeRev = 0
+/\ appliedCount = 0
+/\ consumedCount = 0
+/\ decision = "active"
+/\ csTo = 2
+/\ cs = "pending"
+/\ approvedV = 0
+/\ use1 = FALSE
+/\ use2 = FALSE
+/\ t1 = 0
+/\ t2 = 0
+/\ h1 = "idle"
+/\ h2 = "idle"
+/\ csBase = 0
+/\ planV = 0
+
+State 5: <Read1 line 71, col 3 to line 79, col 77 of module ChangesetApply>
+/\ partialLeft = FALSE
+/\ b1 = 0
+/\ b2 = 0
+/\ treeRev = 0
+/\ appliedCount = 0
+/\ consumedCount = 0
+/\ decision = "active"
+/\ csTo = 2
+/\ cs = "pending"
+/\ approvedV = 0
+/\ use1 = TRUE
+/\ use2 = FALSE
+/\ t1 = 2
+/\ t2 = 0
+/\ h1 = "read"
+/\ h2 = "idle"
+/\ csBase = 0
+/\ planV = 0
+
+State 6: <Read2 line 82, col 3 to line 90, col 77 of module ChangesetApply>
+/\ partialLeft = FALSE
+/\ b1 = 0
+/\ b2 = 0
+/\ treeRev = 0
+/\ appliedCount = 0
+/\ consumedCount = 0
+/\ decision = "active"
+/\ csTo = 2
+/\ cs = "pending"
+/\ approvedV = 0
+/\ use1 = TRUE
+/\ use2 = TRUE
+/\ t1 = 2
+/\ t2 = 2
+/\ h1 = "read"
+/\ h2 = "read"
+/\ csBase = 0
+/\ planV = 0
+
+State 7: <Consume1 line 95, col 3 to line 102, col 62 of module ChangesetApply>
+/\ partialLeft = FALSE
+/\ b1 = 0
+/\ b2 = 0
+/\ treeRev = 0
+/\ appliedCount = 0
+/\ consumedCount = 1
+/\ decision = "consumed"
+/\ csTo = 2
+/\ cs = "pending"
+/\ approvedV = 0
+/\ use1 = TRUE
+/\ use2 = TRUE
+/\ t1 = 2
+/\ t2 = 2
+/\ h1 = "consume"
+/\ h2 = "read"
+/\ csBase = 0
+/\ planV = 0
+
+State 8: <Consume2 line 112, col 3 to line 119, col 62 of module ChangesetApply>
+/\ partialLeft = FALSE
+/\ b1 = 0
+/\ b2 = 0
+/\ treeRev = 0
+/\ appliedCount = 0
+/\ consumedCount = 2
+/\ decision = "consumed"
+/\ csTo = 2
+/\ cs = "pending"
+/\ approvedV = 0
+/\ use1 = TRUE
+/\ use2 = TRUE
+/\ t1 = 2
+/\ t2 = 2
+/\ h1 = "consume"
+/\ h2 = "consume"
+/\ csBase = 0
+/\ planV = 0
+
+631 states generated, 369 distinct states found, 162 states left on queue.
+The depth of the complete state graph search is 8.
+Finished in 00s at (2026-12-06 00:46:20)
+Trace exploration spec path: ./ChangesetApply_TTrace_1796489180.tla

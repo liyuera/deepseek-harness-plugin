@@ -10,6 +10,10 @@
  *      - 形状照 P0 实测（`docs/superpowers/spikes/2026-11-17-orchestrator-p0-findings.md`；rc.2 必填
  *        `provider`/`label`/`delivery`/`signal`/`prompt`/`parent`），返回值里
  *        子会话 id 字段是 **`activation.childId`**（没有 `childSessionId`）；
+ *      - 请求带 `agentPreset: 'orchestrator-worker'`（P1 token 压缩：worker 不继承
+ *        用户预设的整套工具/skills/流程人格）；preset 未注册或宿主没有 agent-presets
+ *        服务时（`agent-preset/not-found` / `PRESET_UNAVAILABLE`）自动回退为不带
+ *        preset 再建一次，行为与改造前一致；
  *      - signal 必须**永不过期**：发布后再 abort 会取消子会话剩余轮次；
  *   4. **拿到 activation 后立即（不等 `activation.result`）**用有限轮询
  *      （默认 20×250ms ≈ 5s，P0-4 实测的 live 窗口）等 `agents.get(childId)` 可用，
@@ -35,6 +39,8 @@
  * 本模块不 import 宿主包：`store`/`subagents`/`agents` 全部注入，plain Node 可测。
  */
 
+import { startActivationWithPreset, WORKER_PRESET_ID } from './agent-presets.js'
+
 /** 容量类：立即可重试（P0-5 错误码拆分）。 */
 const CAPACITY_CODES = new Set(['ACTIVATION_LIMIT_REACHED', 'CONTINUATION_UNAVAILABLE'])
 /** 结构性失败：会话/树已关闭、持久化不可用，不要重试。 */
@@ -42,6 +48,14 @@ const FATAL_CODES = new Set(['ACTIVATION_CLOSING', 'DRAINING', 'PERSISTENCE_UNAV
 
 /** 首轮只回 READY：给 sandbox pin 留出「首轮 confined call 之前」的窗口。 */
 const READY_PROMPT = Object.freeze([{ type: 'text', text: '请只回复 READY。' }])
+
+/**
+ * 节点 worker 专用 preset（由本包 `presets/orchestrator-worker.patch.yml` 注册）。
+ * 节点会话原来继承用户预设（standard/liyu），固定前缀里的工具 schema、官方 skills
+ * 目录与流程人格是实测的 token 大头；worker preset 只留「读写 + bash + 提交 claim」。
+ * 未注册 / 宿主没有 agent-presets 服务时自动回退继承父 preset，不影响建会话。
+ */
+export const DEFAULT_WORKER_PRESET = WORKER_PRESET_ID
 
 const DEFAULT_SANDBOX_MODE = 'workspace-write'
 /** 子会话提供方（P0 实测：in-process 子代理 backend 的注册名）。 */
@@ -91,6 +105,136 @@ function normalizeWait(wait, fallback) {
   return { attempts, intervalMs }
 }
 
+/** provider 用量归一（TokenUsage 的四个计数；缺失按 0）。 */
+function normalizeUsage(value) {
+  if (value === null || value === undefined || typeof value !== 'object') return undefined
+  const count = (field) => (Number.isFinite(value[field]) && value[field] >= 0 ? value[field] : 0)
+  return {
+    inputTokens: count('inputTokens'),
+    outputTokens: count('outputTokens'),
+    cacheReadTokens: count('cacheReadTokens'),
+    cacheWriteTokens: count('cacheWriteTokens'),
+  }
+}
+
+/** 一次 assistant 结算携带的 provider 用量（与 dsh-token-meter 的 usageOf 同口径）。 */
+function usageOfAssistantEvent(event) {
+  if (event === null || typeof event !== 'object') return undefined
+  if (event.type === 'assistant/message' && event.data?.usage !== undefined) return event.data.usage
+  if (event.type !== 'assistant/message' && event.type !== 'assistant/attempt') return undefined
+  const stream = event.data?.stream
+  if (!Array.isArray(stream)) return undefined
+  for (let index = stream.length - 1; index >= 0; index -= 1) {
+    const chunk = stream[index]?.chunk
+    if (chunk !== null && typeof chunk === 'object' && chunk.usage !== null && typeof chunk.usage === 'object') return chunk.usage
+  }
+  return undefined
+}
+
+const sameBuckets = (left, right) => left.inputTokens === right.inputTokens
+  && left.outputTokens === right.outputTokens
+  && left.cacheReadTokens === right.cacheReadTokens
+  && left.cacheWriteTokens === right.cacheWriteTokens
+
+/**
+ * 从**会话日志累计** provider 已报用量（P7 计量修复）。
+ *
+ * 为什么不用 `tokenMeter.measure()`：那个 API 返回的是「当前请求压力 / 最近一次
+ * 调用的上下文快照」，不是累计账单——attempt.cost 曾经因此只记到 READY 轮的
+ * 2.6k tokens（真机项目：worker 实际 ~50k）。这里按宿主 tokenUsage projection
+ * 的同一口径折账：每个 turn/step 的 assistant 结算记一次，同 turn/step 的替换
+ * 覆盖旧值，`llm/retry-started` 清掉重试槽位。
+ *
+ * @param {object|undefined} session 会话（需要 `session.log` 事件数组）
+ * @returns {{inputTokens: number, outputTokens: number, cacheReadTokens: number, cacheWriteTokens: number}|undefined}
+ */
+function cumulativeUsageOfSession(session) {
+  const log = session?.log
+  if (!Array.isArray(log) || log.length === 0) return undefined
+  const totals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+  let last = null
+  let sawUsage = false
+  for (const event of log) {
+    if (event?.type === 'llm/retry-started') {
+      if (last !== null && last.turn === event.data?.turn && last.step === event.data?.step) last = null
+      continue
+    }
+    const raw = usageOfAssistantEvent(event)
+    if (raw === undefined) continue
+    const count = (field) => (Number.isFinite(raw[field]) && raw[field] >= 0 ? raw[field] : 0)
+    const buckets = {
+      inputTokens: count('inputTokens'),
+      outputTokens: count('outputTokens'),
+      cacheReadTokens: count('cacheReadTokens'),
+      cacheWriteTokens: count('cacheWriteTokens'),
+    }
+    const turn = event.data?.turn
+    const step = event.data?.step
+    const previous = last !== null && last.turn === turn && last.step === step ? last.buckets : undefined
+    sawUsage = true
+    if (previous !== undefined && sameBuckets(previous, buckets)) continue
+    if (previous !== undefined) {
+      totals.inputTokens -= previous.inputTokens
+      totals.outputTokens -= previous.outputTokens
+      totals.cacheReadTokens -= previous.cacheReadTokens
+      totals.cacheWriteTokens -= previous.cacheWriteTokens
+    }
+    totals.inputTokens += buckets.inputTokens
+    totals.outputTokens += buckets.outputTokens
+    totals.cacheReadTokens += buckets.cacheReadTokens
+    totals.cacheWriteTokens += buckets.cacheWriteTokens
+    last = { turn, step, buckets }
+  }
+  return sawUsage ? totals : undefined
+}
+
+/**
+ * 会话用量读数器：持有创建/复用时的 Session 引用，优先从 **Session 日志累计**
+ * provider 用量（真实账单口径）；日志不可读时退回 `tokenMeter.measure()`（上下文
+ * 压力口径，只作降级）。measure 失败/不可用返回 undefined，不影响执行
+ * （attempt 的 token 成本退化为 0，只是预算不计数）。
+ *
+ * @param {() => ({measure?: Function}|undefined)} resolveMeter 懒解析 tokenMeter
+ * @param {object|undefined} session 创建期 Session 引用（兜底：日志累计）
+ * @param {string} [sessionId] 会话 id（tracker 的键，跨冷恢复连续）
+ * @param {{measure?: Function}|undefined} [usageTracker] 全局 session/event 用量累计器
+ * @returns {(() => object|undefined)|undefined}
+ */
+function measureOfSession(resolveMeter, session, sessionId, usageTracker) {
+  return () => {
+    // 首选全局 tracker：continuable 会话冷恢复后是新的 Session 对象，旧引用读不到
+    // 工作轮的 usage；tracker 按 session id 累计，跨 resume 连续。
+    try {
+      const fromTracker = typeof usageTracker?.measure === 'function' ? usageTracker.measure(sessionId) : undefined
+      if (fromTracker !== undefined) return fromTracker
+    } catch {
+      // tracker 异常继续走本地兜底
+    }
+    if (session === null || session === undefined) return undefined
+    try {
+      const fromLog = cumulativeUsageOfSession(session)
+      if (fromLog !== undefined) return fromLog
+    } catch {
+      // 日志结构异常时继续走 meter 降级
+    }
+    try {
+      const tokenMeter = resolveMeter()
+      if (tokenMeter === null || tokenMeter === undefined || typeof tokenMeter.measure !== 'function') return undefined
+      const measurement = tokenMeter.measure(session)
+      if (measurement === null || measurement === undefined || typeof measurement !== 'object') return undefined
+      const usage = normalizeUsage(measurement.baseline?.usage)
+      if (usage !== undefined) return usage
+      // 没有 provider usage 时退回 totalTokens（P0-5：该口径是累计量、非当前上下文）。
+      const total = measurement.totalTokens
+      return Number.isFinite(total) && total >= 0
+        ? { inputTokens: total, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+        : undefined
+    } catch {
+      return undefined
+    }
+  }
+}
+
 /**
  * @param {object} deps
  * @param {object} deps.store 打开的 orchestrator store（`getNode`/`setNodeChat`）
@@ -100,12 +244,27 @@ function normalizeWait(wait, fallback) {
  * @param {{attempts?: number, intervalMs?: number}} [deps.agentWait] 创建时等 live child
  * @param {{attempts?: number, intervalMs?: number}} [deps.reuseAgentWait] 复用时补 pin 轮询
  * @param {(ms: number) => Promise<void>} [deps.delay] 测试 seam（默认 setTimeout）
+ * @param {string|false|null} [deps.agentPreset] 节点 worker preset id（默认
+ *   `orchestrator-worker`；传 `false`/`null` 关闭，节点会话继承父 preset）
+ * @param {{measure?: (sessionId: string) => object|undefined}} [deps.usageTracker]
+ *   全局 `session/event` 用量累计器（index.js 装配）：按 session id 累计 provider 用量，
+ *   跨冷恢复连续；缺失时退回 Session 日志/ tokenMeter 降级。
+ * @param {(preset: string, code: string) => void} [deps.onPresetFallback] preset 不可用、
+ *   回退继承父 preset 时的观测回调（只用于日志；抛错不影响建会话）
+ * @param {{measure?: Function}|(() => {measure?: Function}|undefined)} [deps.tokenMeter]
+ *   宿主 tokenMeter（可选；可传对象或**懒解析函数**——可选服务可能在插件 fiber 之后才激活）。
+ *   创建/复用时捕获 Session 引用，返回 `measure()` 供 attempt 在执行后读取本会话
+ *   provider 用量（P0-5 实测：turn 结束后用创建期 Session 引用 measure 仍可读整轮 usage）
  * @returns {{openForNode: (input: {driverSessionId: string, projectId: string, nodeId: string}) => Promise<object>}}
  */
 export function createNodeSessionService({
   store,
   subagents,
   agents,
+  tokenMeter,
+  usageTracker,
+  agentPreset = DEFAULT_WORKER_PRESET,
+  onPresetFallback,
   sandboxMode = DEFAULT_SANDBOX_MODE,
   agentWait,
   reuseAgentWait,
@@ -129,6 +288,25 @@ export function createNodeSessionService({
 
   const createWait = normalizeWait(agentWait, DEFAULT_AGENT_WAIT)
   const reuseWait = normalizeWait(reuseAgentWait, DEFAULT_REUSE_AGENT_WAIT)
+  /** tokenMeter 可能是懒解析函数（可选服务晚于本插件 fiber 激活）。 */
+  const resolveMeter = () => (typeof tokenMeter === 'function' ? tokenMeter() : tokenMeter)
+  /**
+   * 是否「配置了」meter：传了对象或懒解析函数才算。没配置时不产生 measure 字段，
+   * 保持既有返回形状（路由/测试都依赖按需出现）。
+   */
+  const meterConfigured = () => typeof tokenMeter === 'function' || (tokenMeter !== null && tokenMeter !== undefined)
+  /**
+   * 有 Session 日志就能从日志累计真实用量（不依赖 tokenMeter）；日志不可用时
+   * 才要求 meter 已配置（降级口径）。两者都没有就不发 measure，attempt 成本保持 0。
+   */
+  const hasUsageLog = (session) => Array.isArray(session?.log) && session.log.length > 0
+  const measureFor = (session, sessionId) => {
+    const trackerUsable = typeof usageTracker?.measure === 'function'
+    if (!trackerUsable && !hasUsageLog(session) && !meterConfigured()) return undefined
+    return measureOfSession(resolveMeter, session, sessionId, usageTracker)
+  }
+  /** 归一后的 worker preset：非空字符串才启用；false/null/'' 表示继承父 preset。 */
+  const workerPreset = typeof agentPreset === 'string' && agentPreset !== '' ? agentPreset : undefined
 
   /** 同一 driver + 节点的 in-flight open：并发调用只建一个 child，第二个 await 第一个结果。 */
   const inflight = new Map()
@@ -177,7 +355,7 @@ export function createNodeSessionService({
   async function createForNode(driver, projectId, nodeId, cwd) {
     let activation
     try {
-      activation = await subagents.startActivation({
+      activation = await startActivationWithPreset(subagents, {
         provider: SUBAGENT_PROVIDER,
         label: SUBAGENT_LABEL,
         parent: driver,
@@ -185,7 +363,7 @@ export function createNodeSessionService({
         prompt: READY_PROMPT.map((block) => ({ ...block })),
         delivery: 'caller',
         signal: inertSignal(),
-      })
+      }, workerPreset, onPresetFallback)
     } catch (error) {
       return mapActivationError(error)
     }
@@ -201,6 +379,8 @@ export function createNodeSessionService({
     // 受沙箱约束的执行落地；它也会随持久化日志在冷恢复时重放。
     const childAgent = await waitForLiveAgent(childId, createWait)
     const sandboxPinned = childAgent === undefined ? false : pinSandbox(childAgent)
+    // P7：在激活阶段先拿 Session 引用；tracker 按 session id 累计用量，跨冷恢复连续。
+    const measure = measureFor(childAgent?.session, childId)
 
     try {
       await activation.result
@@ -232,6 +412,7 @@ export function createNodeSessionService({
         mode: 'continuable',
         created: true,
         sandboxPinned,
+        ...(measure === undefined ? {} : { measure }),
       },
     }
   }
@@ -248,7 +429,7 @@ export function createNodeSessionService({
   async function createIsolatedForNode(driver, { projectId, nodeId, cwd }) {
     let activation
     try {
-      activation = await subagents.startActivation({
+      activation = await startActivationWithPreset(subagents, {
         provider: SUBAGENT_PROVIDER,
         label: SUBAGENT_LABEL,
         parent: driver,
@@ -256,7 +437,7 @@ export function createNodeSessionService({
         prompt: READY_PROMPT.map((block) => ({ ...block })),
         delivery: 'caller',
         signal: inertSignal(),
-      })
+      }, workerPreset, onPresetFallback)
     } catch (error) {
       return mapActivationError(error)
     }
@@ -267,6 +448,7 @@ export function createNodeSessionService({
     }
     const childAgent = await waitForLiveAgent(childId, createWait)
     const sandboxPinned = childAgent === undefined ? false : pinSandbox(childAgent)
+    const measure = measureFor(childAgent?.session, childId)
     try {
       await activation.result
     } catch (error) {
@@ -281,6 +463,7 @@ export function createNodeSessionService({
         mode: 'isolated',
         created: true,
         sandboxPinned,
+        ...(measure === undefined ? {} : { measure }),
       },
     }
   }
@@ -292,7 +475,16 @@ export function createNodeSessionService({
    */
   async function reuseForNode(projectId, node) {
     const durable = node.chatSandboxPinned
+    /** 尽量拿 live child 的 Session 引用（拿不到就不计量，不影响复用/补 pin）。 */
+    const liveChildOf = () => {
+      try {
+        return agents.get(node.chatSessionId)
+      } catch {
+        return undefined
+      }
+    }
     if (durable === true) {
+      const measure = measureFor(liveChildOf()?.session, node.chatSessionId)
       return {
         ok: true,
         data: {
@@ -301,12 +493,14 @@ export function createNodeSessionService({
           mode: 'continuable',
           created: false,
           sandboxPinned: true,
+          ...(measure === undefined ? {} : { measure }),
         },
       }
     }
 
     const childAgent = await waitForLiveAgent(node.chatSessionId, reuseWait)
     const pinned = childAgent === undefined ? false : pinSandbox(childAgent)
+    const measure = measureFor(childAgent?.session, node.chatSessionId)
     if (pinned) {
       // 回写失败不改变本次事实：pin 已生效，下次复用会重试回写。
       await store.setNodeChat(projectId, node.id, { chatSandboxPinned: true })
@@ -321,6 +515,7 @@ export function createNodeSessionService({
         created: false,
         // 补 pin 失败且历史记录本来就是未知 → 保持 null；明确 false 则回 false。
         sandboxPinned: pinned ? true : (durable === false ? false : null),
+        ...(measure === undefined ? {} : { measure }),
       },
     }
   }

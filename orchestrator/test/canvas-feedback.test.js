@@ -18,7 +18,13 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { nextCanvasRunState } from '../src/shared/canvas-run-state.js'
+import {
+  canvasBlockedNodes,
+  canvasHostStatusOf,
+  canvasIsDeadlocked,
+  canvasRunStateOf,
+  nextCanvasRunState,
+} from '../src/shared/canvas-run-state.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CLIENT_TEXT = readFileSync(join(HERE, '..', 'client.js'), 'utf8')
@@ -280,4 +286,121 @@ test('运行态 idle：项目 running 但引擎未启动 →「待启动」；�
 
   const paused = nextCanvasRunState('idle', 'pause')
   assert.equal(paused.state, 'paused')
+})
+
+test('canvasRunStateOf：项目已完成优先于引擎运行态，总览卡与画布不再自相矛盾', () => {
+  // 用户反馈（2026-12-06）：总览卡「已完成」，进入项目画布却显示「待启动」。
+  const passed = { status: 'done', statusReason: { code: 'quality-gate-passed' } }
+  assert.equal(canvasRunStateOf(passed, { running: false }), 'done')
+  assert.equal(canvasRunStateOf(passed, { running: true }), 'done', '引擎还在 tick 也不能盖掉终态')
+  assert.equal(canvasRunStateOf(passed, null), 'done')
+  // 其余映射保持原语义：暂停（含 stopped 原因）/ 未运行 / 运行中。
+  assert.equal(canvasRunStateOf({ status: 'paused', statusReason: { code: 'stopped' } }, { running: false }), 'stopped')
+  assert.equal(canvasRunStateOf({ status: 'paused', statusReason: null }, { running: false }), 'paused')
+  assert.equal(canvasRunStateOf({ status: 'running' }, { running: false }), 'idle')
+  assert.equal(canvasRunStateOf({ status: 'running' }, { running: true }), 'live')
+  assert.equal(canvasRunStateOf(null, { running: true }), 'live')
+  // React 层必须用同一映射（不允许再在 useEffect 里手写 status === 'paused' 分支）。
+  assert.ok(CLIENT_TEXT.includes('engineRef.current.setRunState(canvasRunStateOf(project, engine, nodes))'),
+    '画布运行态必须走 shared canvasRunStateOf（并把节点树传进去）')
+})
+
+test('运行态 blocked：全受阻时不再显示「运行中」（用户反馈 2026-12-06）', () => {
+  // 现场：项目 running + 引擎 running，但 3 个验收评审节点 blocked(scope-violation)、
+  // 没有任何在途/可派发节点 → 引擎每 2s tick 一次却什么都派不出去，卡片却写「运行中」。
+  const blockedReview = { id: 'acc:t-business:1', kind: 'review', hostStatus: 'blocked', status: 'blocked' }
+  const blockedRoot = { id: 'root', kind: 'project', hostStatus: 'blocked', status: 'blocked' }
+  const doneTask = { id: 't-art', kind: 'task', hostStatus: 'done', status: 'done' }
+  const runningProject = { status: 'running', statusReason: null }
+
+  assert.equal(
+    canvasRunStateOf(runningProject, { running: true }, [blockedRoot, blockedReview, doneTask]),
+    'blocked',
+    '引擎在跑但没有可派发的活、又有受阻节点 → 受阻',
+  )
+  // 还有可派发的活 / 在途的活 → 运行中。
+  assert.equal(
+    canvasRunStateOf(runningProject, { running: true }, [blockedReview, { id: 'r', kind: 'task', hostStatus: 'ready' }]),
+    'live',
+  )
+  assert.equal(
+    canvasRunStateOf(runningProject, { running: true }, [blockedReview, { id: 'v', kind: 'task', status: 'verifying' }]),
+    'live',
+  )
+  // 在等人工的节点属于「待人工」，不是「重试就能好」，不误报受阻。
+  assert.equal(
+    canvasRunStateOf(runningProject, { running: true }, [blockedReview, { id: 'h', kind: 'gate', hostStatus: 'awaiting-human' }]),
+    'live',
+  )
+  // 没有受阻节点 → 运行中；引擎没跑 → 待启动；不传节点保持旧口径（向后兼容）。
+  assert.equal(canvasRunStateOf(runningProject, { running: true }, [doneTask]), 'live')
+  assert.equal(canvasRunStateOf(runningProject, { running: false }, [blockedReview]), 'idle')
+  assert.equal(canvasRunStateOf(runningProject, { running: true }), 'live')
+  // 暂停 / 终态优先于受阻。
+  assert.equal(canvasRunStateOf({ status: 'paused', statusReason: null }, { running: true }, [blockedReview]), 'paused')
+  assert.equal(canvasRunStateOf({ status: 'done' }, { running: true }, [blockedReview]), 'done')
+})
+
+test('canvasBlockedNodes / canvasIsDeadlocked：只数可重试的节点，容器不算', () => {
+  assert.equal(canvasBlockedNodes([]), 0)
+  assert.equal(canvasBlockedNodes(null), 0)
+  const nodes = [
+    { id: 'root', kind: 'project', hostStatus: 'blocked' },
+    { id: 'phase', kind: 'phase', status: 'blocked' },
+    { id: 'rev', kind: 'review', hostStatus: 'blocked' },
+    { id: 'task', kind: 'task', status: 'failed' },
+    { id: 'cancelled', kind: 'task', status: 'cancelled', disabled: true },
+    { id: 'fine', kind: 'task', hostStatus: 'done' },
+  ]
+  assert.equal(canvasBlockedNodes(nodes), 2, '根/阶段容器与已取消节点不计数')
+  assert.equal(canvasIsDeadlocked(nodes), true)
+  assert.equal(canvasIsDeadlocked([]), false)
+  // host 状态优先于视觉档位：queued 在画布是「ready」视觉档，但仍然是活的。
+  assert.equal(canvasHostStatusOf({ status: 'ready', hostStatus: 'queued' }), 'queued')
+  assert.equal(canvasIsDeadlocked([{ id: 'q', kind: 'task', status: 'ready', hostStatus: 'queued' }]), false)
+})
+
+test('运行态 blocked：modechip「受阻」+ 启停仍可用，按钮不写回「启动引擎」', () => {
+  const chip = nextCanvasRunState('blocked', 'noop')
+  assert.deepEqual(
+    { state: chip.state, changed: chip.changed, label: chip.modechip.label, tone: chip.modechip.tone },
+    { state: 'blocked', changed: false, label: '受阻', tone: 'danger' },
+  )
+  assert.match(chip.modechip.title, /重试/, 'tooltip 要告诉用户怎么解卡')
+  // 引擎还在跑：暂停/停止仍可点，且不会把 chip 顶回「运行中」。
+  assert.equal(nextCanvasRunState('blocked', 'pause').state, 'paused')
+  assert.equal(nextCanvasRunState('blocked', 'stop').state, 'stopped')
+  assert.equal(nextCanvasRunState('blocked', 'start').state, 'live')
+  // 产物：引擎按钮在受阻态仍显示「引擎运行中」（disabled），不能退回「启动引擎」。
+  assert.ok(CLIENT_TEXT.includes("(runState === 'live' || runState === 'blocked')"), '引擎按钮缺少受阻分支')
+  assert.ok(CLIENT_TEXT.includes('canvasProjectSummary(nodes).blocked'), 'modechip tooltip 缺少受阻计数（需与卡片统计同口径）')
+  assert.ok(CLIENT_TEXT.includes("state === 'paused' || state === 'stopped' || state === 'idle' || state === 'done' || state === 'blocked'"),
+    'setRunState 必须接受 blocked')
+})
+
+test('运行态 done：modechip「已完成」，启停动作保持终态（不把已完成项目打回 paused/live）', () => {
+  const done = nextCanvasRunState('done', 'noop')
+  assert.equal(done.state, 'done')
+  assert.equal(done.changed, false)
+  assert.equal(done.modechip.label, '已完成')
+  assert.equal(done.modechip.tone, 'done')
+  assert.match(done.modechip.title, /质量门禁/)
+  for (const action of ['start', 'resume', 'pause', 'stop']) {
+    const next = nextCanvasRunState('done', action)
+    assert.equal(next.state, 'done', `终态不应被 ${action} 改变`)
+    assert.equal(next.changed, false)
+    assert.equal(next.modechip.label, '已完成')
+  }
+})
+
+test('终态项目：画布启停按钮禁用（可见说明），样式与操作兜底都在产物里', () => {
+  assert.ok(CLIENT_TEXT.includes("modeChipEl.classList.toggle('done', chip.tone === 'done')"),
+    'modechip 未接 done 色档')
+  assert.ok(CLIENT_TEXT.includes('.modechip.done{background:var(--accent-soft);color:var(--accent)}'),
+    '缺少与总览卡一致的 done chip 样式')
+  assert.ok(CLIENT_TEXT.includes('renderEngineStopButtons()'), '暂停/停止未随终态禁用')
+  assert.ok(CLIENT_TEXT.includes("button.textContent = '已完成'"), '启动引擎按钮未切换为已完成')
+  assert.ok(CLIENT_TEXT.includes("button.title = '项目已完成（质量门禁通过）：无需启动引擎'"))
+  assert.ok(CLIENT_TEXT.includes('项目已完成（质量门禁通过），无需再启动、暂停或停止引擎'),
+    '终态下 applyRunAction 缺少兜底提示')
 })

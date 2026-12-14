@@ -11,7 +11,7 @@ export const NODE_KINDS = [
   'deploy', 'doc', 'experiment', 'human', 'decision', 'bugfix', 'refactor', 'spike', 'task',
 ]
 export const CONTAINER_KINDS = new Set(['project', 'phase', 'stream', 'module', 'feature', 'doc'])
-export const PROJECT_STATUSES = new Set(['planning', 'awaiting-approval', 'running', 'paused', 'done'])
+export const PROJECT_STATUSES = new Set(['planning', 'awaiting-approval', 'awaiting-final-review', 'running', 'paused', 'done'])
 export { ORCH_KINDS, TASK_CATS, canContain, isContainerKind, isOrchKind }
 export const NODE_STATUSES = new Set(['draft', 'ready', 'queued', 'running', 'verifying', 'awaiting-human', 'blocked', 'done', 'failed', 'cancelled', 'stale'])
 
@@ -31,8 +31,20 @@ export const CHAT_SESSION_FIELDS = Object.freeze(['chatSessionId', 'chatParentSe
  */
 export const ENGINE_SESSION_FIELDS = Object.freeze(['activeSessionId', 'lastAttemptId'])
 
+/**
+ * 第三层验收字段（引擎维护，agent/HTTP 写入口必须剥掉）：
+ * - 任务节点：`acceptanceStatus/acceptanceRound/acceptanceReviewId/acceptanceFeedback`；
+ * - 验收子节点：`acceptanceOf/...` 与评审结论，全部只能由引擎写。
+ */
+export const ACCEPTANCE_FIELDS = Object.freeze([
+  'acceptanceStatus', 'acceptanceRound', 'acceptanceReviewId', 'acceptanceFeedback',
+  'acceptanceOf', 'acceptanceTargetAttemptId', 'acceptanceChecklist', 'acceptanceMachine', 'acceptanceVerdict',
+  'acceptanceDocPath', 'acceptanceScreenshots', 'acceptanceIssues', 'acceptanceResults',
+  'acceptanceReviewedAt',
+])
+
 /** 所有由宿主侧服务（而不是 agent 节点写入）维护的节点字段。 */
-export const HOST_MANAGED_FIELDS = Object.freeze([...CHAT_SESSION_FIELDS, ...ENGINE_SESSION_FIELDS])
+export const HOST_MANAGED_FIELDS = Object.freeze([...CHAT_SESSION_FIELDS, ...ENGINE_SESSION_FIELDS, ...ACCEPTANCE_FIELDS])
 
 /** 返回去掉宿主管理字段的浅拷贝（非对象原样返回）。 */
 export function stripHostManagedFields(node) {
@@ -128,6 +140,85 @@ function normalizeDriverLease(value) {
     sessionId: value.sessionId,
     heartbeatAt: Number.isFinite(value.heartbeatAt) ? value.heartbeatAt : 0,
     expiresAt: Number.isFinite(value.expiresAt) ? value.expiresAt : 0,
+  }
+}
+
+const ACCEPTANCE_STATUSES = Object.freeze(['pending', 'passed', 'rejected'])
+const ACCEPTANCE_VERDICTS = Object.freeze(['pass', 'reject'])
+
+/** 验收状态：非法/缺失 → null（null 表示历史任务，不做第三层验收）。 */
+function normalizeAcceptanceStatus(value) {
+  return ACCEPTANCE_STATUSES.includes(value) ? value : null
+}
+
+/** 验收核对项（有界）：id/text/verify/required/visual/source。 */
+function normalizeAcceptanceChecklist(value) {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter(isObject)
+    .map((item, index) => ({
+      id: nonEmpty(item.id) ? String(item.id).slice(0, 200) : `acc-check-${index}`,
+      text: typeof item.text === 'string' ? item.text.slice(0, 2000) : '',
+      verify: typeof item.verify === 'string' ? item.verify.slice(0, 1000) : '',
+      required: item.required !== false,
+      visual: item.visual === true,
+      source: item.source === 'check' ? 'check' : (item.source === 'acceptance' ? 'acceptance' : 'task'),
+    }))
+    .slice(0, 120)
+}
+
+/** 裁判/评审结果项：id/ok/note/evidence。 */
+function normalizeAcceptanceResults(value) {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter(isObject)
+    .map((item) => ({
+      id: nonEmpty(item.id) ? String(item.id).slice(0, 200) : '',
+      ok: item.ok === true,
+      note: typeof item.note === 'string' ? item.note.slice(0, 2000) : '',
+      evidence: typeof item.evidence === 'string' ? item.evidence.slice(0, 2000) : '',
+    }))
+    .filter((item) => item.id !== '')
+    .slice(0, 120)
+}
+
+/** 两层机器验收结果的摘要（验收评审 prompt/详情用，有界）。 */
+function normalizeAcceptanceMachine(value) {
+  const source = isObject(value) ? value : {}
+  const checks = Array.isArray(source.checks) ? source.checks.filter(isObject).map((item) => ({
+    id: nonEmpty(item.id) ? String(item.id).slice(0, 200) : '',
+    ok: item.ok === true,
+    exitCode: Number.isInteger(item.exitCode) ? item.exitCode : null,
+    message: typeof item.message === 'string' ? item.message.slice(0, 500) : '',
+  })).filter((item) => item.id !== '').slice(0, 80) : []
+  const integration = Array.isArray(source.integration) ? source.integration.filter(isObject).map((item) => ({
+    id: nonEmpty(item.id) ? String(item.id).slice(0, 200) : '',
+    ok: item.ok === true,
+    exitCode: Number.isInteger(item.exitCode) ? item.exitCode : null,
+    message: typeof item.message === 'string' ? item.message.slice(0, 500) : '',
+  })).filter((item) => item.id !== '').slice(0, 80) : []
+  return {
+    attemptId: nonEmpty(source.attemptId) ? String(source.attemptId).slice(0, 200) : null,
+    nodeVersion: Number.isInteger(source.nodeVersion) ? source.nodeVersion : null,
+    treeVersion: Number.isInteger(source.treeVersion) ? source.treeVersion : null,
+    files: Array.isArray(source.files) ? source.files.filter(nonEmpty).map((item) => String(item).slice(0, 1000)).slice(0, 200) : [],
+    deleted: Array.isArray(source.deleted) ? source.deleted.filter(nonEmpty).map((item) => String(item).slice(0, 1000)).slice(0, 200) : [],
+    checks,
+    integration,
+    layers: Array.isArray(source.layers) ? source.layers.filter((item) => item === 'attempt' || item === 'merge').slice(0, 4) : [],
+  }
+}
+
+function normalizeAcceptanceFeedback(value) {
+  if (!isObject(value)) return null
+  return {
+    reviewId: nonEmpty(value.reviewId) ? String(value.reviewId).slice(0, 200) : null,
+    round: Number.isInteger(value.round) && value.round > 0 ? value.round : null,
+    docPath: nonEmpty(value.docPath) ? String(value.docPath).slice(0, 1000) : null,
+    summary: typeof value.summary === 'string' ? value.summary.slice(0, 4000) : '',
+    issues: Array.isArray(value.issues) ? value.issues.filter(nonEmpty).map((item) => String(item).slice(0, 2000)).slice(0, 100) : [],
+    checklist: normalizeAcceptanceResults(value.checklist),
+    at: Number.isFinite(value.at) ? value.at : null,
   }
 }
 
@@ -259,6 +350,25 @@ export const NODE_SCHEMA = {
             }
           })
           : [],
+        // 第三层验收：任务侧状态 / 验收子节点契约与结论（全部由引擎写）。
+        acceptanceStatus: normalizeAcceptanceStatus(value.acceptanceStatus),
+        acceptanceRound: Number.isInteger(value.acceptanceRound) && value.acceptanceRound > 0 ? value.acceptanceRound : null,
+        acceptanceReviewId: nonEmpty(value.acceptanceReviewId) ? value.acceptanceReviewId : null,
+        acceptanceFeedback: normalizeAcceptanceFeedback(value.acceptanceFeedback),
+        acceptanceOf: nonEmpty(value.acceptanceOf) ? value.acceptanceOf : null,
+        acceptanceTargetAttemptId: nonEmpty(value.acceptanceTargetAttemptId) ? value.acceptanceTargetAttemptId : null,
+        acceptanceChecklist: normalizeAcceptanceChecklist(value.acceptanceChecklist),
+        acceptanceMachine: isObject(value.acceptanceMachine) ? normalizeAcceptanceMachine(value.acceptanceMachine) : null,
+        acceptanceVerdict: ACCEPTANCE_VERDICTS.includes(value.acceptanceVerdict) ? value.acceptanceVerdict : null,
+        acceptanceDocPath: nonEmpty(value.acceptanceDocPath) ? value.acceptanceDocPath : null,
+        acceptanceScreenshots: Array.isArray(value.acceptanceScreenshots)
+          ? value.acceptanceScreenshots.filter(nonEmpty).map((item) => String(item)).slice(0, 40)
+          : [],
+        acceptanceIssues: Array.isArray(value.acceptanceIssues)
+          ? value.acceptanceIssues.filter(nonEmpty).map((item) => String(item).slice(0, 2000)).slice(0, 100)
+          : [],
+        acceptanceResults: normalizeAcceptanceResults(value.acceptanceResults),
+        acceptanceReviewedAt: Number.isFinite(value.acceptanceReviewedAt) ? value.acceptanceReviewedAt : null,
         // v2/S1：证据/上游失效原因（status=stale 时写）。
         staleReason: normalizeStaleReason(value.staleReason),
         expectedDuration: Number.isFinite(value.expectedDuration) && value.expectedDuration > 0
@@ -680,11 +790,19 @@ export function validatePlan({ project, input, existingNodes = [], existingEdges
     } else if (node.parentId === null && mergedNodes.length > 1 && node.id !== roots[0]?.id) {
       errors.push(planFail('V1', 'extra-root', `除根节点外必须有 parent：${node.id}`, { nodeId: node.id }))
     } else if (parent !== undefined && parent !== null) {
-      if (!isContainerV05(parent.kind)) errors.push(planFail('V4', 'parent-not-container', `父节点不是容器：${parent.id}`, { nodeId: node.id }))
+      const acceptanceChild = parent.kind === 'task' && node.kind === 'review' && node.acceptanceOf === parent.id
+      if (!isContainerV05(parent.kind) && !acceptanceChild) {
+        errors.push(planFail('V4', 'parent-not-container', `父节点不是容器：${parent.id}`, { nodeId: node.id }))
+      }
       const parentKind = mapLegacyKind(parent.kind)?.kind ?? parent.kind
       const mapped = mapLegacyKind(node.kind)
       if (mapped !== null && parentKind !== node.kind && !canContain(parentKind, node.kind)) {
         errors.push(planFail('V4', 'child-kind-not-allowed', `${node.kind} 不能挂在 ${parent.kind} 下：${node.id}`, { nodeId: node.id }))
+      }
+      // 第三层验收：task 只允许引擎创建的验收 review 子节点（acceptanceOf 指回父任务）；
+      // 计划里的 task 仍是叶子，plan 节点不携带 acceptanceOf，因此计划不能塞 task 子节点。
+      if (parent.kind === 'task' && !acceptanceChild) {
+        errors.push(planFail('V4', 'task-child-not-allowed', `task 下只允许引擎创建的验收 review 子节点：${node.id}`, { nodeId: node.id }))
       }
     }
     if (isContainerKind(node.kind)) {
@@ -792,7 +910,11 @@ export function validateGraph({ nodes, edges }) {
     if (node.parentId === null || node.parentId === undefined) return fail('root-count', '除根节点外必须有 parentId')
     const parent = byId.get(node.parentId)
     if (parent === undefined) return fail('missing-parent', `父节点不存在：${node.parentId}`)
-    if (!CONTAINER_KINDS.has(parent.kind)) return fail('parent-not-container', `父节点不是容器：${parent.id}`)
+    const acceptanceChild = parent.kind === 'task' && node.kind === 'review' && node.acceptanceOf === parent.id
+    // 计划审批的分片：系统 gate 节点下挂系统子审批节点。只放开「系统 gate 挂系统节点」，
+    // 普通计划里的 gate 仍是叶子（计划校验 V4 还会再挡一次）。
+    const systemApprovalChild = parent.kind === 'gate' && parent.system === true && node.system === true
+    if (!CONTAINER_KINDS.has(parent.kind) && !acceptanceChild && !systemApprovalChild) return fail('parent-not-container', `父节点不是容器：${parent.id}`)
     if (parent.projectId !== node.projectId) return fail('cross-project', `节点与父节点跨项目：${node.id}`)
   }
   if (hasParentCycle(nodes, byId)) return fail('parent-cycle', '父子关系存在环')

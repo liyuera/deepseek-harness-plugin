@@ -1,0 +1,173 @@
+TLC2 Version 2026.12.03.193208 (rev: 5073dc5)
+Running breadth-first search Model-Checking with fp 102 and seed 1975317072857000781 with 2 workers on 12 cores with 7282MB heap and 64MB offheap memory [pid: 81488] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 24.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tla/PlanApproval.tla
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-16102026835266259078/Naturals.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-16102026835266259078/FiniteSets.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-16102026835266259078/TLC.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-16102026835266259078/_TLCTrace.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-16102026835266259078/Sequences.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-16102026835266259078/TLCExt.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-16102026835266259078/Integers.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module PlanApproval
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module PlanApproval
+Starting... (2026-12-06 00:43:20)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-06 00:43:20.
+Error: Invariant ApprovedBound is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ approvedV = 0
+/\ aReadTree = 0
+/\ aReadV = 0
+/\ aPhase = "idle"
+/\ pstatus = "planning"
+/\ planV = 0
+/\ cs = <<"none", "none">>
+/\ gate = <<"none", "none">>
+/\ rReadV = 0
+/\ rPhase = "idle"
+/\ treeRev = 0
+
+State 2: <Submit line 32, col 3 to line 43, col 60 of module PlanApproval>
+/\ approvedV = 0
+/\ aReadTree = 0
+/\ aReadV = 0
+/\ aPhase = "idle"
+/\ pstatus = "awaiting"
+/\ planV = 1
+/\ cs = <<"pending", "none">>
+/\ gate = <<"awaiting", "none">>
+/\ rReadV = 0
+/\ rPhase = "idle"
+/\ treeRev = 1
+
+State 3: <ApproveRead line 46, col 3 to line 52, col 79 of module PlanApproval>
+/\ approvedV = 0
+/\ aReadTree = 1
+/\ aReadV = 1
+/\ aPhase = "read"
+/\ pstatus = "awaiting"
+/\ planV = 1
+/\ cs = <<"pending", "none">>
+/\ gate = <<"awaiting", "none">>
+/\ rReadV = 0
+/\ rPhase = "idle"
+/\ treeRev = 1
+
+State 4: <ApproveHashCheck line 55, col 3 to line 58, col 98 of module PlanApproval>
+/\ approvedV = 0
+/\ aReadTree = 1
+/\ aReadV = 1
+/\ aPhase = "hashok"
+/\ pstatus = "awaiting"
+/\ planV = 1
+/\ cs = <<"pending", "none">>
+/\ gate = <<"awaiting", "none">>
+/\ rReadV = 0
+/\ rPhase = "idle"
+/\ treeRev = 1
+
+State 5: <ApproveDecision line 61, col 3 to line 63, col 98 of module PlanApproval>
+/\ approvedV = 0
+/\ aReadTree = 1
+/\ aReadV = 1
+/\ aPhase = "decided"
+/\ pstatus = "awaiting"
+/\ planV = 1
+/\ cs = <<"pending", "none">>
+/\ gate = <<"awaiting", "none">>
+/\ rReadV = 0
+/\ rPhase = "idle"
+/\ treeRev = 1
+
+State 6: <ApproveGate line 66, col 3 to line 69, col 92 of module PlanApproval>
+/\ approvedV = 0
+/\ aReadTree = 1
+/\ aReadV = 1
+/\ aPhase = "gate"
+/\ pstatus = "awaiting"
+/\ planV = 1
+/\ cs = <<"pending", "none">>
+/\ gate = <<"done", "none">>
+/\ rReadV = 0
+/\ rPhase = "idle"
+/\ treeRev = 1
+
+State 7: <ApproveChangeset line 72, col 3 to line 75, col 94 of module PlanApproval>
+/\ approvedV = 0
+/\ aReadTree = 1
+/\ aReadV = 1
+/\ aPhase = "cs"
+/\ pstatus = "awaiting"
+/\ planV = 1
+/\ cs = <<"applied", "none">>
+/\ gate = <<"done", "none">>
+/\ rReadV = 0
+/\ rPhase = "idle"
+/\ treeRev = 1
+
+State 8: <RejectRead line 85, col 3 to line 89, col 90 of module PlanApproval>
+/\ approvedV = 0
+/\ aReadTree = 1
+/\ aReadV = 1
+/\ aPhase = "cs"
+/\ pstatus = "awaiting"
+/\ planV = 1
+/\ cs = <<"applied", "none">>
+/\ gate = <<"done", "none">>
+/\ rReadV = 1
+/\ rPhase = "read"
+/\ treeRev = 1
+
+State 9: <ApproveProject line 78, col 3 to line 82, col 78 of module PlanApproval>
+/\ approvedV = 1
+/\ aReadTree = 1
+/\ aReadV = 1
+/\ aPhase = "done"
+/\ pstatus = "running"
+/\ planV = 1
+/\ cs = <<"applied", "none">>
+/\ gate = <<"done", "none">>
+/\ rReadV = 1
+/\ rPhase = "read"
+/\ treeRev = 1
+
+State 10: <RejectDecision line 92, col 3 to line 94, col 98 of module PlanApproval>
+/\ approvedV = 1
+/\ aReadTree = 1
+/\ aReadV = 1
+/\ aPhase = "done"
+/\ pstatus = "running"
+/\ planV = 1
+/\ cs = <<"applied", "none">>
+/\ gate = <<"done", "none">>
+/\ rReadV = 1
+/\ rPhase = "decided"
+/\ treeRev = 1
+
+State 11: <RejectGate line 97, col 3 to line 100, col 92 of module PlanApproval>
+/\ approvedV = 1
+/\ aReadTree = 1
+/\ aReadV = 1
+/\ aPhase = "done"
+/\ pstatus = "running"
+/\ planV = 1
+/\ cs = <<"applied", "none">>
+/\ gate = <<"cancelled", "none">>
+/\ rReadV = 1
+/\ rPhase = "gate"
+/\ treeRev = 1
+
+292 states generated, 185 distinct states found, 30 states left on queue.
+The depth of the complete state graph search is 12.
+Finished in 00s at (2026-12-06 00:43:20)
+Trace exploration spec path: ./PlanApproval_TTrace_1796489000.tla

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildPlanApprovalPrompt, buildPlanDraftPrompt } from '../src/host/plan-prompt.js'
+import { buildPlanApprovalPrompt, buildPlanDraftPrompt, partitionApprovalChunks } from '../src/host/plan-prompt.js'
 
 const project = { id: 'proj-abc', name: '速记增强', cwd: '/tmp/workspace' }
 
@@ -164,6 +164,7 @@ test('plan prompt：必须教规划代理写 checks（引擎执行的验收）�
     'type:"glob"',
     'acceptance 里出现的命令必须同时登记成 checks',
     'acceptance 里的命令都已登记为 checks',
+    '验收优先可复现',
     'missing-checks',
   ]) {
     assert.ok(prompt.includes(needle), `规划 prompt 缺 checks 指引：${needle}`)
@@ -207,4 +208,55 @@ test('审批 prompt：限时判断题——禁止穷举并压到一屏内，避�
   }
   assert.ok(text.length <= 14000, `审批 prompt 必须有字节预算（实际 ${String(text.length)}）`)
   assert.ok(text.includes('只列前'), '节点表被截断时必须说明，否则审批员会以为计划只有这么多节点')
+})
+
+test('分片判定：<=24 不分片；30 个叶子切 2 片；顺序稳定', () => {
+  const makeNodes = (count) => [
+    { id: 'root', kind: 'project', parentId: null, name: '项目', order: 0 },
+    ...Array.from({ length: count }, (_, index) => ({
+      id: 't-' + String(index + 1).padStart(2, '0'),
+      kind: 'task',
+      parentId: 'root',
+      name: '任务 ' + String(index + 1),
+      order: index + 1,
+      acceptance: ['ok'],
+      scope: ['src/a.js'],
+    })),
+  ]
+  const small = partitionApprovalChunks(makeNodes(24))
+  assert.equal(small.needsSplit, false)
+  assert.deepEqual(small.chunks, [])
+  assert.equal(small.leafCount, 24)
+
+  const large = partitionApprovalChunks(makeNodes(30))
+  assert.equal(large.needsSplit, true)
+  assert.equal(large.leafCount, 30)
+  assert.equal(large.chunks.length, 2)
+  assert.deepEqual(large.chunks.map((chunk) => chunk.index), [1, 2])
+  assert.deepEqual(large.chunks.map((chunk) => chunk.total), [2, 2])
+  assert.equal(large.chunks[0].nodes.length + large.chunks[1].nodes.length, 30)
+  const ids = large.chunks.flatMap((chunk) => chunk.nodeIds)
+  assert.deepEqual(ids, [...ids].sort())
+})
+
+test('审批 prompt 模式：chunk/lead/final 各自带分片、汇总、终审约束', () => {
+  const nodes = [
+    { id: 't-1', kind: 'task', parentId: 'root', name: 'A', scope: ['src/a.js'], acceptance: ['ok'], order: 1 },
+    { id: 't-2', kind: 'task', parentId: 'root', name: 'B', scope: ['src/b.js'], acceptance: ['ok'], order: 2 },
+  ]
+  const summary = { planVersion: 1, nodeCount: 3, leafCount: 2, firstWave: [], checksCoverage: { leaves: 2, leavesWithChecks: 2, leafChecks: 2, missing: [] } }
+  const chunk = buildPlanApprovalPrompt({ project, summary, nodes: [nodes[0]], mode: 'chunk', chunk: { index: 1, total: 2 } }).text
+  assert.ok(chunk.includes('分片 1/2'))
+  assert.ok(chunk.includes('只审下面这一片'))
+  assert.ok(chunk.includes('"chunk":{"index":1,"total":2}'))
+
+  const lead = buildPlanApprovalPrompt({ project, summary, nodes, mode: 'lead', chunks: [{ index: 1, total: 2, approved: true, reason: 'ok', nodeIds: ['t-1'] }] }).text
+  assert.ok(lead.includes('汇总'))
+  assert.ok(lead.includes('任一分片驳回'))
+  assert.ok(lead.includes('"chunks"'))
+
+  const final = buildPlanApprovalPrompt({ project, summary, nodes, mode: 'final', approval: { approved: true, reason: '审批通过' } }).text
+  assert.ok(final.includes('独立终审'))
+  assert.ok(final.includes('审批节点结论'))
+  assert.ok(final.includes('"approval"'))
 })

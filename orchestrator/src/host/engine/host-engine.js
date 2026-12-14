@@ -13,6 +13,7 @@
 import { createAttemptExecutor } from './attempt.js'
 import { createMergeService } from './merge.js'
 import { createQualityGate } from './quality.js'
+import { createAcceptanceService } from '../acceptance-service.js'
 import { createEffectLog } from './effects.js'
 import { createExceptionQueue } from './exceptions.js'
 import { createWorkspaceIsolation } from './isolation.js'
@@ -114,7 +115,8 @@ export function createHostEngine({
 
   const effectLog = createEffectLog({ store, now })
   const exceptionQueue = createExceptionQueue({ store, notifications, now })
-  const mergeService = createMergeService({ store, audit, notifications, effectLog, exceptions: exceptionQueue, now })
+  const acceptanceService = createAcceptanceService({ store, audit, notifications, now })
+  const mergeService = createMergeService({ store, audit, notifications, effectLog, exceptions: exceptionQueue, acceptanceService, now })
   const qualityGate = createQualityGate({ store, audit, notifications, now })
   /** 漂移 sweep 节流（tick 2s，每 5s 扫一次即可）。 */
   const mergeSweepAt = new Map()
@@ -122,6 +124,7 @@ export function createHostEngine({
     store,
     isolation,
     mergeService,
+    acceptanceService,
     audit,
     ensureSession: async ({ projectId, nodeId, driverSessionId, forceNewSession, cwd }) => {
       if (forceNewSession === true && typeof store.setNodeChat === 'function') {
@@ -140,6 +143,8 @@ export function createHostEngine({
         // 节点对话绑定要用：会话的父（driver）与 sandbox pin 状态。
         parentSessionId: typeof result.data.parentSessionId === 'string' ? result.data.parentSessionId : driverSessionId,
         sandboxPinned: typeof result.data.sandboxPinned === 'boolean' ? result.data.sandboxPinned : null,
+        // P7：会话服务捕获的 tokenMeter 读数器（attempt 收尾时按增量写 attempt.cost）。
+        ...(typeof result.data.measure === 'function' ? { measure: result.data.measure } : {}),
       }
     },
     sendTurn: turnPort.sendTurn,
@@ -224,7 +229,9 @@ export function createHostEngine({
     const reserved = await governor.reserveAttempt({ projectId, estimateTokens: 0 })
     if (reserved.ok !== true) return { ok: false, status: 'paused', code: reserved.code ?? 'budget-exhausted' }
     const startedAt = timestamp()
-    const before = store.listAttempts(projectId, nodeId).length
+    const attemptsBefore = store.listAttempts(projectId, nodeId)
+    const before = attemptsBefore.length
+    const beforeIds = new Set(attemptsBefore.map((attempt) => attempt.attemptId))
     let result
     try {
       result = await executor.runWithRetry({
@@ -235,9 +242,19 @@ export function createHostEngine({
         sessionReuse: isRecord(project.settings) ? project.settings.sessionReuse : undefined,
       })
     } finally {
-      const after = store.listAttempts(projectId, nodeId).length
+      const attemptsAfter = store.listAttempts(projectId, nodeId)
+      const after = attemptsAfter.length
+      // P7：本次 runNode 内（含自动重试）新产生的 attempt 成本 = attempt.cost 求和；
+      // 之前一直是写死的 0，导致 token/dayTokens 预算从未真正计数。
+      const cost = attemptsAfter
+        .filter((attempt) => !beforeIds.has(attempt.attemptId))
+        .reduce((total, attempt) => ({
+          tokensIn: total.tokensIn + (Number.isFinite(attempt?.cost?.tokensIn) ? attempt.cost.tokensIn : 0),
+          tokensOut: total.tokensOut + (Number.isFinite(attempt?.cost?.tokensOut) ? attempt.cost.tokensOut : 0),
+        }), { tokensIn: 0, tokensOut: 0 })
       await governor.settleAttempt({
         projectId,
+        cost,
         activeMs: Math.max(0, timestamp() - startedAt),
         reservedTokens: 0,
         recorded: after > before,
@@ -320,6 +337,12 @@ export function createHostEngine({
         await mergeService.processQueued({ projectId, isolationService: isolation })
       } catch {
         // 合并失败不阻塞调度；记录留在 merges 表
+      }
+      // 第三层验收补偿：done+pending 但验收子节点缺失/失败时补开一轮（幂等）。
+      try {
+        await acceptanceService.sweepProject({ projectId })
+      } catch {
+        // 补偿失败不阻塞调度；下一 tick 再试
       }
       // S4：验收后漂移 sweep（外部改动/他人合并 → done 节点 stale 重验）。
       const lastSweep = mergeSweepAt.get(projectId) ?? 0

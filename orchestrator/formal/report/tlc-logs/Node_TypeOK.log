@@ -1,0 +1,34 @@
+TLC2 Version 2026.12.03.193208 (rev: 5073dc5)
+Running breadth-first search Model-Checking with fp 29 and seed 6018202370450021020 with 4 workers on 12 cores with 7282MB heap and 64MB offheap memory [pid: 83074] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 24.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tla/NodeLifecycle.tla
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-12378138213351452519/Naturals.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-12378138213351452519/FiniteSets.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-12378138213351452519/TLC.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-12378138213351452519/_TLCTrace.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-12378138213351452519/Sequences.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-12378138213351452519/TLCExt.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-12378138213351452519/Integers.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module NodeLifecycle
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module NodeLifecycle
+Starting... (2026-12-06 00:48:37)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-06 00:48:37.
+Progress(28) at 2026-12-06 00:48:40: 5,212,079 states generated (5,212,079 s/min), 1,260,347 distinct states found (1,260,347 ds/min), 282,802 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.0E-4
+  based on the actual fingerprints:  val = 3.0E-6
+109318162 states generated, 21305250 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 80.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 9 and the 95th percentile is 3).
+Finished in 01min 00s at (2026-12-06 00:49:38)

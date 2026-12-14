@@ -150,6 +150,119 @@ test('creates a continuable child, pins sandbox before awaiting result, persists
   assert.equal(node.chatSandboxPinned, true)
 })
 
+test('tokenMeter：会话服务返回 measure()，读到该会话累计 provider 用量（P7）', async () => {
+  const events = []
+  const subagents = fakeSubagents()
+  const child = fakeChild('child-1', events)
+  const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-1' ? child : undefined) }
+  const store = fakeStore([NODE])
+  const measured = []
+  const tokenMeter = {
+    measure(session) {
+      measured.push(session)
+      return {
+        baseline: {
+          kind: 'usage',
+          tokens: 1120,
+          usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 1000, cacheWriteTokens: 0, totalTokens: 1120 },
+        },
+        totalTokens: 1120,
+      }
+    },
+  }
+  const service = makeService({ store, subagents, agents, tokenMeter })
+
+  const pending = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  await tick()
+  subagents.settle()
+  const result = await pending
+  assert.equal(result.ok, true)
+  assert.equal(typeof result.data.measure, 'function')
+  assert.deepEqual(result.data.measure(), { inputTokens: 100, outputTokens: 20, cacheReadTokens: 1000, cacheWriteTokens: 0 })
+  assert.equal(measured[0], child.session, 'measure 必须持创建期 Session 引用')
+})
+
+test('tokenMeter：没有 provider usage 时退回 totalTokens；没有 tokenMeter 时不给 measure', async () => {
+  const events = []
+  const subagents = fakeSubagents()
+  const child = fakeChild('child-1', events)
+  const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-1' ? child : undefined) }
+  const store = fakeStore([NODE])
+  const service = makeService({
+    store,
+    subagents,
+    agents,
+    tokenMeter: { measure: () => ({ baseline: { kind: 'estimated', tokens: 5000 }, totalTokens: 5000 }) },
+  })
+  const pending = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  await tick()
+  subagents.settle()
+  const result = await pending
+  assert.deepEqual(result.data.measure(), { inputTokens: 5000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 })
+
+  // 没有 tokenMeter：不返回 measure（attempt 成本保持 0，不阻断执行）。
+  const subagents2 = fakeSubagents()
+  const child2 = fakeChild('child-2', [])
+  const agents2 = { get: (id) => (id === 'driver-1' ? driver : id === 'child-2' ? child2 : undefined) }
+  const plain = makeService({ store: fakeStore([NODE]), subagents: subagents2, agents: agents2 })
+  const pending3 = plain.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  await tick()
+  subagents2.settle()
+  const result3 = await pending3
+  assert.equal(result3.ok, true)
+  assert.equal('measure' in result3.data, false)
+})
+
+test('P7 计量修复：measure 优先从 Session 日志累计真实 provider 用量（含重试替换）', async () => {
+  const log = [
+    { type: 'assistant/message', data: { turn: 1, step: 1, usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 1000, cacheWriteTokens: 0 } } },
+    // 同 turn/step 的第二次结算覆盖第一次（流替换，不是累加）
+    { type: 'assistant/message', data: { turn: 2, step: 1, usage: { inputTokens: 50, outputTokens: 5, cacheReadTokens: 2000, cacheWriteTokens: 0 } } },
+    // 重试：旧槽位作废后重试结算**追加**（两次调用都已计费，和宿主 tokenUsage projection 同口径）
+    { type: 'llm/retry-started', data: { turn: 2, step: 1 } },
+    { type: 'assistant/message', data: { turn: 2, step: 1, usage: { inputTokens: 60, outputTokens: 6, cacheReadTokens: 2100, cacheWriteTokens: 0 } } },
+  ]
+  const child = {
+    id: 'child-1',
+    session: { header: { cwd: '/tmp/demo', parentSession: 'driver-1' }, append() {}, log },
+  }
+  const subagents = fakeSubagents()
+  const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-1' ? child : undefined) }
+  // 不配置 tokenMeter：有日志也必须能计量。
+  const service = makeService({ store: fakeStore([NODE]), subagents, agents })
+  const pending = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  await tick()
+  subagents.settle()
+  const result = await pending
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.data.measure(), { inputTokens: 210, outputTokens: 21, cacheReadTokens: 5100, cacheWriteTokens: 0 })
+})
+
+test('P7 计量修复 v2：usageTracker 按 session id 跨冷恢复累计（优先于旧 Session 引用）', async () => {
+  const events = []
+  const subagents = fakeSubagents()
+  const child = fakeChild('child-1', events)
+  const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-1' ? child : undefined) }
+  // 模拟「旧 Session 引用读不到工作轮 usage」：创建期 session 无 log；tracker 才是真源。
+  const measuredIds = []
+  const usageTracker = {
+    measure(sessionId) {
+      measuredIds.push(sessionId)
+      return sessionId === 'child-1'
+        ? { inputTokens: 900, outputTokens: 90, cacheReadTokens: 4000, cacheWriteTokens: 0 }
+        : undefined
+    },
+  }
+  const service = makeService({ store: fakeStore([NODE]), subagents, agents, usageTracker })
+  const pending = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  await tick()
+  subagents.settle()
+  const result = await pending
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.data.measure(), { inputTokens: 900, outputTokens: 90, cacheReadTokens: 4000, cacheWriteTokens: 0 })
+  assert.deepEqual(measuredIds, ['child-1'])
+})
+
 test('reuses a pinned session without any activation or extra polling', async () => {
   const events = []
   const subagents = fakeSubagents()
@@ -436,6 +549,143 @@ test('passes the project cwd explicitly to the child activation (no cwd inherita
   const pending = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
   await tick()
   assert.equal(subagents.created[0].cwd, '/tmp/demo', '子会话必须显式 cwd=项目目录')
+  subagents.settle()
+  const result = await pending
+  assert.equal(result.ok, true)
+})
+
+// ── worker preset（token 压缩 P1）────────────────────────────────────────────
+
+/**
+ * preset 感知的 fake：带 agentPreset 的请求按 presetErrorCode 拒绝，不带 preset 的
+ * 请求正常发布 child。attempts 记录全部请求，用来断言「回退重试了一次」。
+ */
+function presetAwareSubagents({ presetErrorCode } = {}) {
+  const attempts = []
+  const created = []
+  let settleResult
+  const result = new Promise((resolve) => { settleResult = resolve })
+  return {
+    attempts,
+    created,
+    settle(value = { settled: true, stopReason: 'completed', output: 'READY' }) { settleResult(value) },
+    startActivation(spec) {
+      attempts.push(spec)
+      if (spec.agentPreset !== undefined && presetErrorCode !== undefined) {
+        const error = new Error('unknown agent preset: ' + spec.agentPreset)
+        error.code = presetErrorCode
+        return Promise.reject(error)
+      }
+      created.push(spec)
+      return Promise.resolve({
+        result,
+        childId: 'child-preset-' + created.length,
+        dispose: async () => {},
+      })
+    },
+  }
+}
+
+test('worker preset：新建节点会话带 agentPreset=orchestrator-worker', async () => {
+  const subagents = presetAwareSubagents()
+  const child = fakeChild('child-preset-1', [])
+  const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-preset-1' ? child : undefined) }
+  const store = fakeStore([NODE])
+  const service = makeService({ store, subagents, agents })
+
+  const pending = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  await tick()
+  assert.equal(subagents.attempts.length, 1)
+  assert.equal(subagents.attempts[0].agentPreset, 'orchestrator-worker')
+  subagents.settle()
+  const result = await pending
+  assert.equal(result.ok, true)
+  assert.equal(result.data.childSessionId, 'child-preset-1')
+})
+
+test('worker preset：隔离会话（一次性 attempt）同样带 preset', async () => {
+  const subagents = presetAwareSubagents()
+  const child = fakeChild('child-preset-1', [])
+  const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-preset-1' ? child : undefined) }
+  const store = fakeStore([NODE])
+  const service = makeService({ store, subagents, agents })
+
+  const pending = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1', cwd: '/tmp/iso/node1' })
+  await tick()
+  assert.equal(subagents.attempts[0].agentPreset, 'orchestrator-worker')
+  assert.equal(subagents.attempts[0].cwd, '/tmp/iso/node1')
+  subagents.settle()
+  const result = await pending
+  assert.equal(result.ok, true)
+  assert.equal(result.data.mode, 'isolated')
+})
+
+test('worker preset 未注册（agent-preset/not-found）→ 回退继承父 preset 重试一次', async () => {
+  const subagents = presetAwareSubagents({ presetErrorCode: 'agent-preset/not-found' })
+  const child = fakeChild('child-preset-1', [])
+  const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-preset-1' ? child : undefined) }
+  const store = fakeStore([NODE])
+  const fallbacks = []
+  const service = makeService({
+    store,
+    subagents,
+    agents,
+    onPresetFallback: (preset, code) => fallbacks.push([preset, code]),
+  })
+
+  const pending = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  await tick()
+  assert.equal(subagents.attempts.length, 2, 'preset 不可用时应不带 preset 重试一次')
+  assert.equal(subagents.attempts[0].agentPreset, 'orchestrator-worker')
+  assert.equal(subagents.attempts[1].agentPreset, undefined)
+  assert.deepEqual(fallbacks, [['orchestrator-worker', 'agent-preset/not-found']])
+  subagents.settle()
+  const result = await pending
+  assert.equal(result.ok, true)
+  assert.equal(store.getNode('p1', 'node1').chatSessionId, 'child-preset-1')
+})
+
+test('worker preset：宿主缺 agent-presets 服务时同样回退', async () => {
+  for (const presetErrorCode of ['PRESET_UNAVAILABLE']) {
+    const subagents = presetAwareSubagents({ presetErrorCode })
+    const child = fakeChild('child-preset-1', [])
+    const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-preset-1' ? child : undefined) }
+    const store = fakeStore([NODE])
+    const service = makeService({ store, subagents, agents })
+
+    const pending = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+    await tick()
+    assert.equal(subagents.attempts.length, 2, presetErrorCode + ' 应回退重试一次')
+    assert.equal(subagents.attempts[1].agentPreset, undefined)
+    subagents.settle()
+    const result = await pending
+    assert.equal(result.ok, true)
+  }
+})
+
+test('worker preset：其他 activation 错误不回退（只调用一次）', async () => {
+  const subagents = presetAwareSubagents({ presetErrorCode: 'PROVIDER_ERROR' })
+  const agents = { get: (id) => (id === 'driver-1' ? driver : undefined) }
+  const store = fakeStore([NODE])
+  const service = makeService({ store, subagents, agents })
+
+  const result = await service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'activation-failed')
+  assert.equal(subagents.attempts.length, 1)
+})
+
+test('worker preset 可关闭：agentPreset=false 时不带 preset（继承父 preset）', async () => {
+  const subagents = presetAwareSubagents()
+  const child = fakeChild('child-preset-1', [])
+  const agents = { get: (id) => (id === 'driver-1' ? driver : id === 'child-preset-1' ? child : undefined) }
+  const store = fakeStore([NODE])
+  const service = makeService({ store, subagents, agents, agentPreset: false })
+
+  const pending = service.openForNode({ driverSessionId: 'driver-1', projectId: 'p1', nodeId: 'node1' })
+  await tick()
+  assert.equal(subagents.attempts.length, 1)
+  assert.equal(subagents.attempts[0].agentPreset, undefined)
   subagents.settle()
   const result = await pending
   assert.equal(result.ok, true)

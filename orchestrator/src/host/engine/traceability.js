@@ -65,10 +65,18 @@ const childrenOf = (nodes) => {
   return children
 }
 
-/** 叶子：非系统、无子节点。 */
+/**
+ * 交付叶子：非系统、非验收子节点；task 即使挂了验收 review 子节点也仍是交付叶子。
+ *
+ * 第三层验收的 review 子节点（`acceptanceOf`）不参与完成量/需求覆盖：它只是验收产物，
+ * 不是交付物；否则 task 会被“有子节点”挤出叶子集合，进度直接归零。
+ */
 const leavesOf = (nodes) => {
   const children = childrenOf(nodes)
-  return nodes.filter((node) => isRecord(node) && node.system !== true && !children.has(node.id))
+  return nodes.filter((node) => isRecord(node)
+    && node.system !== true
+    && !nonEmpty(node.acceptanceOf)
+    && (node.kind === 'task' || !children.has(node.id)))
 }
 
 /** 节点的祖先 id（不含自身，按由近到远）。 */

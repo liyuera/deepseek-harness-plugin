@@ -40,10 +40,17 @@ npm test                # test/client-build.test.js 会挡住忘记构建的改�
 构建规则见 `scripts/build-client.mjs`：shared 模块**不重排缩进**（避免破坏模板字符串语义），
 只在块首尾加 `BEGIN/END inlined src/shared/<name>.js` 标记，测试靠这些标记校验内联完整性。
 
+版本号也由构建注入：`10-bootstrap.js` 的 `ORCHESTRATOR_VERSION = '__ORCHESTRATOR_VERSION__'`
+会在生成 `client.js` 时替换成 `package.json` 的 `version`（新项目落地页的版本徽标用它）。
+升级版本只改 `package.json`，不要手写第二份版本号。
+
 ## 与 shared 的边界
 
 - `src/shared/`：纯逻辑（状态机、AX、i18n、画布适配、DX、详情模型、权限识别），
   Node 可直接 import 测试，host 侧也可复用；**不要在 client 段里再手抄一份**。
+- 文件链接 → 面板内预览的桥在 `src/shared/file-link.js`：`dsh-resource://file/…` 地址解析、
+  「没有在屏会话」错误判定、`openResource` 兜底（`createFilePreviewBridge`）。client 只做
+  「服务就绪时 install / 面板挂载时 arm」和弹窗渲染；宿主读文件走 `GET /api/orchestrator/file`。
 - `src/client/`：浏览器专属（React 组件、shadow DOM 画布引擎、CSS/模板、请求/订阅胶水）。
 - 画布 stage 模板与 CSS 仍与 `docs/superpowers/mocks/orchestrator-ui.html`（v0.4 冻结）同源，
   改原型时手工同步 `100-panel.js` / `140-panel-css.js`。

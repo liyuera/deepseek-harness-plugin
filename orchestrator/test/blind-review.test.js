@@ -122,6 +122,7 @@ test('盲评审查者：只把盲评输入交给子代理，结论落 blind-revi
   assert.ok(activationArgs !== null)
   assert.equal(JSON.stringify(activationArgs.prompt).includes('我自己觉得做得很好'), false)
   assert.equal(activationArgs.outputSchema, BLIND_REVIEW_OUTPUT_SCHEMA)
+  assert.equal(activationArgs.agentPreset, 'orchestrator-reviewer', '盲评审查者应使用只读窄 preset')
   const decision = store.getDecision('p1', reviewed.data.decisionId)
   assert.equal(decision.kind, 'blind-review')
   assert.equal(decision.verdict, 'reject')

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { MAX_BODY_BYTES, makeRouteHandlers, registerChannelRoutes } from '../src/host/routes.js'
 import { createNodeSessionService } from '../src/host/sessions.js'
 import { createStore } from '../src/host/store.js'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -102,7 +102,43 @@ test('projects returns the global project list with node counts and workspaces',
     assert.equal(typeof project.runtime, 'object')
     assert.equal(typeof project.runtime.engineRunning, 'boolean')
     assert.equal(typeof project.runtime.stopped, 'boolean')
+    assert.equal(typeof project.runtime.stalled, 'boolean')
   }
+})
+
+test('projects：引擎在跑却派不出活（全受阻）→ runtime.stalled，总览不再显示「运行中」', async () => {
+  // 真机 2026-12-06：3 个验收评审节点 blocked(scope-violation) 后，引擎仍在 tick 但
+  // 什么都派不出去；宿主这里用同一个 shared 判据给出 stalled，总览卡才能显示「受阻」。
+  const store = createStore(fakeDomain())
+  const isolated = makeRouteHandlers({
+    store,
+    lookupWorkspace: (sessionId) => live.get(sessionId),
+    listWorkspaces: () => workspaces,
+    ensureDriver: async () => ({ ok: true, sessionId: 'driver-1' }),
+    engineService: { snapshot: () => ({ ok: true, data: { engine: { running: true }, stats: null } }) },
+  })
+  const created = await call(isolated.project, { sessionId: 'driver-1', body: { action: 'create', name: '全受阻', cwd: '/tmp/demo' } })
+  const projectId = (await bodyOf(created)).data.project.id
+  assert.equal((await store.updateProject(projectId, { status: 'running', statusReason: null })).ok, true)
+  const put = async (id, patch) => {
+    const written = await store.putNode({ id, projectId, parentId: null, kind: 'task', name: id, status: 'done', ...patch })
+    assert.equal(written.ok, true, `${id}: ${written.message ?? written.code ?? ''}`)
+  }
+  await put('root', { kind: 'project', status: 'running' })
+  // 任务 done 但验收评审受阻：没有任何在途/可派发节点。
+  await put('t-1', { parentId: 'root', status: 'done', acceptanceStatus: 'pending' })
+  await put('acc:t-1:1', { parentId: 't-1', kind: 'review', status: 'blocked', acceptanceOf: 't-1', acceptanceRound: 1 })
+
+  const stalledOf = async () => {
+    const body = await bodyOf(await call(isolated.projects))
+    const project = body.data.projects.find((entry) => entry.id === projectId)
+    assert.notEqual(project, undefined, '项目必须出现在总览里')
+    return project.runtime.stalled
+  }
+  assert.equal(await stalledOf(), true, '全受阻 → stalled=true')
+  // 还有一个能派发的活 → 不是卡死。
+  await put('t-2', { parentId: 'root', status: 'ready' })
+  assert.equal(await stalledOf(), false, '有 ready 节点 → stalled=false')
 })
 
 test('project create then state returns graph', async () => {
@@ -242,18 +278,56 @@ function fakeConnection() {
   }
 }
 
-test('channel registers nineteen exact routes and enforces the JSON body contract', async () => {
+test('acceptance doc route：按验收节点登记路径返回 markdown；未知/越界拒绝', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'orch-routes-acc-'))
+  const store = createStore(fakeDomain())
+  const handlers = makeRouteHandlers({
+    store,
+    lookupWorkspace: (sessionId) => live.get(sessionId),
+    listWorkspaces: () => workspaces,
+  })
+  await store.openProject({ id: 'p-acc', name: '验收文档', cwd, status: 'running', planVersion: 1 })
+  await store.putNode({ id: 'root', projectId: 'p-acc', parentId: null, kind: 'project', name: '验收文档' })
+  await store.putNode({ id: 't1', projectId: 'p-acc', parentId: 'root', kind: 'task', name: '任务', status: 'done', acceptance: ['x'], scope: [] })
+  const docPath = '.orchestrator/acceptance/t1/round-1/report.md'
+  const review = await store.putNode({
+    id: 'acc:t1:1', projectId: 'p-acc', parentId: 't1', kind: 'review', name: '验收 · 任务 · 第 1 轮',
+    status: 'done', acceptanceOf: 't1', acceptanceRound: 1, acceptanceDocPath: docPath,
+    acceptanceChecklist: [{ id: 'acc:t1:0', text: 'x', verify: '核对', required: true, visual: false, source: 'acceptance' }],
+    acceptanceVerdict: 'pass', acceptanceResults: [{ id: 'acc:t1:0', ok: true, note: 'ok', evidence: '' }],
+    acceptanceScreenshots: [],
+  })
+  assert.equal(review.ok, true, review.code)
+  const docDir = join(cwd, '.orchestrator/acceptance/t1/round-1')
+  await mkdir(docDir, { recursive: true })
+  await writeFile(join(cwd, docPath), '# 验收报告\n\n## 验收结论\n通过\n\nacc:t1:0\n', 'utf8')
+
+  const ok = await handlers.acceptanceDoc({ url: new URL(`http://local/api/orchestrator/acceptance?projectId=p-acc&reviewId=${encodeURIComponent('acc:t1:1')}`) })
+  assert.equal(ok.status, 200)
+  const okBody = await bodyOf(ok)
+  assert.equal(okBody.ok, true)
+  assert.match(okBody.data.doc, /验收结论/)
+  assert.equal(okBody.data.verdict, 'pass')
+
+  const missing = await handlers.acceptanceDoc({ url: new URL('http://local/api/orchestrator/acceptance?projectId=p-acc&reviewId=nope') })
+  assert.equal(missing.status, 404)
+  await rm(cwd, { recursive: true, force: true })
+})
+
+test('channel registers twenty-one exact routes and enforces the JSON body contract', async () => {
   const connection = fakeConnection()
   const warnings = []
   const dispose = registerChannelRoutes(connection, routes, { log: (message) => warnings.push(message) })
-  assert.equal(connection.registered.size, 19)
+  assert.equal(connection.registered.size, 21)
   assert.deepEqual([...connection.registered.keys()].sort(), [
+    '/api/orchestrator/acceptance',
     '/api/orchestrator/action',
     '/api/orchestrator/audit',
     '/api/orchestrator/changeset',
     '/api/orchestrator/command',
     '/api/orchestrator/engine',
     '/api/orchestrator/evidence',
+    '/api/orchestrator/file',
     '/api/orchestrator/gate',
     '/api/orchestrator/impact',
     '/api/orchestrator/node',
@@ -277,6 +351,8 @@ test('channel registers nineteen exact routes and enforces the JSON body contrac
   assert.deepEqual(connection.registered.get('/api/orchestrator/action').methods, ['POST'])
   assert.equal(connection.registered.get('/api/orchestrator/action').requestBody, 'buffered')
   // P6-01：SSE 订阅（读）与命令通道（写）
+  // 面板内文件预览是只读 GET（不读 body，与 subscribe/acceptance 同款）。
+  assert.deepEqual(connection.registered.get('/api/orchestrator/file').methods, ['GET'])
   assert.deepEqual(connection.registered.get('/api/orchestrator/subscribe').methods, ['GET'])
   assert.deepEqual(connection.registered.get('/api/orchestrator/command').methods, ['POST'])
   assert.equal(connection.registered.get('/api/orchestrator/command').requestBody, 'buffered')
@@ -817,6 +893,166 @@ test('plan/draft ensures a project-workspace driver and queues a plan prompt', a
 })
 
 
+test('plan/draft：图片走 ImageBlock、文件走 FileBlock，随规划消息一起准入', async () => {
+  const store = createStore(fakeDomain())
+  await store.openProject({ id: 'proj-attach', name: '带附件', cwd: '/tmp/demo' })
+  const prompts = []
+  const fileCalls = []
+  const imageParts = []
+  const attachments = {
+    admitEncodedFile: async ({ data, name }) => {
+      fileCalls.push({ name, bytes: Buffer.from(data, 'base64').byteLength })
+      return { attachmentId: `sha256:${'a'.repeat(64)}`, name: name ?? 'file', bytes: Buffer.from(data, 'base64').byteLength }
+    },
+    admitPromptContent: async (parts) => {
+      imageParts.push(...parts.filter(part => part.type === 'image'))
+      return parts.map(part => part.type !== 'image'
+        ? part
+        : {
+            type: 'image',
+            attachment: {
+              attachmentId: `sha256:${'b'.repeat(64)}`,
+              mediaType: part.mediaType,
+              bytes: Buffer.from(part.data, 'base64').byteLength,
+              width: 2,
+              height: 2,
+              ...(part.name === undefined ? {} : { name: part.name }),
+            },
+          })
+    },
+  }
+  const handlers = makeRouteHandlers({
+    store,
+    attachments,
+    ensurePlanner: async () => ({ ok: true, sessionId: 'driver-attach' }),
+    promptSession: async ({ sessionId, text, content }) => {
+      prompts.push({ sessionId, text, content })
+      return { ok: true }
+    },
+  })
+  const fileData = Buffer.from('# 需求\n登录页说明', 'utf8').toString('base64')
+  const imageData = Buffer.from('fake-png-bytes', 'utf8').toString('base64')
+  const response = await handlers.planDraft({ body: {
+    projectId: 'proj-attach',
+    requirement: '按附件实现登录页',
+    attachments: [
+      { kind: 'file', name: '需求.md', data: fileData },
+      { kind: 'image', name: '设计稿.png', mediaType: 'image/png', data: imageData },
+    ],
+  } })
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { ok: true, data: { driverSessionId: 'driver-attach' } })
+  assert.equal(prompts.length, 1)
+  assert.ok(prompts[0].text.includes('按附件实现登录页'))
+  assert.ok(prompts[0].text.includes('## 附件'))
+  assert.ok(prompts[0].text.includes('1 张图片'))
+  assert.ok(prompts[0].text.includes('1 个文件'))
+  assert.equal(fileCalls.length, 1)
+  assert.equal(fileCalls[0].name, '需求.md')
+  assert.equal(imageParts.length, 1)
+  assert.equal(imageParts[0].mediaType, 'image/png')
+  assert.equal(prompts[0].content[0].type, 'text')
+  assert.equal(prompts[0].content[1].type, 'file')
+  assert.equal(prompts[0].content[1].attachment.name, '需求.md')
+  assert.equal(prompts[0].content[2].type, 'image')
+  assert.equal(prompts[0].content[2].attachment.mediaType, 'image/png')
+
+  // 仅附件（无文字）也允许：requirement 用默认文案发起规划。
+  prompts.length = 0
+  const onlyAttachment = await handlers.planDraft({ body: {
+    projectId: 'proj-attach',
+    attachments: [{ kind: 'image', name: '截图.png', mediaType: 'image/png', data: imageData }],
+  } })
+  assert.equal(onlyAttachment.status, 200)
+  assert.ok(prompts[0].text.includes('请根据附件内容制定执行计划'))
+
+  const noService = makeRouteHandlers({
+    store,
+    ensurePlanner: async () => ({ ok: true, sessionId: 'driver-attach' }),
+    promptSession: async () => ({ ok: true }),
+  })
+  const missing = await noService.planDraft({ body: {
+    projectId: 'proj-attach',
+    requirement: 'x',
+    attachments: [{ kind: 'file', name: 'a.txt', data: fileData }],
+  } })
+  assert.equal(missing.status, 503)
+  assert.equal((await missing.json()).code, 'attachments-unavailable')
+
+  // 新客户端据此决定是否放开粘贴/选择入口；旧 host 没有 capabilities 字段。
+  const capableState = await handlers.state({ url: new URL('http://local/api/orchestrator/state?projectId=proj-attach') })
+  assert.equal((await capableState.json()).data.capabilities.attachments, true)
+  const staleState = await noService.state({ url: new URL('http://local/api/orchestrator/state?projectId=proj-attach') })
+  assert.equal((await staleState.json()).data.capabilities.attachments, false)
+
+  const tooMany = await handlers.planDraft({ body: {
+    projectId: 'proj-attach',
+    requirement: 'x',
+    attachments: Array.from({ length: 9 }, (_, index) => ({ kind: 'file', name: `${String(index)}.txt`, data: fileData })),
+  } })
+  assert.equal(tooMany.status, 400)
+  assert.equal((await tooMany.json()).code, 'too-many-attachments')
+
+  const badImage = await handlers.planDraft({ body: {
+    projectId: 'proj-attach',
+    requirement: 'x',
+    attachments: [{ kind: 'image', name: 'a.svg', mediaType: 'image/svg+xml', data: imageData }],
+  } })
+  assert.equal(badImage.status, 400)
+  assert.equal((await badImage.json()).code, 'unsupported-image')
+
+  const oversized = await handlers.planDraft({ body: {
+    projectId: 'proj-attach',
+    requirement: 'x',
+    attachments: [{ kind: 'file', name: 'big.bin', data: Buffer.alloc(9 * 1024 * 1024).toString('base64') }],
+  } })
+  assert.equal(oversized.status, 400)
+  assert.equal((await oversized.json()).code, 'attachment-too-large')
+
+  const failure = makeRouteHandlers({
+    store,
+    attachments: {
+      admitEncodedFile: async () => ({ attachmentId: `sha256:${'a'.repeat(64)}`, name: 'a.txt', bytes: 1 }),
+      admitPromptContent: async () => {
+        const error = new Error('too big')
+        error.code = 'IMAGE_TOO_LARGE'
+        throw error
+      },
+    },
+    ensurePlanner: async () => ({ ok: true, sessionId: 'driver-attach' }),
+    promptSession: async () => ({ ok: true }),
+  })
+  const rejected = await failure.planDraft({ body: {
+    projectId: 'proj-attach',
+    requirement: 'x',
+    attachments: [{ kind: 'image', name: 'a.png', mediaType: 'image/png', data: imageData }],
+  } })
+  assert.equal(rejected.status, 400)
+  assert.equal((await rejected.json()).code, 'attachment-too-large')
+})
+
+test('plan/draft 路由的附件 body 上限放宽到 24 MiB（其他写路由仍 64 KiB）', async () => {
+  const connection = fakeConnection()
+  registerChannelRoutes(connection, routes, { log: () => {} })
+  const planDraft = connection.registered.get('/api/orchestrator/plan/draft')
+  const bigAttachment = Buffer.from('x'.repeat(70 * 1024), 'utf8').toString('base64')
+  const body = JSON.stringify({
+    projectId: 'nope',
+    requirement: 'x',
+    attachments: [{ kind: 'file', name: 'big.txt', data: bigAttachment }],
+  })
+  assert.ok(body.length > MAX_BODY_BYTES, '测试 body 必须超过默认 64 KiB')
+  const response = await planDraft.fetch(new Request('http://local/api/orchestrator/plan/draft', {
+    method: 'POST',
+    body,
+  }))
+  // 路由通过 body 校验后才会查项目；这里用未知项目证明不是 413。
+  assert.equal(response.status, 404)
+  assert.equal((await bodyOf(response)).code, 'unknown-project')
+})
+
+
+
 // ── S3：变更集人工审批通道（UI 卡片 → decide+apply） ─────────────────────
 
 test('POST /changeset decide approve：human 决策 + 自动 apply；reject 直接关闭', async () => {
@@ -906,3 +1142,203 @@ test('state.approval：未注入审批员时 available:false；注入后透传�
   assert.equal(liveBody.data.approval.sessionId, 'child-9')
   assert.equal(liveBody.data.approval.elapsedMs, 42)
 })
+
+// ── 审批 v2：正常自动路径拒绝人工；needs-human 才允许；终审人工批准 ─────────
+
+test('action approve-plan：自动审批进行中拒绝人工；needs-human 时人工最终批准直接 running', async () => {
+  const { createPlanService } = await import('../src/host/plan.js')
+  const store = createStore(fakeDomain())
+  const planService = createPlanService({ store })
+  const status = { inFlight: true, stage: 'approval', needsHuman: { approval: false, finalReview: false } }
+  const handlers = makeRouteHandlers({
+    store,
+    lookupWorkspace: (sessionId) => live.get(sessionId),
+    planService,
+    planApprover: { statusOf: () => ({ available: true, ...status }) },
+  })
+  await store.openProject({ id: 'p3', name: '审批 v2', cwd: '/tmp/demo' })
+  const submitted = await planService.submitPlan({
+    projectId: 'p3',
+    input: {
+      mode: 'merge',
+      nodes: [
+        { id: 'root', parent: null, kind: 'project', title: '审批 v2' },
+        { id: 'phase-1', parent: 'root', kind: 'phase', title: '阶段 1' },
+        { id: 'task-1', parent: 'phase-1', kind: 'task', cat: 'api', title: '接口', acceptance: ['通过'], scope: ['src/api/**'] },
+      ],
+      edges: [],
+    },
+  })
+  assert.equal(submitted.ok, true)
+
+  const blocked = await call(handlers.action, { sessionId: 'driver-1', body: { action: 'approve-plan', projectId: 'p3' } })
+  assert.equal(blocked.status, 409)
+  assert.equal((await bodyOf(blocked)).code, 'auto-approval-in-progress')
+
+  status.inFlight = false
+  status.needsHuman = { approval: true, finalReview: false }
+  const approved = await call(handlers.action, { sessionId: 'driver-1', body: { action: 'approve-plan', projectId: 'p3' } })
+  assert.equal(approved.status, 200)
+  const approvedBody = await bodyOf(approved)
+  assert.equal(approvedBody.data.project.status, 'running')
+  assert.equal(approvedBody.data.project.planApprovals.at(-1).review, 'human-final')
+})
+
+test('action approve-final-review：终审 needs-human 时人工批准直接 running', async () => {
+  const { createPlanService } = await import('../src/host/plan.js')
+  const store = createStore(fakeDomain())
+  const planService = createPlanService({ store })
+  const handlers = makeRouteHandlers({
+    store,
+    lookupWorkspace: (sessionId) => live.get(sessionId),
+    planService,
+    planApprover: {
+      statusOf: () => ({ available: true, inFlight: false, stage: null, needsHuman: { approval: false, finalReview: true } }),
+      retryFinalReview: async () => ({ ok: true }),
+    },
+  })
+  await store.openProject({ id: 'p4', name: '终审 v2', cwd: '/tmp/demo' })
+  const submitted = await planService.submitPlan({
+    projectId: 'p4',
+    input: {
+      mode: 'merge',
+      nodes: [
+        { id: 'root', parent: null, kind: 'project', title: '终审 v2' },
+        { id: 'phase-1', parent: 'root', kind: 'phase', title: '阶段 1' },
+        { id: 'task-1', parent: 'phase-1', kind: 'task', cat: 'api', title: '接口', acceptance: ['通过'], scope: ['src/api/**'] },
+      ],
+      edges: [],
+    },
+  })
+  assert.equal(submitted.ok, true)
+  const passed = await planService.passApproval({ projectId: 'p4', expectedVersion: 1, approverSessionId: 'reviewer-a' })
+  assert.equal(passed.ok, true)
+  await store.setNodeChat('p4', 'sys:plan-approval-v1', { chatSessionId: 'reviewer-a', chatParentSessionId: 'driver-1', chatSandboxPinned: true })
+  const begun = await planService.beginFinalReview({ projectId: 'p4', expectedVersion: 1, sessionId: 'reviewer-b', parentSessionId: 'driver-1' })
+  assert.equal(begun.ok, true)
+
+  const approved = await call(handlers.action, { sessionId: 'driver-1', body: { action: 'approve-final-review', projectId: 'p4' } })
+  assert.equal(approved.status, 200)
+  const approvedBody = await bodyOf(approved)
+  assert.equal(approvedBody.data.project.status, 'running')
+  assert.equal(store.getNode('p4', 'sys:plan-final-review').status, 'done')
+  assert.equal(store.getProject('p4').planApprovals.at(-1).review, 'human-final')
+})
+
+// ───────────────────────── 面板内文件预览（sidebarRight 兜底）─────────────────────────
+
+test('filePreview：相对路径按 cwd 解析并返回整篇文本', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'orch-file-preview-'))
+  try {
+    await mkdir(join(cwd, '.orchestrator/acceptance/t/round-1'), { recursive: true })
+    await writeFile(join(cwd, '.orchestrator/acceptance/t/round-1/report.md'), '# 验收\n通过\n', 'utf8')
+    const handlers = makeRouteHandlers({ store: createStore(fakeDomain()), lookupWorkspace: () => undefined })
+    const response = await handlers.filePreview({
+      url: new URL(`http://local/api/orchestrator/file?path=${encodeURIComponent('.orchestrator/acceptance/t/round-1/report.md')}&cwd=${encodeURIComponent(cwd)}`),
+    })
+    assert.equal(response.status, 200)
+    const body = await bodyOf(response)
+    assert.equal(body.ok, true)
+    assert.equal(body.data.kind, 'text')
+    assert.equal(body.data.text, '# 验收\n通过\n')
+    assert.equal(body.data.offset, 1)
+    assert.equal(body.data.lines, 3, '末尾换行算一个空行（行号连续，客户端按 offset + index 渲染）')
+    assert.equal(body.data.truncated, false)
+    assert.equal(body.data.absolutePath, join(cwd, '.orchestrator/acceptance/t/round-1/report.md'))
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('filePreview：sessionId 优先用 live 会话的工作区（节点会话可能跑在隔离副本里）', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'orch-file-session-'))
+  try {
+    await writeFile(join(cwd, 'notes.md'), 'session scoped', 'utf8')
+    const store = createStore(fakeDomain())
+    // 项目登记在别的目录：能读靠的是会话工作区，不是项目列表。
+    await store.openProject({ id: 'p-file', name: '预览', cwd: join(cwd, 'other-project') })
+    const handlers = makeRouteHandlers({
+      store,
+      lookupWorkspace: (sessionId) => (sessionId === 'worker-1' ? { cwd } : undefined),
+    })
+    const response = await handlers.filePreview({
+      url: new URL(`http://local/api/orchestrator/file?path=notes.md&sessionId=worker-1`),
+    })
+    assert.equal(response.status, 200)
+    assert.equal((await bodyOf(response)).data.text, 'session scoped')
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('filePreview：拒绝绝对路径逃逸、缺工作区根、目录与二进制', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'orch-file-guard-'))
+  try {
+    await writeFile(join(cwd, 'bin.dat'), Buffer.from([0x61, 0x00, 0x62]))
+    await mkdir(join(cwd, 'dir'))
+    const handlers = makeRouteHandlers({ store: createStore(fakeDomain()), lookupWorkspace: () => undefined })
+    const call = (query) => handlers.filePreview({ url: new URL(`http://local/api/orchestrator/file?${query}`) })
+
+    // 相对路径没有根 → 400（不能按宿主进程 cwd 猜）。
+    const noBase = await call('path=notes.md')
+    assert.equal(noBase.status, 400)
+    assert.equal((await bodyOf(noBase)).code, 'invalid-path')
+
+    // `../` 逃出工作区 → 403。
+    const escape = await call(`path=${encodeURIComponent('../outside.md')}&cwd=${encodeURIComponent(cwd)}`)
+    assert.equal(escape.status, 403)
+    assert.equal((await bodyOf(escape)).code, 'path-not-allowed')
+
+    // 绝对路径指向工作区外 → 403。
+    const absolute = await call(`path=${encodeURIComponent('/etc/hosts')}&cwd=${encodeURIComponent(cwd)}`)
+    assert.equal(absolute.status, 403)
+
+    // 目录不能预览；二进制拒读；缺文件 404。
+    const dir = await call(`path=dir&cwd=${encodeURIComponent(cwd)}`)
+    assert.equal(dir.status, 400)
+    assert.equal((await bodyOf(dir)).code, 'not-a-file')
+    const binary = await call(`path=bin.dat&cwd=${encodeURIComponent(cwd)}`)
+    assert.equal(binary.status, 415)
+    assert.equal((await bodyOf(binary)).code, 'not-text')
+    const missing = await call(`path=nope.md&cwd=${encodeURIComponent(cwd)}`)
+    assert.equal(missing.status, 404)
+    const empty = await call('')
+    assert.equal(empty.status, 400)
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('filePreview：超长文本按目标行开窗，图片按扩展名走 base64', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'orch-file-page-'))
+  try {
+    const lines = Array.from({ length: 5000 }, (_, index) => `line-${index + 1}`)
+    await writeFile(join(cwd, 'big.log'), lines.join('\n'), 'utf8')
+    await writeFile(join(cwd, 'shot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    const handlers = makeRouteHandlers({ store: createStore(fakeDomain()), lookupWorkspace: () => undefined })
+    const call = (query) => handlers.filePreview({ url: new URL(`http://local/api/orchestrator/file?${query}`) })
+
+    // 不指定行：从第 1 行开窗，明确标记 truncated / eof。
+    const head = await bodyOf(await call(`path=big.log&cwd=${encodeURIComponent(cwd)}`))
+    assert.equal(head.data.offset, 1)
+    assert.equal(head.data.lines, 4000)
+    assert.equal(head.data.totalLines, 5000)
+    assert.equal(head.data.truncated, true)
+    assert.equal(head.data.eof, false)
+    assert.ok(head.data.text.startsWith('line-1\n'))
+
+    // 指定第 4800 行：窗口以它为中心附近，且不越过文件尾。
+    const tail = await bodyOf(await call(`path=big.log&cwd=${encodeURIComponent(cwd)}&line=4800`))
+    assert.equal(tail.data.offset, 1001)
+    assert.equal(tail.data.eof, true)
+    assert.equal(tail.data.text.split('\n').includes('line-4800'), true)
+
+    const image = await bodyOf(await call(`path=shot.png&cwd=${encodeURIComponent(cwd)}`))
+    assert.equal(image.data.kind, 'image')
+    assert.equal(image.data.mime, 'image/png')
+    assert.equal(Buffer.from(image.data.base64, 'base64').length, 4)
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+

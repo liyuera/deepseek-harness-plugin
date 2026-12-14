@@ -21,7 +21,9 @@ import {
   BANNER,
   CLIENT_DIR,
   CLIENT_PATH,
+  ROOT,
   SHARED_DIR,
+  VERSION_TOKEN,
   buildClientSource,
   readBuiltClient,
   readManifest,
@@ -52,6 +54,16 @@ test('client.js 与 src/client + src/shared 同步（忘记构建时失败）', 
     'client.js 与源码不一致：跑 `npm run build:client` 并把产物一起提交',
   )
   assert.ok(COMMITTED.startsWith(BANNER), '产物必须带 GENERATED 横幅')
+})
+
+
+test('产物注入 package.json 版本号（唯一版本源）', () => {
+  assert.notEqual(COMMITTED, null, 'client.js 不存在：先跑 npm run build:client')
+  const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+  assert.equal(typeof pkg.version, 'string')
+  assert.ok(COMMITTED.includes(`const ORCHESTRATOR_VERSION = ${JSON.stringify(pkg.version)}`),
+    'client.js 的 ORCHESTRATOR_VERSION 应等于 package.json version')
+  assert.equal(COMMITTED.includes(`'${VERSION_TOKEN}'`), false, '产物不能残留版本号占位符')
 })
 
 test('manifest 引用的段文件与 shared 模块都存在', () => {

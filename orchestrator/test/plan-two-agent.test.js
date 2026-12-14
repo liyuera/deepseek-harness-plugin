@@ -1,11 +1,11 @@
 /**
- * 计划审批：agent 审批员 + 策略升级时的「双人独立复核」。
+ * 计划审批 v2：自动路径「审批 → 终审」；人工最终裁决只在 needs-human/不可用时介入。
  *
- * 生产事故：审批员已通过，但 P-08 把 high 风险升级为 needs-human，审批员的通过
- * 不落库，用户仍被要求手动点批准。现在的语义：
- *   - 只有「唯一软失败是 P-08 且 high」才允许第二名独立 agent 审批员复核，
- *     两票通过后自动生效（决策里记录两名 approver）；
- *   - critical、其它软失败、两名审批员是同一会话 → 仍转人工。
+ * 覆盖：
+ *   - 所有计划自动路径都走终审；终审通过才落决策/生效；
+ *   - 终审驳回回 planning，多版本复用同一个 sys:plan-final-review；
+ *   - critical 由人工最终批准，直接 running，不再终审；
+ *   - 终审需要一个与审批阶段不同的会话。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -57,197 +57,140 @@ async function harness(intent) {
   return { store, service }
 }
 
-test('high 风险（仅 P-08）：第一名 agent 审批员 → needs-human，带 escalation 元数据', async () => {
-  const { service } = await harness('删除旧接口并重写实现')
-  const first = await service.approvePlan({ projectId: 'p1', expectedVersion: 1, by: 'agent', approverSessionId: 'reviewer-a' })
-  assert.equal(first.ok, false)
-  assert.equal(first.code, 'needs-human')
-  assert.equal(first.escalation.riskOnly, true)
-  assert.equal(first.escalation.riskClass, 'high')
-})
-
-test('high 风险（仅 P-08）：第二名独立 agent 审批员通过 → 自动生效，决策记录两人', async () => {
-  const { store, service } = await harness('删除旧接口并重写实现')
-  const applied = await service.approvePlan({
-    projectId: 'p1',
-    expectedVersion: 1,
-    by: 'agent',
-    approverSessionId: 'reviewer-a',
-    secondApproverSessionId: 'reviewer-b',
+async function passAndBeginFinal({ service, store, sessionA = 'reviewer-a', sessionB = 'reviewer-b' }) {
+  const passed = await service.passApproval({ projectId: 'p1', expectedVersion: 1, approverSessionId: sessionA })
+  assert.equal(passed.ok, true, JSON.stringify(passed))
+  assert.equal(passed.pendingFinalReview, true)
+  assert.equal(store.getProject('p1').status, 'awaiting-final-review')
+  await store.setNodeChat('p1', 'sys:plan-approval-v1', {
+    chatSessionId: sessionA,
+    chatParentSessionId: 'driver-1',
+    chatSandboxPinned: true,
   })
-  assert.equal(applied.ok, true, JSON.stringify(applied))
-  assert.equal(applied.project.status, 'running')
-  assert.equal(applied.project.approvedPlanVersion, 1)
-  assert.equal(applied.project.planApprovals.at(-1).review, 'two-agent')
-  assert.deepEqual(applied.project.planApprovals.at(-1).approvers, ['reviewer-a', 'reviewer-b'])
-  assert.equal(applied.decision.requiredApprovals, 2)
-  assert.deepEqual(applied.decision.approvals.map((entry) => entry.approverId), ['reviewer-a', 'reviewer-b'])
-
-  const gate = store.getNode('p1', 'sys:plan-approval-v1')
-  assert.equal(gate.status, 'done')
-})
-
-test('同一名审批员重复充当复核者不计入双人复核 → 仍 needs-human', async () => {
-  const { service } = await harness('删除旧接口并重写实现')
-  const applied = await service.approvePlan({
-    projectId: 'p1',
-    expectedVersion: 1,
-    by: 'agent',
-    approverSessionId: 'reviewer-a',
-    secondApproverSessionId: 'reviewer-a',
-  })
-  assert.equal(applied.ok, false)
-  assert.equal(applied.code, 'needs-human')
-})
-
-test('critical 风险：即使给第二名 agent 审批员也转人工', async () => {
-  const { service } = await harness('读取 .env 中的 private key 并轮换')
-  const applied = await service.approvePlan({
-    projectId: 'p1',
-    expectedVersion: 1,
-    by: 'agent',
-    approverSessionId: 'reviewer-a',
-    secondApproverSessionId: 'reviewer-b',
-  })
-  assert.equal(applied.ok, false)
-  assert.equal(applied.code, 'needs-human')
-  assert.equal(applied.escalation.riskClass, 'critical')
-})
-
-test('人工审批（by=user/human）不受风险升级限制', async () => {
-  const { service } = await harness('删除旧接口并重写实现')
-  const applied = await service.approvePlan({ projectId: 'p1', expectedVersion: 1 })
-  assert.equal(applied.ok, true)
-  assert.equal(applied.project.status, 'running')
-})
-
-test('双人复核：第二名审批员驳回 → 转人工（不抛异常），复核理由写进门禁 lastFail', async () => {
-  const { store, service } = await harness('删除旧接口并重写实现')
-  const { createPlanApprover } = await import('../src/host/plan-approver.js')
-  const reviewerResults = [
-    { structured: { approved: true, reason: '计划完整、依赖清晰' } },
-    { structured: { approved: false, reason: '34 个叶子节点的 checks 全为空，合入门禁会直接判通过' } },
-  ]
-  const subagents = {
-    starts: 0,
-    async startActivation() {
-      const index = this.starts
-      this.starts += 1
-      return { childId: `child-${index}`, result: Promise.resolve(reviewerResults[index]), dispose: async () => {} }
-    },
-  }
-  const audits = []
-  const approver = createPlanApprover({
-    store,
-    planService: service,
-    subagents,
-    agents: { get: (id) => (id === 'driver-1' ? { id: 'driver-1' } : undefined) },
-    ensureDriver: async () => ({ ok: true, sessionId: 'driver-1' }),
-    childWait: { attempts: 1, intervalMs: 0 },
-    audit: { record: async (entry) => { audits.push(entry) } },
-  })
-
-  const result = await approver.reviewPlan({ projectId: 'p1' })
-  assert.equal(result.ok, false)
-  assert.equal(result.code, 'needs-human')
-  assert.match(result.message ?? '', /复核/)
-  assert.equal(subagents.starts, 2, '第一名通过后要派第二名独立审批员')
-  const gate = store.getNode('p1', 'sys:plan-approval-v1')
-  assert.equal(gate.status, 'awaiting-human')
-  assert.match(gate.lastFail, /叶子节点的 checks 全为空/, '复核理由要落在门禁上（重启后仍可解释）')
-  assert.equal(store.getProject('p1').status, 'awaiting-approval')
-  assert.equal(store.getProject('p1').planApprovals.length, 0, '复核驳回不得落批准记录')
-  assert.equal(audits.length, 1)
-  assert.equal(audits[0].result.ok, false)
-})
-
-test('planSummary 暴露风险明细：标签语义 + 命中节点 + 影响面 + 兜底水平（人工审批的依据）', async () => {
-  const { service } = await harness('删除旧接口并重写实现')
-  const summary = await service.planSummary('p1')
-  assert.equal(summary.ok, true)
-  const risk = summary.summary.risk
-  assert.equal(risk.class, 'high')
-  assert.ok(risk.tags.includes('destructive'), `风险标签应含 destructive：${JSON.stringify(risk.tags)}`)
-  // 标签语义：为什么会升级 + 人工该核验什么（通用文案，不针对某个项目）
-  const meta = risk.tagMeta.find((item) => item.tag === 'destructive')
-  assert.ok(meta !== undefined, '缺标签语义')
-  assert.ok(meta.why.length > 0, '标签缺少「会出什么事」说明')
-  assert.ok(Array.isArray(meta.verify) && meta.verify.length > 0, '标签缺少人工核验清单')
-  // 逐条命中：节点 + 命中原文 + 实际写入面 + 上下游影响 + 兜底水平
-  assert.ok(Array.isArray(risk.reasons) && risk.reasons.length > 0, '缺风险命中明细')
-  const hit = risk.reasons[0]
-  assert.equal(hit.nodeId, 't1')
-  assert.equal(hit.nodeName, '会员资料接口')
-  assert.equal(typeof hit.match, 'string')
-  assert.deepEqual(hit.scope, ['src/server/member/**'])
-  assert.equal(hit.readOnly, false)
-  assert.equal(hit.checks, 0, '该计划没有节点级 checks')
-  assert.equal(hit.acceptance, 1)
-  assert.equal(typeof hit.downstream, 'number')
-  assert.ok(summary.summary.risks.length > 0, 'risks 摘要也要有（审批员 prompt / 旧卡片用）')
-  assert.match(summary.summary.risks[0], /t1/)
-  // 全计划兜底水平：0 条节点级 checks 要在摘要里能直接看出来
-  assert.deepEqual(risk.safeguards, { leaves: 1, leavesWithChecks: 0, leafChecks: 0 })
-  // 命中上下文：改生产代码 vs 测试/文档任务（测试任务被标成生产风险会让清单失真）
-  assert.equal(hit.context, 'prod')
-  assert.deepEqual(risk.contextCounts, { prod: 1, test: 0, doc: 0 })
-})
-
-test('风险命中上下文按写范围判定：测试目录=test、纯文档=doc、doc 但写部署脚本=prod', async () => {
-  const store = createStore(fakeDomain())
-  await store.openProject(project)
-  const service = createPlanService({ store })
-  const submitted = await service.submitPlan({
-    projectId: 'p1',
-    input: {
-      mode: 'merge',
-      nodes: [
-        { id: 'root', parent: null, kind: 'project', title: '会员中心' },
-        { id: 'ph', parent: 'root', kind: 'phase', title: '阶段' },
-        { id: 't-test', parent: 'ph', kind: 'task', cat: 'test', title: '认证接口测试', scope: ['test/api/auth.test.mjs'], acceptance: ['node --test test/api/auth.test.mjs'] },
-        { id: 't-doc', parent: 'ph', kind: 'task', cat: 'doc', title: '部署说明', scope: ['docs/11-deployment.md'], acceptance: ['评审通过'] },
-        { id: 't-deploy', parent: 'ph', kind: 'task', cat: 'doc', title: '本地部署脚本', scope: ['scripts/deploy-local.sh'], acceptance: ['bash scripts/deploy-local.sh --check'] },
-      ],
-      edges: [],
-    },
-  })
-  assert.equal(submitted.ok, true, JSON.stringify(submitted))
-  const risk = (await service.planSummary('p1')).summary.risk
-  const contextOf = (nodeId) => (risk.reasons.find((item) => item.nodeId === nodeId) ?? {}).context
-  assert.equal(contextOf('t-test'), 'test')
-  assert.equal(contextOf('t-doc'), 'doc')
-  assert.equal(contextOf('t-deploy'), 'prod', 'cat=doc 但写部署脚本，仍是生产动作')
-  assert.deepEqual(risk.contextCounts, { prod: 1, test: 1, doc: 1 })
-})
-
-test('终审兄弟节点：复核进行中 running + 绑定审批员会话；通过 → done、驳回 → blocked', async () => {
-  const { store, service } = await harness('删除旧接口并重写实现')
-  const approvalGate = store.getNode('p1', 'sys:plan-approval-v1')
   const begun = await service.beginFinalReview({
-    projectId: 'p1', sessionId: 'reviewer-b', parentSessionId: 'driver-1', sandboxPinned: true, reason: 'P-08 风险 high',
+    projectId: 'p1', expectedVersion: 1, sessionId: sessionB, parentSessionId: 'driver-1', sandboxPinned: true, reason: '审批通过',
   })
   assert.equal(begun.ok, true, JSON.stringify(begun))
-  const running = store.getNode('p1', 'sys:plan-final-review-v1')
+  return begun
+}
+
+test('所有计划自动路径：审批通过 → awaiting-final-review；终审通过才 running、决策两票', async () => {
+  const { store, service } = await harness('普通会员资料读取接口')
+  const begun = await passAndBeginFinal({ service, store })
+  const approvalGate = store.getNode('p1', 'sys:plan-approval-v1')
+  assert.equal(approvalGate.status, 'done')
+  const running = store.getNode('p1', 'sys:plan-final-review')
   assert.equal(running.status, 'running')
   assert.equal(running.kind, 'gate')
   assert.equal(running.system, true)
   assert.equal(running.parentId, approvalGate.parentId, '终审必须是审批门的兄弟节点')
+  assert.equal(running.targetNodeId, approvalGate.id, '终审要指向当前审批节点')
   assert.equal(running.chatSessionId, 'reviewer-b', '终审对话要绑审批员会话')
-  assert.match(running.intent, /第二名独立审批员/)
+  assert.equal(begun.ok, true)
 
-  const done = await service.finishFinalReview({ projectId: 'p1', approved: true })
-  assert.equal(done.ok, true)
-  assert.equal(store.getNode('p1', 'sys:plan-final-review-v1').status, 'done')
-  assert.equal(store.getNode('p1', 'sys:plan-final-review-v1').lastFail, '')
+  const applied = await service.finishFinalReview({ projectId: 'p1', expectedVersion: 1, approved: true, reason: '可以执行', sessionId: 'reviewer-b' })
+  assert.equal(applied.ok, true, JSON.stringify(applied))
+  assert.equal(store.getProject('p1').status, 'running')
+  assert.equal(store.getProject('p1').approvedPlanVersion, 1)
+  assert.equal(store.getNode('p1', 'sys:plan-final-review').status, 'done')
+  const decision = store.getDecision('p1', applied.decisionId)
+  assert.equal(decision.requiredApprovals, 2)
+  assert.deepEqual(decision.approvals.map((entry) => entry.approverId), ['reviewer-a', 'reviewer-b'])
+  assert.equal(store.getProject('p1').planApprovals.at(-1).review, 'final-review')
+  assert.deepEqual(store.getProject('p1').planApprovals.at(-1).approvers, ['reviewer-a', 'reviewer-b'])
 })
 
-test('终审兄弟节点：复核驳回 → blocked + 理由（人工在计划审批门上处理）', async () => {
-  const { store, service } = await harness('删除旧接口并重写实现')
-  await service.beginFinalReview({ projectId: 'p1', sessionId: 'reviewer-b', parentSessionId: 'driver-1', reason: 'P-08' })
-  const done = await service.finishFinalReview({ projectId: 'p1', approved: false, reason: '迁移缺少回滚脚本' })
-  assert.equal(done.ok, true)
-  const node = store.getNode('p1', 'sys:plan-final-review-v1')
-  assert.equal(node.status, 'blocked')
-  assert.match(node.lastFail, /^终审未通过：迁移缺少回滚脚本/)
-  assert.equal(store.getProject('p1').status, 'awaiting-approval', '项目仍等人工在审批门上裁决')
+test('终审驳回：回 planning、审批门保持 done、终审 blocked；重交 v2 复用同一个终审节点', async () => {
+  const { store, service } = await harness('普通会员资料读取接口')
+  await passAndBeginFinal({ service, store })
+  const rejected = await service.finishFinalReview({ projectId: 'p1', expectedVersion: 1, approved: false, reason: '缺少回滚脚本', sessionId: 'reviewer-b' })
+  assert.equal(rejected.ok, true, JSON.stringify(rejected))
+  assert.equal(store.getProject('p1').status, 'planning')
+  assert.equal(store.getNode('p1', 'sys:plan-approval-v1').status, 'done')
+  const finalNode = store.getNode('p1', 'sys:plan-final-review')
+  assert.equal(finalNode.status, 'blocked')
+  assert.match(finalNode.lastFail, /缺少回滚脚本/)
+  assert.equal(store.getProject('p1').planApprovals.length, 0)
+
+  const resubmitted = await service.submitPlan({ projectId: 'p1', input: planWithIntent('普通会员资料读取接口') })
+  assert.equal(resubmitted.ok, true, JSON.stringify(resubmitted))
+  assert.equal(store.getNode('p1', 'sys:plan-approval-v1').status, 'cancelled')
+  assert.equal(store.getNode('p1', 'sys:plan-final-review').status, 'awaiting-human')
+
+  const passedV2 = await service.passApproval({ projectId: 'p1', expectedVersion: 2, approverSessionId: 'reviewer-c' })
+  assert.equal(passedV2.ok, true, JSON.stringify(passedV2))
+  await store.setNodeChat('p1', 'sys:plan-approval-v2', { chatSessionId: 'reviewer-c', chatParentSessionId: 'driver-1', chatSandboxPinned: true })
+  const begunV2 = await service.beginFinalReview({ projectId: 'p1', expectedVersion: 2, sessionId: 'reviewer-d', parentSessionId: 'driver-1', reason: 'v2 审批通过' })
+  assert.equal(begunV2.ok, true, JSON.stringify(begunV2))
+  const sameNode = store.getNode('p1', 'sys:plan-final-review')
+  assert.equal(sameNode.id, 'sys:plan-final-review')
+  assert.equal(sameNode.status, 'running')
+  assert.equal(sameNode.targetNodeId, 'sys:plan-approval-v2')
+  const appliedV2 = await service.finishFinalReview({ projectId: 'p1', expectedVersion: 2, approved: true, reason: '可以执行', sessionId: 'reviewer-d' })
+  assert.equal(appliedV2.ok, true, JSON.stringify(appliedV2))
+  assert.equal(store.getProject('p1').status, 'running')
+  assert.equal(store.listNodes('p1').filter((node) => node.id === 'sys:plan-final-review').length, 1)
+  assert.deepEqual(store.getProject('p1').planApprovals.map((entry) => entry.version), [2])
+})
+
+test('终审必须由与审批阶段不同的会话完成（相同会话 → approval-session-missing）', async () => {
+  const { store, service } = await harness('普通会员资料读取接口')
+  const passed = await service.passApproval({ projectId: 'p1', expectedVersion: 1, approverSessionId: 'reviewer-a' })
+  assert.equal(passed.ok, true)
+  await store.setNodeChat('p1', 'sys:plan-approval-v1', { chatSessionId: 'reviewer-a', chatParentSessionId: 'driver-1', chatSandboxPinned: true })
+  const begun = await service.beginFinalReview({ projectId: 'p1', expectedVersion: 1, sessionId: 'reviewer-a', parentSessionId: 'driver-1' })
+  assert.equal(begun.ok, true)
+  const failed = await service.finishFinalReview({ projectId: 'p1', expectedVersion: 1, approved: true, reason: '同会话', sessionId: 'reviewer-a' })
+  assert.equal(failed.ok, false)
+  assert.equal(failed.code, 'approval-session-missing')
+  assert.equal(store.getProject('p1').status, 'awaiting-final-review')
+})
+
+test('critical：agent 审批 needs-human；人工最终批准直接 running，不再终审', async () => {
+  const { store, service } = await harness('读取 .env 中的 private key 并轮换')
+  const escalated = await service.passApproval({ projectId: 'p1', expectedVersion: 1, approverSessionId: 'reviewer-a' })
+  assert.equal(escalated.ok, false)
+  assert.equal(escalated.code, 'needs-human')
+  assert.equal(escalated.escalation.riskClass, 'critical')
+  assert.equal(store.getProject('p1').status, 'awaiting-approval')
+  assert.equal(store.getNode('p1', 'sys:plan-approval-v1').status, 'awaiting-human')
+  const human = await service.approvePlanFinal({ projectId: 'p1', expectedVersion: 1, by: 'user', approverSessionId: 'human-1', note: '人工确认轮换窗口' })
+  assert.equal(human.ok, true, JSON.stringify(human))
+  assert.equal(store.getProject('p1').status, 'running')
+  assert.equal(store.getProject('p1').approvedPlanVersion, 1)
+  assert.equal(store.getDecision('p1', human.decisionId).approver.kind, 'human')
+  assert.equal(store.getProject('p1').planApprovals.at(-1).review, 'human-final')
+  assert.equal(store.getNode('p1', 'sys:plan-final-review'), undefined)
+})
+
+test('终审审批员不可用：记录 blocked，人工终审批准后直接 running', async () => {
+  const { store, service } = await harness('普通会员资料读取接口')
+  await passAndBeginFinal({ service, store })
+  const unavailable = await service.finishFinalReview({ projectId: 'p1', expectedVersion: 1, approved: false, unavailable: true, reason: '终审员超时', sessionId: null })
+  assert.equal(unavailable.ok, true, JSON.stringify(unavailable))
+  assert.equal(store.getProject('p1').status, 'awaiting-final-review')
+  const finalNode = store.getNode('p1', 'sys:plan-final-review')
+  assert.equal(finalNode.status, 'blocked')
+  assert.match(finalNode.lastFail, /终审审批不可用/)
+
+  const human = await service.finishFinalReview({ projectId: 'p1', expectedVersion: 1, approved: true, reason: '人工终审通过', sessionId: 'human-1', by: 'user' })
+  assert.equal(human.ok, true, JSON.stringify(human))
+  assert.equal(store.getProject('p1').status, 'running')
+  assert.equal(store.getNode('p1', 'sys:plan-final-review').status, 'done')
+  assert.equal(store.getProject('p1').planApprovals.at(-1).review, 'human-final')
+})
+
+test('planSummary：已取消的顶层审批门禁不会被 done 的子审批节点顶替', async () => {
+  const { store, service } = await harness('普通会员资料读取接口')
+  const begun = await service.beginSubApproval({ projectId: 'p1', expectedVersion: 1, index: 1, total: 2, nodeIds: ['t1'] })
+  assert.equal(begun.ok, true, JSON.stringify(begun))
+  const finished = await service.finishSubApproval({ projectId: 'p1', expectedVersion: 1, index: 1, approved: true, reason: '分片通过' })
+  assert.equal(finished.ok, true, JSON.stringify(finished))
+  const rejected = await service.rejectPlan({ projectId: 'p1', expectedVersion: 1, reason: '范围太大' })
+  assert.equal(rejected.ok, true, JSON.stringify(rejected))
+  assert.equal(store.getNode('p1', 'sys:plan-approval-v1').status, 'cancelled')
+  assert.equal(store.getNode('p1', 'sys:plan-approval-v1-sub-1').status, 'done')
+  const summary = await service.planSummary('p1')
+  assert.equal(summary.ok, true)
+  assert.equal(summary.summary.gateNodeId, null)
 })

@@ -1,0 +1,2126 @@
+{
+  "mode": "merge",
+  "requirements": [
+    {
+      "requirementId": "R1",
+      "statement": "把 docs/00-客户原始需求.md 整理为正式需求文档，包含角色权限、业务流程、业务规则、交付物清单与验收标准。",
+      "priority": "must",
+      "acceptance": [
+        "把 docs/00-客户原始需求.md 整理为正式需求文档，包含角色权限、业务流程、业务规则、交付物清单与验收标准。"
+      ]
+    },
+    {
+      "requirementId": "R2",
+      "statement": "产出规格说明书：页面与路由、接口、数据模型、预约状态机、校验与错误码、非功能要求。",
+      "priority": "must",
+      "acceptance": [
+        "产出规格说明书：页面与路由、接口、数据模型、预约状态机、校验与错误码、非功能要求。"
+      ]
+    },
+    {
+      "requirementId": "R3",
+      "statement": "完成数据库设计（ER、表结构、约束、索引）与可重放的迁移脚本。",
+      "priority": "must",
+      "acceptance": [
+        "完成数据库设计（ER、表结构、约束、索引）与可重放的迁移脚本。"
+      ]
+    },
+    {
+      "requirementId": "R4",
+      "statement": "定义前后端一致的 REST API 契约：鉴权、端点、请求响应、错误码、分页。",
+      "priority": "must",
+      "acceptance": [
+        "定义前后端一致的 REST API 契约：鉴权、端点、请求响应、错误码、分页。"
+      ]
+    },
+    {
+      "requirementId": "R5",
+      "statement": "实现注册/登录/登出/会话与角色权限，越权请求被拒绝。",
+      "priority": "must",
+      "acceptance": [
+        "实现注册/登录/登出/会话与角色权限，越权请求被拒绝。"
+      ]
+    },
+    {
+      "requirementId": "R6",
+      "statement": "实现图书目录：搜索、分类筛选、分页、详情与馆员维护。",
+      "priority": "must",
+      "acceptance": [
+        "实现图书目录：搜索、分类筛选、分页、详情与馆员维护。"
+      ]
+    },
+    {
+      "requirementId": "R7",
+      "statement": "实现借阅预约状态机：创建、配额、去重、审批、驳回、取书、归还、取消、过期与库存联动。",
+      "priority": "must",
+      "acceptance": [
+        "实现借阅预约状态机：创建、配额、去重、审批、驳回、取书、归还、取消、过期与库存联动。"
+      ]
+    },
+    {
+      "requirementId": "R8",
+      "statement": "实现运营后台接口：用户管理、审计日志、仪表盘统计、预约 CSV 导出。",
+      "priority": "must",
+      "acceptance": [
+        "实现运营后台接口：用户管理、审计日志、仪表盘统计、预约 CSV 导出。"
+      ]
+    },
+    {
+      "requirementId": "R9",
+      "statement": "提供可重复执行的迁移与种子数据，包含演示账号与图书。",
+      "priority": "must",
+      "acceptance": [
+        "提供可重复执行的迁移与种子数据，包含演示账号与图书。"
+      ]
+    },
+    {
+      "requirementId": "R10",
+      "statement": "建立设计令牌与共享组件（按钮/表单/表格/徽标/空态/toast），前后台复用。",
+      "priority": "must",
+      "acceptance": [
+        "建立设计令牌与共享组件（按钮/表单/表格/徽标/空态/toast），前后台复用。"
+      ]
+    },
+    {
+      "requirementId": "R11",
+      "statement": "实现 C 端页面：登录、首页、图书列表、图书详情、我的预约，移动端可用。",
+      "priority": "must",
+      "acceptance": [
+        "实现 C 端页面：登录、首页、图书列表、图书详情、我的预约，移动端可用。"
+      ]
+    },
+    {
+      "requirementId": "R12",
+      "statement": "实现管理后台页面：登录、仪表盘、图书管理、预约审核、用户管理、操作日志，桌面端可用。",
+      "priority": "must",
+      "acceptance": [
+        "实现管理后台页面：登录、仪表盘、图书管理、预约审核、用户管理、操作日志，桌面端可用。"
+      ]
+    },
+    {
+      "requirementId": "R13",
+      "statement": "编写测试用例文档，建立 R→TC 覆盖矩阵并覆盖边界与异常。",
+      "priority": "must",
+      "acceptance": [
+        "编写测试用例文档，建立 R→TC 覆盖矩阵并覆盖边界与异常。"
+      ]
+    },
+    {
+      "requirementId": "R14",
+      "statement": "实现单元、API、集成、E2E 与视觉自动化测试，命令可复跑。",
+      "priority": "must",
+      "acceptance": [
+        "实现单元、API、集成、E2E 与视觉自动化测试，命令可复跑。"
+      ]
+    },
+    {
+      "requirementId": "R15",
+      "statement": "产出代码验收报告，记录范围、测试结果、静态检查、风险与结论。",
+      "priority": "must",
+      "acceptance": [
+        "产出代码验收报告，记录范围、测试结果、静态检查、风险与结论。"
+      ]
+    },
+    {
+      "requirementId": "R16",
+      "statement": "产出前端功能验收报告，记录真实浏览器流程用例结果与证据。",
+      "priority": "must",
+      "acceptance": [
+        "产出前端功能验收报告，记录真实浏览器流程用例结果与证据。"
+      ]
+    },
+    {
+      "requirementId": "R17",
+      "statement": "产出前端视觉效果验收报告，覆盖 11 页 × 2 视口截图、布局与对比度检查。",
+      "priority": "must",
+      "acceptance": [
+        "产出前端视觉效果验收报告，覆盖 11 页 × 2 视口截图、布局与对比度检查。"
+      ]
+    },
+    {
+      "requirementId": "R18",
+      "statement": "提供一键本地部署与交付说明：迁移、种子、启动、健康检查、冒烟、回滚。",
+      "priority": "must",
+      "acceptance": [
+        "提供一键本地部署与交付说明：迁移、种子、启动、健康检查、冒烟、回滚。"
+      ]
+    },
+    {
+      "requirementId": "R19",
+      "statement": "完成独立代码评审与全量回归，给出通过/驳回结论与问题清单。",
+      "priority": "should",
+      "acceptance": [
+        "完成独立代码评审与全量回归，给出通过/驳回结论与问题清单。"
+      ]
+    },
+    {
+      "requirementId": "R20",
+      "statement": "完成最终验收门禁，核对交付物、部署结果与质量门禁。",
+      "priority": "must",
+      "acceptance": [
+        "完成最终验收门禁，核对交付物、部署结果与质量门禁。"
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "id": "root",
+      "kind": "project",
+      "parentId": null,
+      "title": "墨卷图书馆借阅预约系统（自动化基准项目）",
+      "intent": "从零交付一个可运行的图书借阅预约系统，并产出需求、规格、数据、设计、代码、测试与三份验收报告，最后完成本地验收部署。",
+      "order": 0
+    },
+    {
+      "id": "p-contract",
+      "kind": "phase",
+      "parentId": "root",
+      "title": "契约与数据：需求、规格、库表、接口、页面设计",
+      "order": 10
+    },
+    {
+      "id": "p-core",
+      "kind": "phase",
+      "parentId": "root",
+      "title": "核心实现：服务端与设计系统",
+      "order": 20
+    },
+    {
+      "id": "p-ui",
+      "kind": "phase",
+      "parentId": "root",
+      "title": "交互与接入：C 端与管理后台页面",
+      "order": 30
+    },
+    {
+      "id": "p-test",
+      "kind": "phase",
+      "parentId": "root",
+      "title": "测试与报告：用例、E2E、视觉验收",
+      "order": 40
+    },
+    {
+      "id": "p-integration",
+      "kind": "phase",
+      "parentId": "root",
+      "title": "集成与交付：部署、评审、最终验收",
+      "order": 50
+    },
+    {
+      "id": "t-package",
+      "kind": "task",
+      "cat": "api",
+      "parentId": "p-contract",
+      "order": 10,
+      "title": "工程骨架：零依赖 HTTP 内核、SQLite 封装与完整性自检",
+      "intent": "创建 package.json（scripts 提供 start/test/seed/deploy，零 npm 依赖）、Node 内置 HTTP 内核（路由、静态资源、JSON 请求体、cookie 解析）、node:sqlite 封装（打开数据库、按文件名顺序执行 db/migrations/*.sql、schema_migrations 记录）与 scripts/verify-project.mjs 完整性自检；不实现业务路由。",
+      "acceptance": [
+        "node --check 通过 src/server/core.js、src/server/db.js、scripts/verify-project.mjs；package.json 的 scripts 含 start/test/seed/deploy 且无 dependencies/devDependencies",
+        "test/unit/db.test.mjs 在临时 SQLite 库上验证 openDb/applyMigrations 与 schema_migrations",
+        "scripts/verify-project.mjs 在骨架状态下退出码为 0"
+      ],
+      "requirementIds": [
+        "R9"
+      ],
+      "scope": [
+        "package.json",
+        "src/server/core.js",
+        "src/server/db.js",
+        "scripts/verify-project.mjs",
+        "test/unit/db.test.mjs"
+      ],
+      "estimate": {
+        "files": 5
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "语法检查",
+          "command": "node --check src/server/core.js && node --check src/server/db.js && node --check scripts/verify-project.mjs",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 2
+        },
+        {
+          "id": "c2",
+          "name": "数据库封装单测",
+          "command": "node --test test/unit/db.test.mjs",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 3
+        },
+        {
+          "id": "c3",
+          "name": "项目自检可执行",
+          "command": "node scripts/verify-project.mjs",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "t-01-requirements",
+      "kind": "task",
+      "cat": "doc",
+      "parentId": "p-contract",
+      "order": 20,
+      "title": "需求文档整理（01-requirements.md）",
+      "intent": "把 docs/00-客户原始需求.md 整理为正式需求文档：角色与权限、业务流程、业务规则、交付物清单、验收标准，并给出 R1–R20 编号需求与可验收表述；只写需求，不写实现细节。",
+      "acceptance": [
+        "docs/01-requirements.md 存在且含「角色与权限」「业务流程」「业务规则」「交付物清单」「验收标准」五节",
+        "文档包含 R1–R20 编号且每条有可验收表述，总字数 ≥3000"
+      ],
+      "requirementIds": [
+        "R1"
+      ],
+      "scope": [
+        "docs/01-requirements.md"
+      ],
+      "estimate": {
+        "files": 1
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "需求文档结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"docs/01-requirements.md\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"角色与权限\",\"业务流程\",\"业务规则\",\"交付物清单\",\"验收标准\",\"R1\",\"R20\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}if(t.length<3000){console.error(\"too short:\"+t.length);process.exit(1)}console.log(\"ok\",t.length)'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 3
+        }
+      ]
+    },
+    {
+      "id": "t-02-spec",
+      "kind": "task",
+      "cat": "doc",
+      "parentId": "p-contract",
+      "order": 30,
+      "title": "规格说明书（02-spec.md）",
+      "intent": "基于需求文档编写规格说明书：页面与路由清单、接口清单、数据模型、预约状态机、校验与错误码、非功能要求、验收标准；作为后续实现的唯一契约。",
+      "acceptance": [
+        "docs/02-spec.md 含「页面与路由清单」「接口清单」「数据模型」「预约状态机」「校验与错误码」「非功能要求」「验收标准」七节",
+        "总字数 ≥3500，明确 reader/staff/admin 三类角色的权限差异"
+      ],
+      "requirementIds": [
+        "R2"
+      ],
+      "scope": [
+        "docs/02-spec.md"
+      ],
+      "estimate": {
+        "files": 1
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "规格说明书结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"docs/02-spec.md\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"页面与路由清单\",\"接口清单\",\"数据模型\",\"预约状态机\",\"校验与错误码\",\"非功能要求\",\"验收标准\",\"reader\",\"staff\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}if(t.length<3500){console.error(\"too short:\"+t.length);process.exit(1)}console.log(\"ok\",t.length)'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 3
+        }
+      ]
+    },
+    {
+      "id": "t-03-db-design",
+      "kind": "task",
+      "cat": "doc",
+      "parentId": "p-contract",
+      "order": 40,
+      "title": "数据库设计（03-db-design.md）",
+      "intent": "输出数据库设计说明：ER 关系、users/sessions/books/reservations/audit_logs 表结构与字段、约束与索引、迁移与初始化策略、数据字典。",
+      "acceptance": [
+        "docs/03-db-design.md 含「ER 关系」「表结构」「约束与索引」「迁移与初始化」「数据字典」五节",
+        "覆盖 users、sessions、books、reservations、audit_logs 五张表，总字数 ≥2000"
+      ],
+      "requirementIds": [
+        "R3"
+      ],
+      "scope": [
+        "docs/03-db-design.md"
+      ],
+      "estimate": {
+        "files": 1
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "数据库设计结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"docs/03-db-design.md\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"ER 关系\",\"表结构\",\"约束与索引\",\"迁移与初始化\",\"数据字典\",\"users\",\"sessions\",\"books\",\"reservations\",\"audit_logs\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}if(t.length<2000){console.error(\"too short:\"+t.length);process.exit(1)}console.log(\"ok\",t.length)'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 3
+        }
+      ]
+    },
+    {
+      "id": "t-04-api-contract",
+      "kind": "task",
+      "cat": "doc",
+      "parentId": "p-contract",
+      "order": 50,
+      "title": "API 契约（04-api-contract.md）",
+      "intent": "定义 REST API 契约：鉴权与角色、接口清单、请求与响应示例、错误码、分页与筛选约定；覆盖认证、图书、预约、后台四组端点，供前后端并行实现。",
+      "acceptance": [
+        "docs/04-api-contract.md 含「鉴权与角色」「接口清单」「请求与响应」「错误码」「分页与筛选」五节",
+        "至少列出 POST /api/auth/login、GET /api/books、POST /api/reservations、GET /api/admin/stats 四个端点，总字数 ≥2500"
+      ],
+      "requirementIds": [
+        "R4"
+      ],
+      "scope": [
+        "docs/04-api-contract.md"
+      ],
+      "estimate": {
+        "files": 1
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "API 契约结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"docs/04-api-contract.md\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"鉴权与角色\",\"接口清单\",\"请求与响应\",\"错误码\",\"分页与筛选\",\"POST /api/auth/login\",\"GET /api/books\",\"POST /api/reservations\",\"GET /api/admin/stats\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}if(t.length<2500){console.error(\"too short:\"+t.length);process.exit(1)}console.log(\"ok\",t.length)'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 3
+        }
+      ]
+    },
+    {
+      "id": "t-05-frontend-design",
+      "kind": "task",
+      "cat": "doc",
+      "parentId": "p-contract",
+      "order": 60,
+      "title": "前端页面设计（05-frontend-design.md）",
+      "intent": "设计 C 端视觉与交互：设计语言、设计令牌（色彩/字体/间距/圆角/阴影）、登录/首页/图书列表/图书详情/我的预约页面规格、组件与状态、响应式规则、可访问性与视觉验收点。",
+      "acceptance": [
+        "docs/05-frontend-design.md 含「设计语言」「设计令牌」「页面规格」「组件与状态」「响应式规则」「可访问性」「视觉验收点」七节",
+        "页面规格覆盖登录、首页、图书列表、图书详情、我的预约五页，总字数 ≥2500"
+      ],
+      "requirementIds": [
+        "R11"
+      ],
+      "scope": [
+        "docs/05-frontend-design.md"
+      ],
+      "estimate": {
+        "files": 1
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "前端设计文档结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"docs/05-frontend-design.md\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"设计语言\",\"设计令牌\",\"页面规格\",\"组件与状态\",\"响应式规则\",\"可访问性\",\"视觉验收点\",\"我的预约\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}if(t.length<2500){console.error(\"too short:\"+t.length);process.exit(1)}console.log(\"ok\",t.length)'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 3
+        }
+      ]
+    },
+    {
+      "id": "t-06-admin-design",
+      "kind": "task",
+      "cat": "doc",
+      "parentId": "p-contract",
+      "order": 70,
+      "title": "管理后台页面设计（06-admin-design.md）",
+      "intent": "设计管理后台视觉与交互：信息架构、布局与导航、登录/仪表盘/图书管理/预约审核/用户管理/操作日志页面规格、表格与表单、数据可视化、空态与错误态、视觉验收点。",
+      "acceptance": [
+        "docs/06-admin-design.md 含「信息架构」「布局与导航」「页面规格」「表格与表单」「数据可视化」「空态与错误态」「视觉验收点」七节",
+        "页面规格覆盖登录、仪表盘、图书管理、预约审核、用户管理、操作日志六页，总字数 ≥2500"
+      ],
+      "requirementIds": [
+        "R12"
+      ],
+      "scope": [
+        "docs/06-admin-design.md"
+      ],
+      "estimate": {
+        "files": 1
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "后台设计文档结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"docs/06-admin-design.md\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"信息架构\",\"布局与导航\",\"页面规格\",\"表格与表单\",\"数据可视化\",\"空态与错误态\",\"视觉验收点\",\"操作日志\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}if(t.length<2500){console.error(\"too short:\"+t.length);process.exit(1)}console.log(\"ok\",t.length)'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 3
+        }
+      ]
+    },
+    {
+      "id": "t-001-init",
+      "kind": "task",
+      "cat": "migration",
+      "parentId": "p-contract",
+      "order": 80,
+      "title": "数据库迁移与种子数据",
+      "intent": "实现 db/migrations/001_init.sql（users/sessions/books/reservations/audit_logs/schema_migrations，含 CHECK 约束与索引）、幂等 db/seed.sql 与 scripts/seed.mjs；test/seed.test.mjs 覆盖迁移可重放与种子幂等。",
+      "acceptance": [
+        "空 SQLite 库执行迁移后五张业务表与索引存在，重复执行不报错",
+        "scripts/seed.mjs 连续执行两次后 users 与 books 行数不变，且包含 reader/staff/admin 演示账号"
+      ],
+      "requirementIds": [
+        "R3",
+        "R9"
+      ],
+      "scope": [
+        "db/migrations/001_init.sql",
+        "db/seed.sql",
+        "scripts/seed.mjs",
+        "test/seed.test.mjs"
+      ],
+      "estimate": {
+        "files": 4
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "迁移与种子单测",
+          "command": "node --test test/seed.test.mjs",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 3
+        },
+        {
+          "id": "c2",
+          "name": "迁移可重放",
+          "command": "node -e 'const fs=require(\"fs\");const {DatabaseSync}=require(\"node:sqlite\");const db=new DatabaseSync(\":memory:\");const sql=fs.readFileSync(\"db/migrations/001_init.sql\",\"utf8\");db.exec(sql);db.exec(sql);const rows=db.prepare(\"select name from sqlite_master where type=\\\"table\\\"\").all();const names=new Set(rows.map(function(r){return r.name}));const need=[\"schema_migrations\",\"users\",\"sessions\",\"books\",\"reservations\",\"audit_logs\"];const miss=need.filter(function(k){return !names.has(k)});if(miss.length){console.error(\"missing tables\",miss);process.exit(1)}console.log(\"ok\",names.size)'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 2
+        }
+      ]
+    },
+    {
+      "id": "t-start",
+      "kind": "task",
+      "cat": "api",
+      "parentId": "p-contract",
+      "order": 90,
+      "title": "应用装配、启动脚本与测试服务辅助",
+      "intent": "实现 src/server/app.js（静态资源、/healthz、动态加载 src/server/modules/*.js 并调用 default register({router,db})）、scripts/start.mjs（--port/--db/--seed）、test/helpers/server.mjs（临时库+随机端口 startTestServer）；test/helpers/server.test.mjs 验证启动与健康检查。",
+      "acceptance": [
+        "node scripts/start.mjs --port 0 --db <临时文件> 启动后 GET /healthz 返回 200",
+        "test/helpers/server.test.mjs 通过，startTestServer 返回 baseUrl/close/db"
+      ],
+      "requirementIds": [
+        "R9"
+      ],
+      "scope": [
+        "src/server/app.js",
+        "scripts/start.mjs",
+        "test/helpers/server.mjs",
+        "test/helpers/server.test.mjs"
+      ],
+      "estimate": {
+        "files": 4
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "应用装配测试",
+          "command": "node --test test/helpers/server.test.mjs",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 3
+        },
+        {
+          "id": "c2",
+          "name": "语法检查",
+          "command": "node --check src/server/app.js && node --check scripts/start.mjs",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "t-auth",
+      "kind": "task",
+      "cat": "api",
+      "parentId": "p-core",
+      "order": 110,
+      "title": "认证与会话 API",
+      "intent": "实现 src/server/modules/auth.js：注册、登录、登出、GET /api/auth/me；scrypt 密码散列；HttpOnly+SameSite=Lax 会话 cookie（7 天）；导出 requireRole 守卫；test/api/auth.test.mjs 覆盖错误密码、未登录 401、越权 403。",
+      "acceptance": [
+        "登录成功设置会话 cookie，GET /api/auth/me 返回当前用户",
+        "未登录访问受保护端点返回 401，reader 访问 /api/admin/* 返回 403",
+        "test/api/auth.test.mjs 全部通过"
+      ],
+      "requirementIds": [
+        "R5"
+      ],
+      "scope": [
+        "src/server/modules/auth.js",
+        "test/api/auth.test.mjs"
+      ],
+      "estimate": {
+        "files": 2
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "认证与权限测试",
+          "command": "node --test test/api/auth.test.mjs",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 180000,
+          "required": true,
+          "weight": 3
+        },
+        {
+          "id": "c2",
+          "name": "语法检查",
+          "command": "node --check src/server/modules/auth.js",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "t-books",
+      "kind": "task",
+      "cat": "api",
+      "parentId": "p-core",
+      "order": 120,
+      "title": "图书目录 API",
+      "intent": "实现 src/server/modules/books.js：GET /api/books（q/category/available/page/pageSize/sort）、GET /api/books/:id；馆员/管理员可创建、修改、归档图书；ISBN 唯一与副本数校验；test/api/books.test.mjs 覆盖分页、筛选、403。",
+      "acceptance": [
+        "公开列表支持关键字、分类、可借筛选与分页，响应含 total/page/pageSize",
+        "馆员可创建与修改图书，reader 调用返回 403，非法副本数返回 400",
+        "test/api/books.test.mjs 全部通过"
+      ],
+      "requirementIds": [
+        "R6"
+      ],
+      "scope": [
+        "src/server/modules/books.js",
+        "test/api/books.test.mjs"
+      ],
+      "estimate": {
+        "files": 2
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "图书目录测试",
+          "command": "node --test test/api/books.test.mjs",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 180000,
+          "required": true,
+          "weight": 3
+        },
+        {
+          "id": "c2",
+          "name": "语法检查",
+          "command": "node --check src/server/modules/books.js",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "t-reservations",
+      "kind": "task",
+      "cat": "api",
+      "parentId": "p-core",
+      "order": 130,
+      "title": "预约状态机 API",
+      "intent": "实现 src/server/modules/reservations.js：读者创建/取消/查询我的预约；馆员审批、驳回、取书、归还；配额 ≤3、同书去重、库存联动、48h 未审批过期；test/api/reservations.test.mjs 覆盖状态迁移与边界。",
+      "acceptance": [
+        "预约全链路 pending→approved→picked→returned 库存正确增减",
+        "重复预约与超过 3 条活跃预约被拒绝，普通读者不能审批",
+        "test/api/reservations.test.mjs 全部通过"
+      ],
+      "requirementIds": [
+        "R7"
+      ],
+      "scope": [
+        "src/server/modules/reservations.js",
+        "test/api/reservations.test.mjs"
+      ],
+      "estimate": {
+        "files": 2
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "预约状态机测试",
+          "command": "node --test test/api/reservations.test.mjs",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 180000,
+          "required": true,
+          "weight": 3
+        },
+        {
+          "id": "c2",
+          "name": "语法检查",
+          "command": "node --check src/server/modules/reservations.js",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "t-admin",
+      "kind": "task",
+      "cat": "api",
+      "parentId": "p-core",
+      "order": 140,
+      "title": "运营后台 API（用户/审计/统计/导出）",
+      "intent": "实现 src/server/modules/admin.js：用户列表与角色变更、审计日志查询、仪表盘统计、预约 CSV 导出、过期任务触发；按角色限制访问；test/api/admin.test.mjs 覆盖 RBAC、统计口径与 CSV 头。",
+      "acceptance": [
+        "GET /api/admin/stats 返回图书数、待审批数、在借数、7 日趋势与状态分布",
+        "用户角色变更与审计日志可查询，CSV 下载含 UTF-8 BOM 与表头",
+        "test/api/admin.test.mjs 全部通过"
+      ],
+      "requirementIds": [
+        "R8"
+      ],
+      "scope": [
+        "src/server/modules/admin.js",
+        "test/api/admin.test.mjs"
+      ],
+      "estimate": {
+        "files": 2
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "后台 API 测试",
+          "command": "node --test test/api/admin.test.mjs",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 180000,
+          "required": true,
+          "weight": 3
+        },
+        {
+          "id": "c2",
+          "name": "语法检查",
+          "command": "node --check src/server/modules/admin.js",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "t-tokens",
+      "kind": "task",
+      "cat": "component",
+      "parentId": "p-core",
+      "order": 150,
+      "title": "设计令牌与共享组件",
+      "intent": "按 docs/05-frontend-design.md 实现 src/shared/tokens.css（色彩/字体/间距/圆角/阴影变量）、ui.css（按钮/表单/表格/徽标/卡片/空态/toast）与 ui.js（apiFetch/escapeHtml/formatDate/statusBadge/createToast/requireAuth），供 C 端与后台复用。",
+      "acceptance": [
+        "tokens.css 定义 --color-ink、--color-paper、--color-accent、--color-muted、--color-border 等令牌，ui.css 覆盖按钮、表格、表单、徽标、空态、toast",
+        "ui.js 导出 apiFetch、escapeHtml、formatDate、statusBadge、createToast、requireAuth",
+        "node --check 通过"
+      ],
+      "requirementIds": [
+        "R10"
+      ],
+      "scope": [
+        "src/shared/tokens.css",
+        "src/shared/ui.css",
+        "src/shared/ui.js"
+      ],
+      "estimate": {
+        "files": 3
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "令牌与样式",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"src/shared/tokens.css\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"--color-ink\",\"--color-paper\",\"--color-accent\",\"--color-muted\",\"--color-border\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}console.log(\"ok\")'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        },
+        {
+          "id": "c2",
+          "name": "共享 JS 导出",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"src/shared/ui.js\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"apiFetch\",\"escapeHtml\",\"formatDate\",\"statusBadge\",\"createToast\",\"requireAuth\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}console.log(\"ok\")'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        },
+        {
+          "id": "c3",
+          "name": "语法检查",
+          "command": "node --check src/shared/ui.js",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "t-index",
+      "kind": "task",
+      "cat": "page",
+      "parentId": "p-ui",
+      "order": 210,
+      "title": "C 端外壳与首页",
+      "intent": "实现 src/web/login.html、index.html、web.css、web.js：登录/注册表单、登录守卫、顶部导航（首页/图书/我的预约/退出）、会话用户展示、首页推荐图书与入口卡片；引用 /shared/tokens.css 与 /shared/ui.js，移动端 390px 适配，提供 data-testid=\"login-form\"/\"app-shell\"/\"nav-books\"/\"nav-mine\"。",
+      "acceptance": [
+        "login.html 含 login-form、username、password、login-submit 测试标记；index.html 含 app-shell、nav-books、nav-mine、nav-logout 测试标记，并引用 /shared/tokens.css 与 /shared/ui.js",
+        "web.js 未登录时跳转 login.html，登录后渲染用户名",
+        "node --check src/web/web.js 通过"
+      ],
+      "requirementIds": [
+        "R11"
+      ],
+      "scope": [
+        "src/web/index.html",
+        "src/web/login.html",
+        "src/web/web.css",
+        "src/web/web.js"
+      ],
+      "estimate": {
+        "files": 4
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "页面结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"src/web/index.html\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"app-shell\",\"nav-books\",\"nav-mine\",\"nav-logout\",\"/shared/tokens.css\",\"/shared/ui.js\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}console.log(\"ok\")'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        },
+        {
+          "id": "c2",
+          "name": "登录页结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"src/web/login.html\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"login-form\",\"username\",\"password\",\"login-submit\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}console.log(\"ok\")'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        },
+        {
+          "id": "c3",
+          "name": "脚本语法",
+          "command": "node --check src/web/web.js",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "t-books-page",
+      "kind": "task",
+      "cat": "page",
+      "parentId": "p-ui",
+      "order": 220,
+      "title": "图书列表与详情页",
+      "intent": "实现 books.html/books.js 与 book.html/book.js：列表搜索、分类筛选、分页、空态；详情展示馆藏、摘要与预约按钮；未登录跳转；预约成功/失败提示。使用 /api/books 与 /api/reservations。",
+      "acceptance": [
+        "books.html 含 book-list、search-input、category-filter、pager-next 测试标记，book.html 含 book-title、book-summary、reserve-btn 测试标记",
+        "列表与详情调用 /api/books，预约调用 /api/reservations 并展示结果",
+        "node --check 两个脚本通过"
+      ],
+      "requirementIds": [
+        "R11"
+      ],
+      "scope": [
+        "src/web/books.html",
+        "src/web/books.js",
+        "src/web/book.html",
+        "src/web/book.js"
+      ],
+      "estimate": {
+        "files": 4
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "列表页结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"src/web/books.html\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"book-list\",\"search-input\",\"category-filter\",\"pager-next\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}console.log(\"ok\")'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        },
+        {
+          "id": "c2",
+          "name": "详情页结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"src/web/book.html\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"book-title\",\"reserve-btn\",\"book-summary\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}console.log(\"ok\")'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        },
+        {
+          "id": "c3",
+          "name": "脚本语法",
+          "command": "node --check src/web/books.js && node --check src/web/book.js",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "t-mine",
+      "kind": "task",
+      "cat": "page",
+      "parentId": "p-ui",
+      "order": 230,
+      "title": "我的预约页",
+      "intent": "实现 src/web/mine.html 与 mine.js：展示当前用户预约列表、状态徽标、时间与操作；待审批/已批准可取消；空态与错误态；调用 /api/reservations/mine 与取消端点。",
+      "acceptance": [
+        "mine.html 含 reservation-list、reservation-item、cancel-btn、status-badge 测试标记",
+        "按状态渲染徽标并支持取消，请求结束后刷新列表",
+        "node --check src/web/mine.js 通过"
+      ],
+      "requirementIds": [
+        "R11"
+      ],
+      "scope": [
+        "src/web/mine.html",
+        "src/web/mine.js"
+      ],
+      "estimate": {
+        "files": 2
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "页面结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"src/web/mine.html\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"reservation-list\",\"reservation-item\",\"cancel-btn\",\"status-badge\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}console.log(\"ok\")'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        },
+        {
+          "id": "c2",
+          "name": "脚本语法",
+          "command": "node --check src/web/mine.js",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "t-admin-login",
+      "kind": "task",
+      "cat": "page",
+      "parentId": "p-ui",
+      "order": 240,
+      "title": "管理后台登录与外壳",
+      "intent": "实现 src/admin/login.html、admin.css、admin-common.js：后台登录表单与错误提示、侧边栏导航（仪表盘/图书/预约/用户/日志）、顶栏用户与退出、requireRole 守卫、表格与 toast 辅助；桌面 1440px 布局，提供 data-testid=\"login-form\"/\"sidebar\"/\"nav-dashboard\"。",
+      "acceptance": [
+        "login.html 含 login-form、username、password、login-submit 测试标记并引用 /shared/tokens.css",
+        "admin.css 与 admin-common.js 提供侧边栏、数据表格、toast 与角色守卫",
+        "node --check src/admin/admin-common.js 通过"
+      ],
+      "requirementIds": [
+        "R12"
+      ],
+      "scope": [
+        "src/admin/login.html",
+        "src/admin/admin.css",
+        "src/admin/admin-common.js"
+      ],
+      "estimate": {
+        "files": 3
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "登录页结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"src/admin/login.html\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"login-form\",\"username\",\"password\",\"login-submit\",\"/shared/tokens.css\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}console.log(\"ok\")'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        },
+        {
+          "id": "c2",
+          "name": "外壳脚本",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"src/admin/admin-common.js\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"requireRole\",\"createToast\",\"renderTable\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}console.log(\"ok\")'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        },
+        {
+          "id": "c3",
+          "name": "脚本语法",
+          "command": "node --check src/admin/admin-common.js",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "t-dashboard",
+      "kind": "task",
+      "cat": "page",
+      "parentId": "p-ui",
+      "order": 250,
+      "title": "管理后台仪表盘页",
+      "intent": "实现 src/admin/dashboard.html 与 dashboard.js：统计卡（图书/待审批/在借/读者）、7 日预约趋势、状态分布、最近操作；数据来自 /api/admin/stats；加载态、空态与错误态；提供 data-testid=\"stat-books\"/\"trend-chart\"。",
+      "acceptance": [
+        "dashboard.html 含 stat-books、stat-pending、stat-active、trend-chart、status-chart 测试标记",
+        "dashboard.js 拉取 /api/admin/stats 并渲染趋势与分布，失败显示错误条",
+        "node --check src/admin/dashboard.js 通过"
+      ],
+      "requirementIds": [
+        "R12"
+      ],
+      "scope": [
+        "src/admin/dashboard.html",
+        "src/admin/dashboard.js"
+      ],
+      "estimate": {
+        "files": 2
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "仪表盘结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"src/admin/dashboard.html\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"stat-books\",\"stat-pending\",\"stat-active\",\"trend-chart\",\"status-chart\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}console.log(\"ok\")'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        },
+        {
+          "id": "c2",
+          "name": "脚本语法",
+          "command": "node --check src/admin/dashboard.js",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "t-admin-books",
+      "kind": "task",
+      "cat": "page",
+      "parentId": "p-ui",
+      "order": 260,
+      "title": "图书管理页",
+      "intent": "实现 src/admin/books.html 与 books.js：图书表格分页/搜索/新增/编辑/归档；表单校验（必填、副本数、ISBN）；操作后刷新与 toast；无权限提示；调用 /api/books 与馆员写端点。",
+      "acceptance": [
+        "books.html 含 book-table、book-form、book-create-btn、book-search 测试标记",
+        "新增与编辑提交到图书 API，归档前二次确认，成功后刷新表格",
+        "node --check src/admin/books.js 通过"
+      ],
+      "requirementIds": [
+        "R12"
+      ],
+      "scope": [
+        "src/admin/books.html",
+        "src/admin/books.js"
+      ],
+      "estimate": {
+        "files": 2
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "页面结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"src/admin/books.html\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"book-table\",\"book-form\",\"book-create-btn\",\"book-search\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}console.log(\"ok\")'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        },
+        {
+          "id": "c2",
+          "name": "脚本语法",
+          "command": "node --check src/admin/books.js",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "t-admin-reservations",
+      "kind": "task",
+      "cat": "page",
+      "parentId": "p-ui",
+      "order": 270,
+      "title": "预约审核页",
+      "intent": "实现 src/admin/reservations.html 与 reservations.js：按状态与关键字筛选、批准/驳回/取书/归还、CSV 导出、行内禁用态与二次确认；调用 /api/admin/reservations 与操作端点。",
+      "acceptance": [
+        "reservations.html 含 reservation-table、status-filter、approve-btn、reject-btn、pickup-btn、return-btn、export-btn 测试标记",
+        "操作后刷新列表并显示 toast，CSV 导出下载可用",
+        "node --check src/admin/reservations.js 通过"
+      ],
+      "requirementIds": [
+        "R12"
+      ],
+      "scope": [
+        "src/admin/reservations.html",
+        "src/admin/reservations.js"
+      ],
+      "estimate": {
+        "files": 2
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "页面结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"src/admin/reservations.html\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"reservation-table\",\"status-filter\",\"approve-btn\",\"reject-btn\",\"pickup-btn\",\"return-btn\",\"export-btn\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}console.log(\"ok\")'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        },
+        {
+          "id": "c2",
+          "name": "脚本语法",
+          "command": "node --check src/admin/reservations.js",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "t-admin-insights",
+      "kind": "task",
+      "cat": "page",
+      "parentId": "p-ui",
+      "order": 280,
+      "title": "用户管理与操作日志页",
+      "intent": "实现 src/admin/users.html/users.js 与 logs.html/logs.js：用户列表、角色变更、状态禁用；审计日志分页与动作筛选；仅管理员可见入口；调用 /api/admin/users 与 /api/admin/audit-logs。",
+      "acceptance": [
+        "users.html 含 user-table、role-select 测试标记，logs.html 含 log-table、log-filter 测试标记",
+        "角色变更与日志筛选调用对应 API，无权限时提示并隐藏入口",
+        "node --check 两个脚本通过"
+      ],
+      "requirementIds": [
+        "R12"
+      ],
+      "scope": [
+        "src/admin/users.html",
+        "src/admin/users.js",
+        "src/admin/logs.html",
+        "src/admin/logs.js"
+      ],
+      "estimate": {
+        "files": 4
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "用户管理页",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"src/admin/users.html\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"user-table\",\"role-select\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}console.log(\"ok\")'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        },
+        {
+          "id": "c2",
+          "name": "日志页",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"src/admin/logs.html\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"log-table\",\"log-filter\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}console.log(\"ok\")'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        },
+        {
+          "id": "c3",
+          "name": "脚本语法",
+          "command": "node --check src/admin/users.js && node --check src/admin/logs.js",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "t-07-test-cases",
+      "kind": "task",
+      "cat": "doc",
+      "parentId": "p-test",
+      "order": 310,
+      "title": "测试用例设计（07-test-cases.md）",
+      "intent": "按需求与规格输出测试用例清单：TC 编号、关联 R、层级（单元/API/E2E/视觉）、前置数据、步骤、期望结果、边界与异常；覆盖 R1–R20 并给出覆盖矩阵。",
+      "acceptance": [
+        "docs/07-test-cases.md 含「测试策略」「用例清单」「覆盖矩阵」「边界与异常」「执行方式」五节",
+        "用例使用 TC- 编号且覆盖 R1–R20，至少覆盖预约状态机与越权两类异常"
+      ],
+      "requirementIds": [
+        "R13"
+      ],
+      "scope": [
+        "docs/07-test-cases.md"
+      ],
+      "estimate": {
+        "files": 1
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "测试用例结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"docs/07-test-cases.md\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"测试策略\",\"用例清单\",\"覆盖矩阵\",\"边界与异常\",\"执行方式\",\"TC-\",\"R1\",\"R20\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}if(t.length<3000){console.error(\"too short:\"+t.length);process.exit(1)}console.log(\"ok\",t.length)'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 3
+        }
+      ]
+    },
+    {
+      "id": "t-browser",
+      "kind": "task",
+      "cat": "test",
+      "parentId": "p-test",
+      "order": 320,
+      "title": "浏览器自动化测试基线（零依赖 CDP）",
+      "intent": "实现 test/helpers/browser.mjs：启动系统 Chrome headless、读取 DevToolsActivePort、用全局 WebSocket 连接、navigate/eval/click/type/screenshot/setViewport/close；test/helpers/pages.mjs 提供页面断言辅助；browser.test.mjs 真实打开 about:blank 并求值。CHROME_PATH 可覆盖，默认 macOS Chrome 路径。",
+      "acceptance": [
+        "test/helpers/browser.test.mjs 启动真实 Chrome 并完成一次 JS 求值与截图",
+        "browser.mjs 支持 CHROME_PATH 环境变量并在缺失时给出可读错误",
+        "node --check 通过两个辅助文件"
+      ],
+      "requirementIds": [
+        "R14"
+      ],
+      "scope": [
+        "test/helpers/browser.mjs",
+        "test/helpers/pages.mjs",
+        "test/helpers/browser.test.mjs"
+      ],
+      "estimate": {
+        "files": 3
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "Chrome 基线测试",
+          "command": "node --test test/helpers/browser.test.mjs",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 180000,
+          "required": true,
+          "weight": 3
+        },
+        {
+          "id": "c2",
+          "name": "语法检查",
+          "command": "node --check test/helpers/browser.mjs && node --check test/helpers/pages.mjs",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "t-flows",
+      "kind": "task",
+      "cat": "test",
+      "parentId": "p-test",
+      "order": 330,
+      "title": "跨模块 API 集成测试",
+      "intent": "实现 test/integration/flows.test.mjs：真实 HTTP + 临时库覆盖注册登录→检索→预约→审批→取书→归还→统计→审计；CSV 导出；越权与配额边界。",
+      "acceptance": [
+        "一条完整借阅链路（预约到归还）在测试内跑通且库存回补",
+        "覆盖 401/403、重复预约、配额超限与 CSV 导出",
+        "test/integration/flows.test.mjs 全部通过"
+      ],
+      "requirementIds": [
+        "R14"
+      ],
+      "scope": [
+        "test/integration/flows.test.mjs"
+      ],
+      "estimate": {
+        "files": 1
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "集成测试",
+          "command": "node --test test/integration/flows.test.mjs",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 240000,
+          "required": true,
+          "weight": 3
+        }
+      ]
+    },
+    {
+      "id": "t-functional",
+      "kind": "task",
+      "cat": "test",
+      "parentId": "p-test",
+      "order": 340,
+      "title": "前端功能 E2E 测试",
+      "intent": "实现 test/e2e/functional.test.mjs：用真实 Chrome 驱动读者登录、搜索、预约、我的预约取消；馆员登录、审批、取书、归还；后台统计与日志可见；未登录跳转登录页。",
+      "acceptance": [
+        "读者与馆员两条主流程在真实浏览器内跑通，断言页面 data-testid 与文案",
+        "未登录访问受保护页面被重定向，越权入口不可见",
+        "test/e2e/functional.test.mjs 全部通过"
+      ],
+      "requirementIds": [
+        "R14",
+        "R16"
+      ],
+      "scope": [
+        "test/e2e/functional.test.mjs"
+      ],
+      "estimate": {
+        "files": 1
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "功能 E2E",
+          "command": "node --test test/e2e/functional.test.mjs",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 300000,
+          "required": true,
+          "weight": 3
+        }
+      ]
+    },
+    {
+      "id": "t-visual-audit",
+      "kind": "task",
+      "cat": "test",
+      "parentId": "p-test",
+      "order": 350,
+      "title": "视觉验收截图与布局审计",
+      "intent": "实现 scripts/visual-audit.mjs 与 test/e2e/visual.test.mjs：登录后对 11 个页面在 390×844 与 1440×900 两视口截图，检查无横向溢出、关键元素可见、文本对比度 ≥4.5、设计令牌生效；输出 docs/acceptance/visual/audit.json 与 PNG。",
+      "acceptance": [
+        "生成 22 张截图与 audit.json，审计结果 violations 为空",
+        "每个页面记录 viewport、overflow、contrast、关键元素可见性",
+        "test/e2e/visual.test.mjs 全部通过"
+      ],
+      "requirementIds": [
+        "R14",
+        "R17"
+      ],
+      "scope": [
+        "scripts/visual-audit.mjs",
+        "test/e2e/visual.test.mjs",
+        "docs/acceptance/visual/*.png",
+        "docs/acceptance/visual/audit.json"
+      ],
+      "estimate": {
+        "files": 12
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "视觉审计测试",
+          "command": "node --test test/e2e/visual.test.mjs",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 300000,
+          "required": true,
+          "weight": 3
+        },
+        {
+          "id": "c2",
+          "name": "截图数量",
+          "command": "node -e 'const fs=require(\"fs\");const dir=\"docs/acceptance/visual\";const files=fs.readdirSync(dir);const pngs=files.filter(function(f){return f.endsWith(\".png\")});if(pngs.length<22){console.error(\"png count\",pngs.length);process.exit(1)}if(!files.includes(\"audit.json\")){console.error(\"missing audit.json\");process.exit(1)}console.log(\"ok\",pngs.length)'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 2
+        }
+      ]
+    },
+    {
+      "id": "t-08-code-acceptance",
+      "kind": "task",
+      "cat": "doc",
+      "parentId": "p-test",
+      "order": 410,
+      "title": "代码验收报告（08-code-acceptance.md）",
+      "intent": "汇总代码范围、测试命令与结果、静态检查、用例通过率、遗留风险与结论；引用 test/ 下真实测试结果与 docs/acceptance/visual/ 证据。",
+      "acceptance": [
+        "docs/08-code-acceptance.md 含「验收范围」「测试与检查」「结果汇总」「风险与遗留」「验收结论」五节",
+        "记录 node --test 命令与通过率，并给出明确的通过/不通过结论"
+      ],
+      "requirementIds": [
+        "R15"
+      ],
+      "scope": [
+        "docs/08-code-acceptance.md"
+      ],
+      "estimate": {
+        "files": 1
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "代码验收报告结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"docs/08-code-acceptance.md\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"验收范围\",\"测试与检查\",\"结果汇总\",\"风险与遗留\",\"验收结论\",\"node --test\",\"通过\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}if(t.length<1800){console.error(\"too short:\"+t.length);process.exit(1)}console.log(\"ok\",t.length)'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 3
+        }
+      ]
+    },
+    {
+      "id": "t-09-fe-functional-acceptance",
+      "kind": "task",
+      "cat": "doc",
+      "parentId": "p-test",
+      "order": 420,
+      "title": "前端功能验收报告（09-fe-functional-acceptance.md）",
+      "intent": "按 E2E 用例逐条记录前端功能验收：验收环境、用例执行结果、关键流程证据（命令与用例名）、缺陷与修复、结论；覆盖 C 端与后台关键流程。",
+      "acceptance": [
+        "docs/09-fe-functional-acceptance.md 含「验收环境」「用例执行结果」「关键流程证据」「缺陷记录」「验收结论」五节",
+        "记录读者与馆员两条主流程及 E2E 命令，结论明确"
+      ],
+      "requirementIds": [
+        "R16"
+      ],
+      "scope": [
+        "docs/09-fe-functional-acceptance.md"
+      ],
+      "estimate": {
+        "files": 1
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "功能验收报告结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"docs/09-fe-functional-acceptance.md\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"验收环境\",\"用例执行结果\",\"关键流程证据\",\"缺陷记录\",\"验收结论\",\"E2E\",\"通过\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}if(t.length<1800){console.error(\"too short:\"+t.length);process.exit(1)}console.log(\"ok\",t.length)'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 3
+        }
+      ]
+    },
+    {
+      "id": "t-10-fe-visual-acceptance",
+      "kind": "task",
+      "cat": "doc",
+      "parentId": "p-test",
+      "order": 430,
+      "title": "前端页面视觉效果验收报告（10-fe-visual-acceptance.md）",
+      "intent": "基于 docs/acceptance/visual/audit.json 与 22 张截图逐页记录视觉验收：视口、布局、对比度、令牌一致性、空态/错误态、问题与修复、结论；引用截图路径。",
+      "acceptance": [
+        "docs/10-fe-visual-acceptance.md 含「验收范围与方法」「逐页视觉结果」「响应式与对比度」「问题与修复」「验收结论」五节",
+        "引用 docs/acceptance/visual/ 下的截图与 audit.json，覆盖 11 页 × 390×844 与 1440×900 两视口，并记录对比度检查"
+      ],
+      "requirementIds": [
+        "R17"
+      ],
+      "scope": [
+        "docs/10-fe-visual-acceptance.md"
+      ],
+      "estimate": {
+        "files": 1
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "视觉验收报告结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"docs/10-fe-visual-acceptance.md\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"验收范围与方法\",\"逐页视觉结果\",\"响应式与对比度\",\"问题与修复\",\"验收结论\",\"390×844\",\"1440×900\",\"docs/acceptance/visual/\",\"对比度\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}if(t.length<2000){console.error(\"too short:\"+t.length);process.exit(1)}console.log(\"ok\",t.length)'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 3
+        }
+      ]
+    },
+    {
+      "id": "t-deploy",
+      "kind": "task",
+      "cat": "integration",
+      "parentId": "p-integration",
+      "order": 510,
+      "title": "本地部署与交付说明",
+      "intent": "实现 scripts/deploy-local.sh（迁移+种子+启动+健康检查+登录冒烟；--check 启动验证后停止）、docs/11-deployment.md（环境、命令、端口、回滚、演示账号）与 README.md 快速开始。",
+      "acceptance": [
+        "bash scripts/deploy-local.sh --check 返回 0，健康检查与登录冒烟均通过",
+        "docs/11-deployment.md 含「环境要求」「部署步骤」「健康检查与冒烟」「演示账号」「回滚」五节",
+        "README.md 含 npm start 与 http://127.0.0.1:4173 的快速开始说明"
+      ],
+      "requirementIds": [
+        "R18"
+      ],
+      "scope": [
+        "scripts/deploy-local.sh",
+        "docs/11-deployment.md",
+        "README.md"
+      ],
+      "estimate": {
+        "files": 3
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "部署自检",
+          "command": "bash scripts/deploy-local.sh --check",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 180000,
+          "required": true,
+          "weight": 3
+        },
+        {
+          "id": "c2",
+          "name": "部署文档结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"docs/11-deployment.md\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"环境要求\",\"部署步骤\",\"健康检查与冒烟\",\"演示账号\",\"回滚\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}if(t.length<1200){console.error(\"too short:\"+t.length);process.exit(1)}console.log(\"ok\",t.length)'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 2
+        },
+        {
+          "id": "c3",
+          "name": "README 快速开始",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"README.md\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"npm start\",\"http://127.0.0.1:4173\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}console.log(\"ok\")'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "id": "r-final",
+      "kind": "review",
+      "parentId": "p-integration",
+      "order": 520,
+      "title": "独立代码评审与全量回归",
+      "intent": "独立评审关键实现：认证、预约状态机、后台统计、E2E 与三份验收报告；运行全量测试并给出通过/驳回结论与问题清单。",
+      "acceptance": [
+        "独立阅读 10 个关键实现文件与三份验收报告，不复述开发自述",
+        "运行 node --test test/ 全量回归并记录结果，给出通过或驳回结论"
+      ],
+      "requirementIds": [
+        "R19"
+      ],
+      "estimate": {
+        "files": 1
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "全量回归",
+          "command": "node --test test/",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 900000,
+          "required": true,
+          "weight": 3
+        }
+      ]
+    },
+    {
+      "id": "t-12-final-acceptance",
+      "kind": "task",
+      "cat": "doc",
+      "parentId": "p-integration",
+      "order": 540,
+      "title": "最终验收记录（12-final-acceptance.md）",
+      "intent": "在最终验收门禁通过后写交付确认记录：交付物核对表、验收结论、部署地址与演示账号、遗留事项；引用 docs/08-10 报告与 docs/11-deployment.md，作为项目完成的书面凭据。",
+      "acceptance": [
+        "docs/12-final-acceptance.md 含「交付物核对」「验收结论」「部署与访问」「遗留事项」四节",
+        "核对 docs/01–11 交付物并引用部署地址与三份验收报告，结论明确"
+      ],
+      "requirementIds": [
+        "R20"
+      ],
+      "scope": [
+        "docs/12-final-acceptance.md"
+      ],
+      "estimate": {
+        "files": 1
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "name": "最终验收记录结构",
+          "command": "node -e 'const fs=require(\"fs\");const p=\"docs/12-final-acceptance.md\";if(!fs.existsSync(p)){console.error(\"missing file\",p);process.exit(1)}const t=fs.readFileSync(p,\"utf8\");const need=[\"交付物核对\",\"验收结论\",\"部署与访问\",\"遗留事项\",\"docs/08\",\"docs/11\"];const miss=need.filter(function(k){return t.indexOf(k)<0});if(miss.length){console.error(\"missing:\"+miss.join(\",\"));process.exit(1)}if(t.length<1200){console.error(\"too short:\"+t.length);process.exit(1)}console.log(\"ok\",t.length)'",
+          "kind": "cmd",
+          "expectExit": 0,
+          "timeoutMs": 120000,
+          "required": true,
+          "weight": 3
+        }
+      ]
+    },
+    {
+      "id": "h-acceptance",
+      "kind": "human",
+      "parentId": "p-integration",
+      "order": 530,
+      "gate": "human",
+      "title": "最终验收门禁",
+      "intent": "人工/审批员核对 11 项交付物、3 份验收报告、部署结果与质量门禁，给出最终通过或驳回。",
+      "acceptance": [
+        "核对 docs/01–13 全部交付物存在且结论一致",
+        "确认部署脚本可运行、质量门禁通过后放行项目完成"
+      ],
+      "requirementIds": [
+        "R20"
+      ],
+      "estimate": {
+        "files": 1
+      },
+      "checks": []
+    }
+  ],
+  "edges": [
+    {
+      "id": "e-t-02-spec-t-01-requirements",
+      "from": "t-02-spec",
+      "to": "t-01-requirements",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-03-db-design-t-01-requirements",
+      "from": "t-03-db-design",
+      "to": "t-01-requirements",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-04-api-contract-t-01-requirements",
+      "from": "t-04-api-contract",
+      "to": "t-01-requirements",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-05-frontend-design-t-02-spec",
+      "from": "t-05-frontend-design",
+      "to": "t-02-spec",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-05-frontend-design-t-04-api-contract",
+      "from": "t-05-frontend-design",
+      "to": "t-04-api-contract",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-06-admin-design-t-02-spec",
+      "from": "t-06-admin-design",
+      "to": "t-02-spec",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-06-admin-design-t-04-api-contract",
+      "from": "t-06-admin-design",
+      "to": "t-04-api-contract",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-001-init-t-03-db-design",
+      "from": "t-001-init",
+      "to": "t-03-db-design",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-001-init-t-package",
+      "from": "t-001-init",
+      "to": "t-package",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-start-t-package",
+      "from": "t-start",
+      "to": "t-package",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-start-t-001-init",
+      "from": "t-start",
+      "to": "t-001-init",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-auth-t-start",
+      "from": "t-auth",
+      "to": "t-start",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-auth-t-001-init",
+      "from": "t-auth",
+      "to": "t-001-init",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-books-t-auth",
+      "from": "t-books",
+      "to": "t-auth",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-reservations-t-auth",
+      "from": "t-reservations",
+      "to": "t-auth",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-reservations-t-001-init",
+      "from": "t-reservations",
+      "to": "t-001-init",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-admin-t-auth",
+      "from": "t-admin",
+      "to": "t-auth",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-admin-t-001-init",
+      "from": "t-admin",
+      "to": "t-001-init",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-tokens-t-05-frontend-design",
+      "from": "t-tokens",
+      "to": "t-05-frontend-design",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-index-t-tokens",
+      "from": "t-index",
+      "to": "t-tokens",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-index-t-05-frontend-design",
+      "from": "t-index",
+      "to": "t-05-frontend-design",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-books-page-t-index",
+      "from": "t-books-page",
+      "to": "t-index",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-books-page-t-04-api-contract",
+      "from": "t-books-page",
+      "to": "t-04-api-contract",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-mine-t-index",
+      "from": "t-mine",
+      "to": "t-index",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-admin-login-t-tokens",
+      "from": "t-admin-login",
+      "to": "t-tokens",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-admin-login-t-06-admin-design",
+      "from": "t-admin-login",
+      "to": "t-06-admin-design",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-dashboard-t-admin-login",
+      "from": "t-dashboard",
+      "to": "t-admin-login",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-dashboard-t-admin",
+      "from": "t-dashboard",
+      "to": "t-admin",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-admin-books-t-admin-login",
+      "from": "t-admin-books",
+      "to": "t-admin-login",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-admin-books-t-books",
+      "from": "t-admin-books",
+      "to": "t-books",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-admin-reservations-t-admin-login",
+      "from": "t-admin-reservations",
+      "to": "t-admin-login",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-admin-reservations-t-reservations",
+      "from": "t-admin-reservations",
+      "to": "t-reservations",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-admin-insights-t-admin-login",
+      "from": "t-admin-insights",
+      "to": "t-admin-login",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-admin-insights-t-admin",
+      "from": "t-admin-insights",
+      "to": "t-admin",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-07-test-cases-t-02-spec",
+      "from": "t-07-test-cases",
+      "to": "t-02-spec",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-07-test-cases-t-05-frontend-design",
+      "from": "t-07-test-cases",
+      "to": "t-05-frontend-design",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-07-test-cases-t-06-admin-design",
+      "from": "t-07-test-cases",
+      "to": "t-06-admin-design",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-browser-t-start",
+      "from": "t-browser",
+      "to": "t-start",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-flows-t-books",
+      "from": "t-flows",
+      "to": "t-books",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-flows-t-reservations",
+      "from": "t-flows",
+      "to": "t-reservations",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-flows-t-admin",
+      "from": "t-flows",
+      "to": "t-admin",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-flows-t-001-init",
+      "from": "t-flows",
+      "to": "t-001-init",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-functional-t-browser",
+      "from": "t-functional",
+      "to": "t-browser",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-functional-t-flows",
+      "from": "t-functional",
+      "to": "t-flows",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-functional-t-index",
+      "from": "t-functional",
+      "to": "t-index",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-functional-t-books-page",
+      "from": "t-functional",
+      "to": "t-books-page",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-functional-t-mine",
+      "from": "t-functional",
+      "to": "t-mine",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-functional-t-admin-login",
+      "from": "t-functional",
+      "to": "t-admin-login",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-functional-t-dashboard",
+      "from": "t-functional",
+      "to": "t-dashboard",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-functional-t-admin-books",
+      "from": "t-functional",
+      "to": "t-admin-books",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-functional-t-admin-reservations",
+      "from": "t-functional",
+      "to": "t-admin-reservations",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-functional-t-admin-insights",
+      "from": "t-functional",
+      "to": "t-admin-insights",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-visual-audit-t-browser",
+      "from": "t-visual-audit",
+      "to": "t-browser",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-visual-audit-t-index",
+      "from": "t-visual-audit",
+      "to": "t-index",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-visual-audit-t-books-page",
+      "from": "t-visual-audit",
+      "to": "t-books-page",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-visual-audit-t-mine",
+      "from": "t-visual-audit",
+      "to": "t-mine",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-visual-audit-t-admin-login",
+      "from": "t-visual-audit",
+      "to": "t-admin-login",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-visual-audit-t-dashboard",
+      "from": "t-visual-audit",
+      "to": "t-dashboard",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-visual-audit-t-admin-books",
+      "from": "t-visual-audit",
+      "to": "t-admin-books",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-visual-audit-t-admin-reservations",
+      "from": "t-visual-audit",
+      "to": "t-admin-reservations",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-visual-audit-t-admin-insights",
+      "from": "t-visual-audit",
+      "to": "t-admin-insights",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-08-code-acceptance-t-flows",
+      "from": "t-08-code-acceptance",
+      "to": "t-flows",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-08-code-acceptance-t-functional",
+      "from": "t-08-code-acceptance",
+      "to": "t-functional",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-08-code-acceptance-t-visual-audit",
+      "from": "t-08-code-acceptance",
+      "to": "t-visual-audit",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-09-fe-functional-acceptance-t-functional",
+      "from": "t-09-fe-functional-acceptance",
+      "to": "t-functional",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-10-fe-visual-acceptance-t-visual-audit",
+      "from": "t-10-fe-visual-acceptance",
+      "to": "t-visual-audit",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-deploy-t-08-code-acceptance",
+      "from": "t-deploy",
+      "to": "t-08-code-acceptance",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-deploy-t-09-fe-functional-acceptance",
+      "from": "t-deploy",
+      "to": "t-09-fe-functional-acceptance",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-deploy-t-10-fe-visual-acceptance",
+      "from": "t-deploy",
+      "to": "t-10-fe-visual-acceptance",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-deploy-t-admin-insights",
+      "from": "t-deploy",
+      "to": "t-admin-insights",
+      "type": "depends"
+    },
+    {
+      "id": "e-r-final-t-deploy",
+      "from": "r-final",
+      "to": "t-deploy",
+      "type": "depends"
+    },
+    {
+      "id": "e-r-final-t-08-code-acceptance",
+      "from": "r-final",
+      "to": "t-08-code-acceptance",
+      "type": "depends"
+    },
+    {
+      "id": "e-r-final-t-09-fe-functional-acceptance",
+      "from": "r-final",
+      "to": "t-09-fe-functional-acceptance",
+      "type": "depends"
+    },
+    {
+      "id": "e-r-final-t-10-fe-visual-acceptance",
+      "from": "r-final",
+      "to": "t-10-fe-visual-acceptance",
+      "type": "depends"
+    },
+    {
+      "id": "e-h-acceptance-r-final",
+      "from": "h-acceptance",
+      "to": "r-final",
+      "type": "depends"
+    },
+    {
+      "id": "e-t-12-final-acceptance-h-acceptance",
+      "from": "t-12-final-acceptance",
+      "to": "h-acceptance",
+      "type": "depends"
+    }
+  ]
+}

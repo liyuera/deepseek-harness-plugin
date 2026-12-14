@@ -480,8 +480,12 @@ export function createStore(domain, options = {}) {
           }
         }
       }
-      if (descendants.length > 0 && !cascade) {
-        return fail('has-children', `节点还有 ${descendants.length} 个子节点`)
+      // 第三层验收 review 子节点是任务的编排产物，不是结构子节点：删除任务时随任务一起
+      // 清理，不要求调用方显式 cascade；其它子节点仍按原规则要求 cascade。
+      const byId = new Map(all.map((node) => [node.id, node]))
+      const blocking = descendants.filter((id) => byId.get(id)?.acceptanceOf !== nodeId)
+      if (blocking.length > 0 && !cascade) {
+        return fail('has-children', `节点还有 ${blocking.length} 个子节点`)
       }
       const removed = [nodeId, ...descendants]
       const removedSet = new Set(removed)

@@ -150,6 +150,9 @@ export function canvasBadgesFor(node, statusCanvas, deps, byId) {
   if (node.kind === 'gate' || node.status === 'awaiting-human') badges.push('gate')
   if (node.kind === 'human') badges.push('human')
   if (node.kind === 'contract' && node.status === 'done') badges.push('frozen')
+  // 第三层验收：任务 done 但验收未完成时，卡片上必须能看出来。
+  if (node.acceptanceStatus === 'pending') badges.push('accepting')
+  if (node.acceptanceStatus === 'rejected') badges.push('accept-rejected')
   if (status === 'draft' && deps.length > 0) {
     const waiting = deps.some((dep) => {
       const target = byId.get(dep)
@@ -174,6 +177,8 @@ export function canvasBadgesFor(node, statusCanvas, deps, byId) {
 export function approvingGateIdOf(approval) {
   if (approval === null || typeof approval !== 'object') return null
   if (approval.inFlight !== true) return null
+  // 审批 v2：终审阶段的高亮节点是终审节点，不是审批门。
+  if (approval.stage === 'final-review') return 'sys:plan-final-review'
   if (!Number.isInteger(approval.planVersion)) return null
   return `sys:plan-approval-v${String(approval.planVersion)}`
 }
@@ -244,6 +249,11 @@ export function adaptCanvasNodes({ nodes, edges, approval } = {}) {
       ...(node.stalled === true ? { stalled: true } : {}),
       ...(typeof node.lastFail === 'string' ? { lastFail: node.lastFail } : {}),
       intent: typeof node.intent === 'string' ? node.intent : '',
+      // 第三层验收：验收子节点要可见/可点，但项目卡统计不能把它当成交付叶子。
+      ...(typeof node.acceptanceOf === 'string' && node.acceptanceOf !== '' ? { acceptanceOf: node.acceptanceOf } : {}),
+      ...(typeof node.acceptanceStatus === 'string' && node.acceptanceStatus !== '' ? { acceptanceStatus: node.acceptanceStatus } : {}),
+      ...(Number.isInteger(node.acceptanceRound) ? { acceptanceRound: node.acceptanceRound } : {}),
+      ...(typeof node.acceptanceVerdict === 'string' && node.acceptanceVerdict !== '' ? { acceptanceVerdict: node.acceptanceVerdict } : {}),
       exec: canvasExecutorLabel(node.executor),
       level: levelOf(node.id),
       system: node.system === true,
@@ -257,36 +267,77 @@ export function adaptCanvasNodes({ nodes, edges, approval } = {}) {
   })
 }
 
+/** 节点真实状态：适配后的节点把 host 状态放在 `hostStatus`（`status` 是原型视觉档位）。 */
+const nodeHostStatus = (node) => (typeof node.hostStatus === 'string' && node.hostStatus !== '' ? node.hostStatus : node.status)
+
 /**
- * 项目卡统计（完成 / 运行中 / 待审批）：只统计叶子（无子节点的节点），
+ * 项目卡统计（完成 / 运行中 / 受阻 / 待审批）：只统计叶子（无子节点的节点），
  * 待审批 = 带 gate/human 徽章且仍在草稿/过期档的节点。
  *
+ * 第三层验收要对得上真实状态：叶子任务 done 但验收子节点受阻时，不能算「完成」，
+ * 也不能算「运行中」（旧实现按 acceptanceStatus=pending 一律计入运行中，于是全受阻的
+ * 项目卡还会显示「2 运行中」），而是计入「受阻」——那才是用户需要动手的地方。
+ *
  * @param {Array<object>} nodes 已适配的原型节点（也接受 host 节点，字段同名即可）
- * @returns {{total: number, leaves: number, done: number, running: number, gates: number}}
+ * @returns {{total: number, leaves: number, done: number, running: number, blocked: number, gates: number}}
  */
 export function canvasProjectSummary(nodes) {
   const list = Array.isArray(nodes) ? nodes : []
   const parents = new Set()
+  // 验收子节点按被验收任务归组：判断验收是「在跑」还是「卡住」。
+  const reviewsByTask = new Map()
   for (const node of list) {
-    if (node !== null && typeof node === 'object' && node.parent !== null && node.parent !== undefined) parents.add(node.parent)
+    if (node === null || typeof node !== 'object') continue
+    // 验收 review 子节点不参与“父/叶”统计：任务本身才是交付叶子。
+    if (typeof node.acceptanceOf === 'string' && node.acceptanceOf !== '') {
+      const bucket = reviewsByTask.get(node.acceptanceOf)
+      if (bucket === undefined) reviewsByTask.set(node.acceptanceOf, [node])
+      else bucket.push(node)
+      continue
+    }
+    if (node.parent !== null && node.parent !== undefined) parents.add(node.parent)
+  }
+  /** 某任务最新一轮验收子节点（轮次最大；没有轮次时按数组顺序取最后一条）。 */
+  const latestReviewOf = (taskId) => {
+    const reviews = reviewsByTask.get(taskId)
+    if (reviews === undefined || reviews.length === 0) return null
+    let latest = reviews[0]
+    for (const review of reviews) {
+      const round = Number.isInteger(review.acceptanceRound) ? review.acceptanceRound : -1
+      const best = Number.isInteger(latest.acceptanceRound) ? latest.acceptanceRound : -1
+      if (round > best) latest = review
+    }
+    return latest
   }
   let leaves = 0
   let done = 0
   let running = 0
+  let blocked = 0
   let gates = 0
   for (const node of list) {
     if (node === null || typeof node !== 'object') continue
     // 已取消节点（旧版计划门禁等）既不算未完成叶子，也不算待审批。
     if (node.disabled === true) continue
+    // 验收 review 子节点单独展示，不计入交付叶子。
+    if (typeof node.acceptanceOf === 'string' && node.acceptanceOf !== '') continue
     if (!parents.has(node.id)) {
       leaves += 1
-      if (node.status === 'done') done += 1
-      if (node.status === 'running') running += 1
+      const status = nodeHostStatus(node)
+      const acceptanceOpen = node.acceptanceStatus === 'pending' || node.acceptanceStatus === 'rejected'
+      const review = acceptanceOpen ? latestReviewOf(node.id) : null
+      const reviewStatus = review === null ? null : nodeHostStatus(review)
+      // 验收子节点自己受阻/失败 → 任务实质上卡在验收，等人工重试评审，不是「运行中」。
+      const acceptanceBlocked = reviewStatus === 'blocked' || reviewStatus === 'failed'
+      if (status === 'done' && !acceptanceOpen) done += 1
+      if (status === 'queued' || status === 'running' || status === 'verifying') running += 1
+      // 验收没跑完但评审还活着（或还没建出来）时，任务卡在验收阶段 = 有活。
+      else if (acceptanceOpen && !acceptanceBlocked) running += 1
+      if (status === 'blocked' || status === 'failed' || (acceptanceOpen && acceptanceBlocked)) blocked += 1
     }
     const badges = Array.isArray(node.badges) ? node.badges : []
     if ((badges.includes('gate') || badges.includes('human')) && (node.status === 'draft' || node.status === 'stale')) gates += 1
   }
-  return { total: list.length, leaves, done, running, gates }
+  return { total: list.length, leaves, done, running, blocked, gates }
 }
 
 /**

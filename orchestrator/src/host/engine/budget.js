@@ -27,6 +27,18 @@ function settingsOf(project) {
 }
 
 /**
+ * P7：token 上限只对**显式配置**的项目生效（`settings.budget.tokens` /
+ * `settings.budget.dayTokens` 为正数时）。原因：`attempt.cost` 长期写死 0，
+ * 默认 5M/8M 从未被真正计量过；接上真实计量后如果沿默认值执行，既有项目会在
+ * 5M 处被暂停（真机一次文档节点就 69M）——那是行为回归，不是修复。未配置预算
+ * 的项目保持既有行为（无法自动暂停），配了才拦截。
+ */
+function configuredBudget(project) {
+  const budget = settingsOf(project).budget
+  return isRecord(budget) ? budget : {}
+}
+
+/**
  * @param {object} [project]
  * @returns {{attempts: number, tokens: number, activeHours: number, dayTokens: number}}
  */
@@ -59,10 +71,13 @@ export function evaluateBudget({ project, estimateTokens = 0 } = {}) {
   const used = usedBudget(project)
   const estimate = nonNegative(estimateTokens)
   const reasons = []
+  const configured = configuredBudget(project)
+  const tokenCapConfigured = positive(configured.tokens) !== undefined
+  const dayCapConfigured = positive(configured.dayTokens) !== undefined
   if (used.attemptsBudgetCounted + 1 > limits.attempts) reasons.push('attempts')
-  if (used.tokensIn + used.tokensOut + used.reservedTokens + estimate > limits.tokens) reasons.push('tokens')
+  if (tokenCapConfigured && used.tokensIn + used.tokensOut + used.reservedTokens + estimate > limits.tokens) reasons.push('tokens')
   if (used.activeMs > limits.activeHours * 3_600_000) reasons.push('active-hours')
-  if (used.dayTokensUsed + estimate > limits.dayTokens) reasons.push('day-tokens')
+  if (dayCapConfigured && used.dayTokensUsed + estimate > limits.dayTokens) reasons.push('day-tokens')
   return { ok: reasons.length === 0, reasons, limits, used }
 }
 

@@ -340,3 +340,119 @@ test('bindApp：页面缺少标签输入框时静默降级，仍可用空 tags �
   elements['note-form'].fire('submit', { preventDefault() {} })
   assert.deepEqual(loadNotes(storage), [note('旧页面笔记')])
 })
+
+// ---- 筛选区接线：index.html 的三个筛选控件 + 三类事件 ----
+
+test('index.html：三个筛选控件 #search-input / #tag-filter / #clear-filters 均存在', () => {
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8')
+  // 三个控件应同处一个 role="search" 的筛选区
+  const filters = (html.match(/<div class="filters"[\s\S]*?<\/div>/) || [])[0] || ''
+  assert.ok(filters, 'index.html 应有 class="filters" 的筛选区')
+
+  // #search-input：搜索输入框，type="search"
+  const searchInput = filters.match(/<input[^>]*id="search-input"[^>]*>/)
+  assert.ok(searchInput, '筛选区应有 id="search-input" 的输入框')
+  assert.match(searchInput[0], /type="search"/)
+
+  // #tag-filter：标签下拉，默认选项为“全部标签”（value=""）
+  const tagFilter = filters.match(/<select[^>]*id="tag-filter"[^>]*>[\s\S]*?<\/select>/)
+  assert.ok(tagFilter, '筛选区应有 id="tag-filter" 的下拉框')
+  assert.match(tagFilter[0], /<option value="">全部标签<\/option>/)
+
+  // #clear-filters：清除按钮，type="button" 以免触发表单提交
+  const clearButton = filters.match(/<button[^>]*id="clear-filters"[^>]*>/)
+  assert.ok(clearButton, '筛选区应有 id="clear-filters" 的按钮')
+  assert.match(clearButton[0], /type="button"/)
+
+  // 三个 id 在整份文档中唯一，避免 getElementById 取到非预期节点
+  for (const id of ['search-input', 'tag-filter', 'clear-filters']) {
+    assert.equal((html.match(new RegExp(`id="${id}"`, 'g')) || []).length, 1, `id="${id}" 应只出现一次`)
+  }
+})
+
+test('bindApp：#search-input 的 input 与 #tag-filter 的 change 驱动筛选（AND）', () => {
+  const storage = memory()
+  saveNotes(storage, sample())
+
+  const elements = {
+    'note-form': createElement('form'),
+    'note-input': createElement('input'),
+    'note-tags': createElement('input'),
+    'note-list': createElement('ul'),
+    'search-input': createElement('input'),
+    'tag-filter': createElement('select'),
+    'clear-filters': createElement('button'),
+  }
+  bindApp(fakeDocument(elements), storage)
+  const titles = () => elements['note-list'].children.map((item) => item.textContent)
+
+  // bindApp 初始渲染：全量笔记 + 标签下拉跟随数据
+  assert.deepEqual(titles(), ['买牛奶', 'TypeScript 笔记', '会议纪要'])
+  assert.deepEqual(elements['tag-filter'].children.map((option) => option.value), ['', '生活', '技术', '学习', '工作'])
+
+  // input 事件：关键字取自 event.target.value，标题/正文命中即过滤
+  elements['search-input'].value = '牛奶'
+  elements['search-input'].fire('input', { target: { value: '牛奶' } })
+  assert.deepEqual(titles(), ['买牛奶'])
+
+  // 无 event 时回退到控件自身 value（eventValue 的兜底路径）
+  elements['search-input'].value = '纪要'
+  elements['search-input'].fire('input')
+  assert.deepEqual(titles(), ['会议纪要'])
+
+  // 清空关键字恢复全量；change 事件单独生效为标签筛选
+  elements['search-input'].fire('input', { target: { value: '' } })
+  assert.deepEqual(titles(), ['买牛奶', 'TypeScript 笔记', '会议纪要'])
+  elements['tag-filter'].fire('change', { target: { value: '技术' } })
+  assert.deepEqual(titles(), ['TypeScript 笔记'])
+
+  // 关键字与标签按 AND 组合：关键字只在别的笔记里 → 无命中，渲染空状态
+  elements['search-input'].fire('input', { target: { value: '牛奶' } })
+  assert.deepEqual(titles(), ['没有匹配的笔记'])
+  assert.equal(elements['tag-filter'].value, '技术')
+
+  // 同一标签下换成正文关键词 → 重新命中，并把状态回写到搜索框
+  elements['search-input'].fire('input', { target: { value: 'infer' } })
+  assert.equal(elements['search-input'].value, 'infer')
+  assert.deepEqual(titles(), ['TypeScript 笔记'])
+})
+
+test('bindApp：#clear-filters 的 click 重置筛选控件并恢复全量', () => {
+  const storage = memory()
+  saveNotes(storage, sample())
+
+  const elements = {
+    'note-form': createElement('form'),
+    'note-input': createElement('input'),
+    'note-tags': createElement('input'),
+    'note-list': createElement('ul'),
+    'search-input': createElement('input'),
+    'tag-filter': createElement('select'),
+    'clear-filters': createElement('button'),
+  }
+  bindApp(fakeDocument(elements), storage)
+  const titles = () => elements['note-list'].children.map((item) => item.textContent)
+  const search = elements['search-input']
+  const tagFilter = elements['tag-filter']
+
+  // 先叠加搜索 + 标签筛选，确认列表已收窄
+  search.value = '牛奶'
+  search.fire('input', { target: { value: '牛奶' } })
+  tagFilter.value = '生活'
+  tagFilter.fire('change', { target: { value: '生活' } })
+  assert.deepEqual(titles(), ['买牛奶'])
+  assert.equal(search.value, '牛奶')
+  assert.equal(tagFilter.value, '生活')
+
+  // 点击清除：两个控件回写默认值，列表恢复全量
+  elements['clear-filters'].fire('click')
+  assert.equal(search.value, '')
+  assert.equal(tagFilter.value, '')
+  assert.deepEqual(titles(), ['买牛奶', 'TypeScript 笔记', '会议纪要'])
+
+  // 幂等：无筛选时再次点击不改变控件与列表
+  elements['clear-filters'].fire('click')
+  assert.equal(search.value, '')
+  assert.equal(tagFilter.value, '')
+  assert.deepEqual(titles(), ['买牛奶', 'TypeScript 笔记', '会议纪要'])
+})

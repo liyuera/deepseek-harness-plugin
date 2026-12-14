@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { baseline, compare } from '../src/host/engine/baseline.js'
+import { baseline, compare, isNoisePath } from '../src/host/engine/baseline.js'
 
 const created = []
 
@@ -251,4 +251,30 @@ test('scope 支持 ? 单字符通配', async () => {
   const d = await compare({ cwd: dir, baseline: b, scope: ['a?.txt'] })
   assert.deepEqual(d.files, ['a1.txt'])
   assert.deepEqual(d.outOfScope, ['a10.txt', 'b1.txt'])
+})
+
+test('OS 元数据 .DS_Store：新增/改写都不算改动面（Finder 会异步刷它）', async () => {
+  const dir = await repo()
+  const b = await baseline({ cwd: dir })
+  assert.equal(b.files.has('.DS_Store'), false) // 基线里就不收
+  await writeFile(join(dir, '.DS_Store'), 'Bud1\n')
+  await writeFile(join(dir, 'a.txt'), 'a2\n')
+  const d = await compare({ cwd: dir, baseline: b, scope: ['a.txt'] })
+  assert.deepEqual(d.files, ['a.txt'])
+  assert.deepEqual(d.outOfScope, []) // 关键：不判越界
+  assert.deepEqual(d.violations, [])
+  assert.deepEqual(d.diffStat, { added: 0, modified: 1, deleted: 0 })
+  // 子目录里的同名元数据同样跳过
+  await mkdir(join(dir, 'sub'), { recursive: true })
+  await writeFile(join(dir, 'sub', '.DS_Store'), 'Bud1\n')
+  const d2 = await compare({ cwd: dir, baseline: b, scope: ['a.txt'] })
+  assert.deepEqual(d2.outOfScope, [])
+})
+
+test('isNoisePath：按路径段判定，不误伤名字里含 DS_Store 的项目文件', async () => {
+  assert.equal(isNoisePath('.DS_Store'), true)
+  assert.equal(isNoisePath('docs/.DS_Store'), true)
+  assert.equal(isNoisePath('src/.DS_Store.txt'), false)
+  assert.equal(isNoisePath('src/ds_store.md'), false)
+  assert.equal(isNoisePath(''), false)
 })

@@ -1,0 +1,126 @@
+TLC2 Version 2026.12.03.193208 (rev: 5073dc5)
+Running breadth-first search Model-Checking with fp 50 and seed -4085255181697934551 with 4 workers on 12 cores with 7282MB heap and 64MB offheap memory [pid: 83015] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 24.0.2 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tla/NodeLifecycle.tla
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-4832427612506255591/Naturals.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-4832427612506255591/FiniteSets.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-4832427612506255591/TLC.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-4832427612506255591/_TLCTrace.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-4832427612506255591/Sequences.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-4832427612506255591/TLCExt.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/jz/b9_09hgn563908v649hhvgrw0000gn/T/tlc-4832427612506255591/Integers.tla (jar:file:/Users/liyu/Documents/www/DeepSeek/deepseek-harness/deepseek-harness-plugin/orchestrator/formal/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module NodeLifecycle
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module NodeLifecycle
+Starting... (2026-12-06 00:46:39)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-06 00:46:39.
+Error: Invariant OnlyApprovedActive is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ failures = (n1 :> 0 @@ n2 :> 0)
+/\ approved = 0
+/\ ns = (n1 :> "draft" @@ n2 :> "draft")
+/\ corrections = (n1 :> 0 @@ n2 :> 0)
+/\ view = (n1 :> "none" @@ n2 :> "none")
+/\ pstatus = "planning"
+/\ passed = (n1 :> FALSE @@ n2 :> FALSE)
+/\ humanOk = (n1 :> FALSE @@ n2 :> FALSE)
+/\ reserved = (n1 :> FALSE @@ n2 :> FALSE)
+/\ startedWhilePaused = (n1 :> FALSE @@ n2 :> FALSE)
+/\ runtime = FALSE
+/\ timer = FALSE
+/\ dispatching = {}
+/\ budget = 1
+
+State 2: <SubmitPlan line 38, col 3 to line 41, col 86 of module NodeLifecycle>
+/\ failures = (n1 :> 0 @@ n2 :> 0)
+/\ approved = 0
+/\ ns = (n1 :> "draft" @@ n2 :> "draft")
+/\ corrections = (n1 :> 0 @@ n2 :> 0)
+/\ view = (n1 :> "none" @@ n2 :> "none")
+/\ pstatus = "awaiting"
+/\ passed = (n1 :> FALSE @@ n2 :> FALSE)
+/\ humanOk = (n1 :> FALSE @@ n2 :> FALSE)
+/\ reserved = (n1 :> FALSE @@ n2 :> FALSE)
+/\ startedWhilePaused = (n1 :> FALSE @@ n2 :> FALSE)
+/\ runtime = FALSE
+/\ timer = FALSE
+/\ dispatching = {}
+/\ budget = 1
+
+State 3: <ApprovePlan line 54, col 3 to line 59, col 73 of module NodeLifecycle>
+/\ failures = (n1 :> 0 @@ n2 :> 0)
+/\ approved = 1
+/\ ns = (n1 :> "ready" @@ n2 :> "ready")
+/\ corrections = (n1 :> 0 @@ n2 :> 0)
+/\ view = (n1 :> "none" @@ n2 :> "none")
+/\ pstatus = "running"
+/\ passed = (n1 :> FALSE @@ n2 :> FALSE)
+/\ humanOk = (n1 :> FALSE @@ n2 :> FALSE)
+/\ reserved = (n1 :> FALSE @@ n2 :> FALSE)
+/\ startedWhilePaused = (n1 :> FALSE @@ n2 :> FALSE)
+/\ runtime = FALSE
+/\ timer = FALSE
+/\ dispatching = {}
+/\ budget = 1
+
+State 4: <StartEngine line 69, col 3 to line 75, col 73 of module NodeLifecycle>
+/\ failures = (n1 :> 0 @@ n2 :> 0)
+/\ approved = 1
+/\ ns = (n1 :> "ready" @@ n2 :> "ready")
+/\ corrections = (n1 :> 0 @@ n2 :> 0)
+/\ view = (n1 :> "none" @@ n2 :> "none")
+/\ pstatus = "running"
+/\ passed = (n1 :> FALSE @@ n2 :> FALSE)
+/\ humanOk = (n1 :> FALSE @@ n2 :> FALSE)
+/\ reserved = (n1 :> FALSE @@ n2 :> FALSE)
+/\ startedWhilePaused = (n1 :> FALSE @@ n2 :> FALSE)
+/\ runtime = TRUE
+/\ timer = TRUE
+/\ dispatching = {}
+/\ budget = 1
+
+State 5: <Schedule(n1) line 114, col 3 to line 124, col 63 of module NodeLifecycle>
+/\ failures = (n1 :> 0 @@ n2 :> 0)
+/\ approved = 1
+/\ ns = (n1 :> "queued" @@ n2 :> "ready")
+/\ corrections = (n1 :> 0 @@ n2 :> 0)
+/\ view = (n1 :> "none" @@ n2 :> "none")
+/\ pstatus = "running"
+/\ passed = (n1 :> FALSE @@ n2 :> FALSE)
+/\ humanOk = (n1 :> FALSE @@ n2 :> FALSE)
+/\ reserved = (n1 :> FALSE @@ n2 :> FALSE)
+/\ startedWhilePaused = (n1 :> FALSE @@ n2 :> FALSE)
+/\ runtime = TRUE
+/\ timer = TRUE
+/\ dispatching = {n1}
+/\ budget = 1
+
+State 6: <SubmitRevision line 47, col 3 to line 51, col 73 of module NodeLifecycle>
+/\ failures = (n1 :> 0 @@ n2 :> 0)
+/\ approved = 0
+/\ ns = (n1 :> "queued" @@ n2 :> "ready")
+/\ corrections = (n1 :> 0 @@ n2 :> 0)
+/\ view = (n1 :> "none" @@ n2 :> "none")
+/\ pstatus = "awaiting"
+/\ passed = (n1 :> FALSE @@ n2 :> FALSE)
+/\ humanOk = (n1 :> FALSE @@ n2 :> FALSE)
+/\ reserved = (n1 :> FALSE @@ n2 :> FALSE)
+/\ startedWhilePaused = (n1 :> FALSE @@ n2 :> FALSE)
+/\ runtime = TRUE
+/\ timer = TRUE
+/\ dispatching = {n1}
+/\ budget = 1
+
+62 states generated, 26 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 7.
+Finished in 00s at (2026-12-06 00:46:39)
+Trace exploration spec path: ./NodeLifecycle_TTrace_1796489199.tla

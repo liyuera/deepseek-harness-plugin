@@ -7,11 +7,13 @@
 .orch-main{
   --orch-bg:var(--dsw-alias-bg-base,#ffffff);
   --orch-surface:var(--dsw-alias-bg-layer-1,#ffffff);
+  /* 弹窗/提示卡底色：沿用图层 1（浅色=白、深色=深灰），不能再写死 #fff。 */
+  --orch-card:var(--dsw-alias-bg-layer-1,#ffffff);
   --orch-border:var(--dsw-alias-border-l1,#e7e7e2);
   --orch-border-strong:var(--dsw-alias-border-l2,#d5d5cf);
   --orch-text:var(--dsw-alias-label-primary,#1f1f1f);
   --orch-text-2:var(--dsw-alias-label-secondary,#5f6368);
-  --orch-text-3:color-mix(in srgb,var(--dsw-alias-label-secondary,#5f6368) 62%,transparent);
+  --orch-text-3:var(--dsw-alias-label-tertiary,color-mix(in srgb,var(--dsw-alias-label-secondary,#5f6368) 62%,transparent));
   --orch-accent:var(--dsw-alias-brand-primary,#4d6bfe);
   --orch-accent-soft:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 12%,transparent);
   --orch-green:var(--dsw-alias-state-success-primary,#1f9d55);
@@ -52,13 +54,130 @@
 .orch-chip-green{background:#e9f7ef;color:#1f9d55}
 .orch-chip-amber{background:#fdf3e2;color:#8a4f08}
 .orch-chip-red{background:#fdecec;color:#d64545}
-[data-theme="dark"] .orch-chip-green{background:#1c2c24;color:#59c98a}
-[data-theme="dark"] .orch-chip-amber{background:#2e2519;color:#f0b873}
-[data-theme="dark"] .orch-chip-red{background:#2f1e1e;color:#ef7d7d}
-.orch-empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
-  padding:96px 24px 48px;text-align:center;font-size:12.5px;line-height:1.7;color:var(--orch-text-2)}
-.orch-empty strong{font-size:13px;font-weight:600;color:var(--orch-text)}
-.orch-empty .orch-btn{margin-top:4px}
+/* DSH 实际深色标记是 body[data-ds-dark-theme]（见 110-theme 的 detectHostTheme），
+   data-theme 只覆盖画布 shadow 宿主；两个都认，避免深色下状态 chip 仍是浅色底。 */
+[data-theme="dark"] .orch-chip-green,
+body[data-ds-dark-theme] .orch-chip-green{background:#1c2c24;color:#59c98a}
+[data-theme="dark"] .orch-chip-amber,
+body[data-ds-dark-theme] .orch-chip-amber{background:#2e2519;color:#f0b873}
+[data-theme="dark"] .orch-chip-red,
+body[data-ds-dark-theme] .orch-chip-red{background:#2f1e1e;color:#ef7d7d}
+/* 新项目落地页：几何与 token 直接对齐 DSH 新会话页（HeroShell + InputBar）：
+   headline 26/32 wt500 + 34px mark；卡片 max-width 952、radius 28、elevation-soft、
+   padding-top 8；输入 14/24、min-height 52；底栏 + 28 / send 34（info fill，disabled 0.4）。
+   按需求不含 workspace/preset 选择、工作树、权限与模型选择。 */
+.orch-landing{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center;
+  padding:24px;overflow:auto}
+.orch-landing-inner{width:min(984px,100%);margin:auto;display:flex;flex-direction:column;gap:32px;
+  padding-bottom:32px}
+.orch-brand{display:flex;flex-wrap:wrap;column-gap:10px;row-gap:12px;align-items:center;justify-content:center;
+  min-width:0;font-size:26px;line-height:32px;font-weight:500;
+  color:var(--dsw-alias-label-primary,var(--orch-text))}
+.orch-brand-mark{display:block;flex:none;overflow:visible;color:var(--dsw-alias-label-primary,var(--orch-text))}
+.orch-brand-title-group{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;
+  column-gap:7px;row-gap:4px;min-width:0}
+.orch-brand-name{margin:0;font-size:26px;line-height:32px;font-weight:500;
+  color:var(--dsw-alias-label-primary,var(--orch-text));white-space:nowrap}
+.orch-brand-version{align-self:flex-start;margin-top:2px;padding:1px 7px 0;
+  border:.5px solid var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));
+  border-radius:999px;background:var(--dsw-alias-state-business-tertiary,#e8efff);
+  color:var(--dsw-alias-label-primary-bluish,#123);
+  font-family:var(--ds-font-family-code,'SF Mono',ui-monospace,Menlo,monospace);
+  font-size:12px;line-height:18px;font-weight:500;white-space:nowrap}
+.orch-composer{box-sizing:border-box;position:relative;display:flex;flex-direction:column;gap:12px;
+  width:100%;max-width:952px;margin:0 auto;padding-top:8px;border:0;min-width:0;
+  --dsw-elevation-stroke-color:var(--dsw-alias-border-l2,var(--orch-border));
+  border-radius:var(--dsw-radius-panel,28px);
+  background:var(--dsw-specific-input-major,var(--orch-surface));
+  box-shadow:var(--dsw-elevation-soft,0 0 0 .5px var(--orch-border),0 4px 16px rgba(16,24,40,.03),0 0 24px rgba(16,24,40,.03));
+  font-size:var(--dsh-content-font-size,14px);
+  line-height:calc(24px + var(--dsh-content-font-delta,0px))}
+.orch-composer textarea{box-sizing:border-box;width:100%;min-height:52px;max-height:336px;resize:none;
+  border:0;outline:none;background:transparent;padding:4px 8px 0 14px;
+  color:var(--dsw-alias-label-primary,var(--orch-text));
+  font:inherit;font-size:inherit;line-height:inherit;
+  caret-color:var(--dsw-alias-state-business-primary,var(--orch-accent));
+  white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}
+.orch-composer textarea::placeholder{color:var(--dsw-alias-label-caption,var(--orch-text-3));opacity:1}
+.orch-composer textarea:disabled{opacity:.6}
+.orch-composer-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;
+  gap:12px;padding:2px 8px 6px;min-width:0}
+.orch-composer-tools{display:flex;align-items:center;gap:12px;min-width:0;flex:1 1 auto}
+.orch-composer-hint{min-width:0;font-size:13px;line-height:20px;font-weight:500;
+  color:var(--dsw-alias-label-secondary,var(--orch-text-2));
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.orch-attach{display:grid;place-items:center;flex:none;width:28px;height:28px;padding:0;
+  border:0;border-radius:999px;background:var(--dsw-specific-selector,color-mix(in srgb,var(--orch-text) 8%,transparent));
+  color:var(--dsw-alias-label-primary,var(--orch-text));cursor:pointer;transition:background-color .1s ease}
+.orch-attach:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover-solid,color-mix(in srgb,var(--orch-text) 14%,transparent))}
+.orch-attach:disabled{opacity:.5;cursor:default}
+.orch-attach:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,var(--orch-accent));outline-offset:2px}
+.orch-send{display:grid;place-items:center;flex:none;width:34px;height:34px;padding:0;border:0;
+  border-radius:999px;background:var(--dsw-alias-button-info-fill,#3964fe);
+  color:var(--dsw-alias-label-on-color,#fff);cursor:pointer;transform:translateY(-2px);
+  transition:background-color .1s ease}
+.orch-send:hover:not(:disabled){background:var(--dsw-alias-button-info-hover,#2f56e8)}
+.orch-send:disabled{opacity:.4;cursor:default}
+.orch-send:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,var(--orch-accent));outline-offset:2px}
+.orch-send-spin{width:14px;height:14px;border-radius:50%;
+  border:2px solid var(--dsw-alias-label-on-color,#fff);border-top-color:transparent;
+  animation:orch-spin .8s linear infinite}
+.orch-composer.is-dropping{box-shadow:inset 0 0 0 1.5px var(--dsw-alias-state-business-primary,#3964fe),
+  var(--dsw-elevation-soft,0 0 0 .5px var(--orch-border))}
+.orch-file-input{display:none}
+.orch-attachments{display:flex;align-items:stretch;gap:10px;min-width:0;
+  padding:2px 10px 0;margin-bottom:-6px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.orch-attachments::-webkit-scrollbar{display:none}
+.orch-attachment{position:relative;flex:none}
+.orch-attachment-image{width:64px;height:64px}
+.orch-attachment-thumb{display:block;width:64px;height:64px;object-fit:cover;
+  border:.5px solid var(--dsw-alias-border-l2-darkmode-thin,rgba(0,0,0,.1));
+  border-radius:var(--dsw-radius-xl,20px);
+  background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04))}
+.orch-attachment-file{display:inline-flex;align-items:center;gap:10px;width:240px;height:64px;
+  padding:0 12px;box-sizing:border-box;text-align:left;
+  border:.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));
+  border-radius:var(--dsw-radius-lg,16px);
+  background:var(--dsw-specific-input-major,transparent)}
+.orch-attachment-fileicon{display:inline-flex;flex:none;align-items:center;justify-content:center;
+  width:28px;height:28px;color:var(--dsw-alias-label-secondary,var(--orch-text-2))}
+.orch-attachment-meta{display:flex;flex:1;flex-direction:column;min-width:0;padding:8px 0}
+.orch-attachment-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+  color:var(--dsw-alias-label-primary,var(--orch-text));font-size:14px;font-weight:500;line-height:22px}
+.orch-attachment-size{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+  color:var(--dsw-alias-label-tertiary,var(--orch-text-3));font-size:12px;line-height:15px}
+.orch-attachment-remove{position:absolute;top:4px;right:4px;z-index:1;display:grid;place-items:center;
+  width:18px;height:18px;padding:0;border:0;border-radius:50%;
+  background:var(--dsw-alias-button-contrast-fill,var(--orch-text-2));
+  color:var(--dsw-alias-label-primary-inverted,#fff);cursor:pointer;
+  opacity:0;transition:opacity .2s ease-in-out}
+.orch-attachment-file .orch-attachment-remove{top:6px;right:6px}
+.orch-attachment:hover .orch-attachment-remove,
+.orch-attachment-remove:focus-visible{opacity:1}
+@media (hover:none),(pointer:coarse){.orch-attachment-remove{opacity:1}}
+.orch-attachment-file:hover .orch-attachment-name{padding-right:18px}
+.orch-attachment-reading{display:inline-flex;align-items:center;gap:8px;flex:none;
+  font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,var(--orch-text-3))}
+.orch-spinner-sm{width:16px;height:16px;border-width:2px}
+@media (max-width:720px){
+  .orch-landing{padding:16px}
+  .orch-landing-inner{width:100%;gap:24px}
+  .orch-composer-hint{white-space:normal}
+}
+.orch-landing-state{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;
+  font-size:12.5px;line-height:1.7;color:var(--orch-text-2)}
+.orch-landing-state strong{font-size:13px;font-weight:600;color:var(--orch-text)}
+.orch-spinner{width:20px;height:20px;border-radius:50%;flex:none;
+  border:2px solid color-mix(in srgb,var(--orch-accent) 22%,transparent);border-top-color:var(--orch-accent);
+  animation:orch-spin .8s linear infinite}
+@keyframes orch-spin{to{transform:rotate(360deg)}}
+@media (max-width:720px){
+  .orch-landing{padding:24px 16px 48px}
+  .orch-brand-name{font-size:27px}
+  .orch-brand-mark{width:38px;height:38px}
+  .orch-composer-hint{white-space:normal}
+}
+@media (prefers-reduced-motion:reduce){.orch-spinner,.orch-send-spin{animation:none}}
 .orch-panel{position:absolute;right:16px;top:70px;bottom:16px;width:404px;z-index:40;
   display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;
   background:var(--orch-surface);border:1px solid var(--orch-border);border-radius:14px;
@@ -82,13 +201,17 @@
 .orch-cptab:disabled{cursor:not-allowed}
 .orch-cp-chat{flex:1;min-height:0;display:flex;overflow:hidden;background:var(--orch-surface)}
 .orch-native-chat{display:flex;width:100%;height:100%;min-width:0;min-height:0}
-.orch-cp-body{flex:1;min-height:0;overflow:auto;padding:12px}
-.orch-cp-body::-webkit-scrollbar{width:8px}
+.orch-cp-body{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overflow-x:clip;padding:12px}
+.orch-cp-body::-webkit-scrollbar{width:8px;height:0}
 .orch-cp-body::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--dsw-alias-label-primary,#1f1f1f) 14%,transparent);border-radius:8px}
 .orch-cp-placeholder{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
   gap:6px;padding:18px;text-align:center;font-size:12px;line-height:1.65;color:var(--orch-text-2);overflow-wrap:anywhere}
 .orch-cp-placeholder strong{font-size:12.5px;font-weight:600;color:var(--orch-text)}
-.orch-detail{display:flex;flex-direction:column;gap:14px}
+.orch-detail{display:flex;flex-direction:column;gap:14px;min-width:0;max-width:100%;overflow-wrap:anywhere}
+/* 用户 2026-12-07：详情内容一律不得超出面板。长命令/路径在任意位置断行，
+   并且所有后代都允许收缩（flex/grid 默认 min-width:auto 会被最长单词顶住，
+   只把外层设成 overflow-x:hidden 会裁掉文字）。 */
+.orch-detail *{min-width:0;max-width:100%}
 .orch-detail .orch-sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}
 .orch-subh{font-size:10.5px;font-weight:650;color:var(--orch-text-3);letter-spacing:.04em}
 .orch-dep{display:flex;flex-direction:column;gap:6px}
@@ -105,11 +228,52 @@
 .orch-check .b[data-orch-check="unverified"]{color:var(--orch-text-3)}
 .orch-dsec{display:flex;flex-direction:column;gap:6px}
 .orch-dsec-h{font-size:10.5px;font-weight:650;color:var(--orch-text-3);letter-spacing:.06em;text-transform:uppercase}
-.orch-kv{display:grid;grid-template-columns:70px 1fr;gap:6px;font-size:11.5px;line-height:1.6}
+/* 第三层验收：任务历史 / 验收子节点核对项与文档 */
+.orch-acc-list{display:flex;flex-direction:column;gap:4px}
+.orch-acc-row{display:grid;grid-template-columns:64px 82px minmax(0,1fr);gap:6px;align-items:baseline;
+  width:100%;font:inherit;font-size:10.5px;line-height:16px;text-align:left;padding:4px 7px;border-radius:6px;
+  border:1px solid transparent;background:var(--orch-slate-soft);color:var(--orch-text-2);cursor:pointer}
+.orch-acc-row:hover{background:var(--orch-accent-soft);color:var(--orch-accent)}
+.orch-acc-row:focus-visible{outline:2px solid color-mix(in srgb,var(--orch-accent) 45%,transparent);outline-offset:1px}
+.orch-acc-row-round{font-weight:650;color:var(--orch-text);font-variant-numeric:tabular-nums;white-space:nowrap}
+.orch-acc-row-status{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.orch-acc-row-doc{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9.5px}
+/* 用户 2026-12-07：核对项从三列表格改成卡片。
+   404 面板里 table-layout:auto 会按「核对项全文」的最大内容宽度分配列宽：
+   长命令（一次几百字符、没有空格）把整表撑到 400px 以上横向溢出，
+   ID / 结果两列只剩一个字符宽，变成竖排。卡片是一列布局，宽度始终等于面板。 */
+.orch-acc-checks{display:flex;flex-direction:column;gap:6px}
+.orch-acc-check{display:flex;flex-direction:column;gap:4px;min-width:0;padding:7px 9px;
+  border:1px solid var(--orch-border);border-radius:8px;
+  background:color-mix(in srgb,var(--orch-text) 2%,var(--orch-surface))}
+.orch-acc-check-head{display:flex;align-items:center;gap:6px;min-width:0}
+.orch-acc-check-mark{flex:none;font-size:10.5px;font-weight:700;line-height:15px}
+.orch-acc-check[data-tone="pass"] .orch-acc-check-mark{color:var(--orch-green)}
+.orch-acc-check[data-tone="fail"] .orch-acc-check-mark{color:var(--orch-red)}
+.orch-acc-check[data-tone="pending"] .orch-acc-check-mark{color:var(--orch-text-3)}
+.orch-acc-check-id{flex:0 1 auto;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9.5px;
+  line-height:15px;color:var(--orch-text-3);background:var(--orch-slate-soft);padding:1px 5px;border-radius:4px;
+  overflow-wrap:anywhere}
+.orch-acc-check-verdict{flex:none;margin-left:auto;font-size:10px;font-weight:600;line-height:15px;color:var(--orch-text-3)}
+.orch-acc-check[data-tone="pass"] .orch-acc-check-verdict{color:var(--orch-green)}
+.orch-acc-check[data-tone="fail"] .orch-acc-check-verdict{color:var(--orch-red)}
+.orch-acc-check-text{min-width:0;max-width:100%;font-size:11px;line-height:1.65;color:var(--orch-text-2);overflow-wrap:anywhere;word-break:break-word}
+.orch-acc-check-note{min-width:0;max-width:100%;font-size:10.5px;line-height:1.6;color:var(--orch-text-3);
+  padding-left:7px;border-left:2px solid var(--orch-border);overflow-wrap:anywhere;word-break:break-word}
+.orch-acc-doc-wrap{display:flex;flex-direction:column;gap:8px}
+.orch-acc-doc{max-width:100%;max-height:280px;overflow:auto;margin:0;padding:8px 10px;border:1px solid var(--orch-border);border-radius:8px;
+  background:var(--orch-surface);color:var(--orch-text-2);font-size:10.5px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere;
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.orch-acc-shots{display:flex;flex-direction:column;gap:6px}
+.orch-acc-shots img{display:block;max-width:100%;height:auto;border:1px solid var(--orch-border);border-radius:8px;background:var(--orch-surface)}
+.orch-kv{display:grid;grid-template-columns:70px minmax(0,1fr);min-width:0;max-width:100%;gap:6px;font-size:11.5px;line-height:1.6}
 .orch-kv .k{color:var(--orch-text-3)}
 .orch-kv .v{min-width:0;color:var(--orch-text-2);word-break:break-word}
-.orch-check{display:flex;gap:6px;font-size:11.5px;line-height:1.6;color:var(--orch-text-2)}
+.orch-check{display:flex;gap:6px;min-width:0;font-size:11.5px;line-height:1.6;color:var(--orch-text-2)}
 .orch-check .b{flex:none;color:var(--orch-green)}
+/* 验收标准里的核对命令可能是一次几百字符、没有空格的 token；
+   文本必须能作为 flex item 收缩并任意断行，否则整行会撑出面板横向滚动条。 */
+.orch-check-text{min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
 .orch-scopelist{display:flex;flex-direction:column;gap:3px}
 .orch-scopelist code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;width:fit-content;max-width:100%;
   overflow-wrap:anywhere;background:var(--orch-slate-soft);padding:2px 6px;border-radius:5px;color:var(--orch-text-2)}
@@ -141,7 +305,7 @@
 .orch-attempt-summary{font-size:11.5px;line-height:1.62;color:var(--orch-text-2);overflow-wrap:anywhere;
   white-space:pre-wrap;background:var(--orch-slate-soft);border-radius:7px;padding:6px 8px}
 .orch-attempts-count{font-size:10.5px;color:var(--orch-text-3);text-align:right}
-.orch-note{font-size:11.5px;line-height:1.6;color:var(--orch-text-2)}
+.orch-note{min-width:0;max-width:100%;font-size:11.5px;line-height:1.6;color:var(--orch-text-2);overflow-wrap:anywhere}
 /* === 语义按钮（P2.15 统一规范） ===
    删除/驳回/批准等带语义色的按钮：常态「镂空」= 透明底 + 同色描边 + 同色文字；
    hover = 填充同色 + 白字 + 轻投影；active 压深；focus-visible 同色 ring；disabled 降不透明度。
@@ -253,6 +417,10 @@
 @media (prefers-reduced-motion:reduce){.orch-panel{transition:none}.orch-toast{animation:none}.orch-modal,.orch-modal-backdrop{animation:none}}
 /* ── P2.5 全局项目总览 / 顶栏 ───────────────────────────────────────── */
 .orch-head{flex:none;height:46px;display:flex;align-items:center;gap:12px;padding:0 16px;
+  /* 侧栏收起时 DSH 会在主面板左上角浮出展开按钮（frame .leadingSeat）。
+     头部是 z-index 55 的实心底，会盖住它导致「收起后再也点不开」；
+     按宿主契约让出 --dsh-frame-leading-clearance（未收起时为 0）。 */
+  margin-left:var(--dsh-frame-leading-clearance,0px);
   border-bottom:1px solid var(--orch-border);background:var(--orch-surface);z-index:55}
 .orch-head-back{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border-radius:7px;
   border:1px solid var(--orch-border);background:var(--orch-bg);color:var(--orch-text-2);
@@ -349,6 +517,30 @@
 .orch-modal-backdrop{animation:orch-backdrop-in .14s ease-out}
 .orch-modal .orch-create{background:transparent;border:0;box-shadow:none;padding:0}
 .orch-modal .orch-create-title{font-size:15px}
+/* 面板内文件预览：面板模式下宿主的右侧栏没有在屏会话，聊天里的文件链接落到这里。 */
+.orch-file-modal{width:min(920px,100%);height:min(78vh,760px);max-height:100%;display:flex;flex-direction:column;
+  padding:0;overflow:hidden}
+.orch-file-head{display:flex;align-items:center;gap:10px;padding:11px 14px;border-bottom:1px solid var(--orch-border);min-width:0}
+.orch-file-title{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
+.orch-file-title strong{font-size:13px;font-weight:650;line-height:18px;color:var(--orch-text);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.orch-file-path{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;line-height:15px;
+  color:var(--orch-text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.orch-file-meta{flex:none;font-size:10.5px;color:var(--orch-text-3);white-space:nowrap;font-variant-numeric:tabular-nums}
+.orch-file-body{flex:1 1 auto;min-height:0;overflow:auto;background:var(--orch-surface)}
+.orch-file-placeholder{display:flex;align-items:center;justify-content:center;height:100%;padding:24px;
+  color:var(--orch-text-3);font-size:12px;line-height:18px;text-align:center;white-space:pre-wrap;word-break:break-word}
+.orch-file-placeholder[data-tone="danger"]{color:var(--orch-red)}
+.orch-file-image{display:block;max-width:100%;margin:0 auto;padding:14px}
+.orch-file-code{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:18px}
+.orch-file-line{display:flex;gap:10px;padding:0 12px;min-width:0}
+.orch-file-line[data-target="true"]{background:var(--orch-amber-soft)}
+.orch-file-line .ln{flex:none;min-width:40px;text-align:right;color:var(--orch-text-3);user-select:none;
+  font-variant-numeric:tabular-nums}
+.orch-file-line .lc{flex:1 1 auto;min-width:0;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;
+  color:var(--orch-text)}
+.orch-file-note{padding:6px 14px;border-top:1px solid var(--orch-border);font-size:10.5px;line-height:16px;
+  color:var(--orch-text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .orch-hub::-webkit-scrollbar{width:9px}
 .orch-hub::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--orch-text) 16%,transparent);border-radius:9px}
 .orch-hub-lead{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;flex-wrap:wrap}
@@ -356,23 +548,13 @@
 .orch-hub-lead-text p{margin:3px 0 0;font-size:12px;line-height:18px;color:var(--orch-text-2)}
 .orch-hub-actions{display:flex;align-items:center;gap:8px}
 .orch-empty-actions{display:flex;align-items:center;gap:8px;margin-top:5px}
-/* P2.5 闭环：新项目空态 → 在项目 workspace 发起规划会话 */
-.orch-plan-draft{position:absolute;inset:0;z-index:80;display:flex;align-items:center;justify-content:center;
-  padding:24px;background:color-mix(in srgb,var(--orch-bg) 58%,transparent);backdrop-filter:blur(2px)}
-.orch-plan-card{width:min(560px,100%);max-height:100%;overflow:auto;display:flex;flex-direction:column;gap:12px;
-  padding:18px;border:1px solid var(--orch-border);border-radius:14px;background:var(--orch-surface);
-  box-shadow:0 24px 64px rgba(16,24,40,.22)}
-.orch-plan-title{font-size:15px;font-weight:680;line-height:22px;color:var(--orch-text)}
-.orch-plan-project{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:8px;
-  background:var(--orch-bg);border:1px solid var(--orch-border)}
-.orch-plan-project strong{font-size:12px;color:var(--orch-text)}
-.orch-plan-project code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;color:var(--orch-text-3);overflow-wrap:anywhere}
-.orch-plan-card textarea{min-height:112px;resize:vertical;border:1px solid var(--orch-border);border-radius:8px;
-  background:var(--orch-bg);color:var(--orch-text);font:inherit;font-size:12px;line-height:1.6;padding:8px 9px;outline:none}
-.orch-plan-card textarea:focus{border-color:var(--orch-accent)}
-.orch-plan-actions{display:flex;align-items:center;gap:8px;justify-content:flex-end}
-.orch-btn-primary{background:var(--orch-accent);border-color:var(--orch-accent);color:#fff}
-.orch-btn-primary:hover{filter:brightness(1.04);color:#fff;border-color:var(--orch-accent)}
+.orch-btn-primary{background:var(--orch-accent);border-color:var(--orch-accent);
+  /* 深色主题 brand-primary 是近白色，按钮文字必须用主题的反色 token，不能写死 #fff。 */
+  color:var(--dsw-alias-label-primary-foreground,#fff)}
+.orch-btn-primary:hover{filter:brightness(1.04);color:var(--dsw-alias-label-primary-foreground,#fff);border-color:var(--orch-accent)}
+/* 禁用态用主题 dimmed 底 + 次级文字，避免深色下「白底白字」/浅色下灰到看不清。 */
+.orch-btn-primary:disabled{opacity:1;background:var(--dsw-alias-button-primary-dimmed,var(--orch-border));
+  border-color:transparent;color:var(--orch-text-2);filter:none}
 .orch-create{display:flex;flex-direction:column;gap:12px;padding:16px;border:1px solid var(--orch-border);
   border-radius:12px;background:var(--orch-surface);box-shadow:0 6px 20px rgba(16,24,40,.05);max-width:620px}
 .orch-create-title{font-size:13px;font-weight:650;color:var(--orch-text)}
@@ -427,7 +609,8 @@
 .orch-project-stats b{font-size:13px;font-weight:650;color:var(--orch-text-2);font-variant-numeric:tabular-nums;margin-right:3px}
 .orch-project-stats .is-alert b{color:var(--orch-amber)}
 .orch-project-progress{display:flex;align-items:center;gap:8px;font-size:10.5px;color:var(--orch-text-3)}
-.orch-project-progress .bar{flex:1;height:4px;border-radius:999px;background:rgba(255,255,255,.12);overflow:hidden}
+.orch-project-progress .bar{flex:1;height:4px;border-radius:999px;
+  background:color-mix(in srgb,var(--orch-text) 12%,transparent);overflow:hidden}
 .orch-project-progress .bar i{display:block;height:100%;background:var(--orch-green,#4caf7d);border-radius:999px}
 .orch-project-progress .pct{font-variant-numeric:tabular-nums;white-space:nowrap}
 .orch-project-progress .hint{opacity:.7}
@@ -473,6 +656,12 @@
           layoutService = scope.layout
           return () => { layoutService = null }
         }, 'orchestrator: layout service'))
+
+        // 面板模式的文件链接：宿主 `sidebarRight.openResource()` 在「主列被 main 面板占用」时
+        // 没有在屏会话，写路径必抛 `sidebarRight: no session surface is mounted`。这里包一层，
+        // 只把那一条错误转成面板内预览（见 100-panel.js 的 installFilePreviewBridge）。
+        ctx.inject(['sidebarRight'], (scope) => scope.effect(() => filePreviewBridge.install(scope.sidebarRight),
+          'orchestrator: sidebar file preview bridge'))
 
         // Task 7 i18n：`ctx.locale.register('orchestrator', { zh, en })`。locale 服务可能晚就绪，
         // 用 ctx.inject 等它；注册后 `t()` 走宿主 bind（fallback 链由宿主负责），未就绪时用内联

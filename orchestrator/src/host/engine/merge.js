@@ -42,7 +42,7 @@ export function hashFileOf(cwd, relativePath) {
  * @param {{notify: Function}} [deps.notifications]
  * @param {() => number} [deps.now]
  */
-export function createMergeService({ store, audit, notifications, effectLog, exceptions, now = Date.now } = {}) {
+export function createMergeService({ store, audit, notifications, effectLog, exceptions, acceptanceService, now = Date.now } = {}) {
   if (store === null || typeof store !== 'object' || typeof store.getProject !== 'function') {
     throw new TypeError('createMergeService({ store }) requires the opened store')
   }
@@ -422,6 +422,28 @@ export function createMergeService({ store, audit, notifications, effectLog, exc
         results.push({ mergeId: item.mergeId, nodeId: node.id, status: 'failed', code })
         continue
       }
+      // 第三层验收：第二层（合并后节点 checks + 集成 checks）通过、落 done 前先标 pending，
+      // 避免项目完成判定在验收子节点创建前收口。
+      const shouldOpenAcceptance = node.kind === 'task'
+        && node.system !== true
+        && typeof acceptanceService?.openForTask === 'function'
+      if (shouldOpenAcceptance) {
+        const current = store.getNode(projectId, node.id) ?? node
+        const marked = await store.putNode({
+          ...current,
+          acceptanceStatus: 'pending',
+          acceptanceReviewId: null,
+          acceptanceFeedback: null,
+        })
+        if (marked.ok !== true) {
+          await store.transition(projectId, node.id, { to: 'blocked', event: 'fail', reason: { code: 'acceptance-state-failed', message: marked.message ?? '任务验收状态写入失败' } })
+          await store.putMerge({ ...item, status: 'failed', integration: { code: 'acceptance-state-failed' }, finishedAt: timestamp() })
+          await notify({ projectId, nodeId: node.id, kind: 'node-blocked', dedupeKey: `blocked:${node.id}`, message: `节点「${node.name ?? node.id}」验收状态写入失败` })
+          await discard()
+          results.push({ mergeId: item.mergeId, nodeId: node.id, status: 'failed', code: 'acceptance-state-failed' })
+          continue
+        }
+      }
       const done = await store.transition(projectId, node.id, {
         to: 'done',
         event: 'pass',
@@ -463,10 +485,36 @@ export function createMergeService({ store, audit, notifications, effectLog, exc
         files: merged.files,
         deleted: merged.deleted,
       })
+      let acceptanceOpened = null
+      if (shouldOpenAcceptance) {
+        try {
+          acceptanceOpened = await acceptanceService.openForTask({
+            project,
+            task: store.getNode(projectId, node.id) ?? doneNode ?? node,
+            machine: {
+              attemptId: item.attemptId ?? null,
+              nodeVersion: doneNode?.version ?? node.version,
+              treeVersion: item.treeVersion ?? project.planVersion,
+              files: merged.files,
+              deleted: merged.deleted,
+              checks: checkResult.results,
+              integration: integrationResult.results,
+              layers: ['attempt', 'merge'],
+            },
+          })
+        } catch (error) {
+          acceptanceOpened = { ok: false, code: 'acceptance-open-failed', message: error instanceof Error ? error.message : String(error) }
+        }
+      }
       await store.putMerge({
         ...item,
         status: 'applied',
-        integration: { nodeChecks: checkResult.results.length, projectChecks: integrationList.length, driftedNodes: locked?.drifted ?? [] },
+        integration: {
+          nodeChecks: checkResult.results.length,
+          projectChecks: integrationList.length,
+          driftedNodes: locked?.drifted ?? [],
+          ...(acceptanceOpened === null ? {} : { acceptance: { ok: acceptanceOpened.ok === true, reviewId: acceptanceOpened.reviewId ?? null, round: acceptanceOpened.round ?? null, code: acceptanceOpened.code ?? null } }),
+        },
         finishedAt: timestamp(),
       })
       await recordEffect({

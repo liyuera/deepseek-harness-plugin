@@ -51,6 +51,9 @@ export const KIND_CONTRACT = Object.freeze({
   task: Object.freeze({
     label: '任务',
     sessionRole: '执行：干活、报进度、接收验收反馈',
+    // task 仍是叶子（children:null）：否则计划策略/完成量会把 task 当容器。
+    // 第三层验收的 review 子节点是引擎产物，由 `canContain` 的 task→review 特例放行，
+    // 计划节点因缺少 acceptanceOf 仍会被 domain.validateGraph 拒绝。
     children: null,
     defaultCapabilities: Object.freeze(['task.run', 'task.retry', 'session.restart', 'code.write', 'evidence.report']),
     grantableCapabilities: Object.freeze(['env.request', 'git.commit']),
@@ -185,6 +188,9 @@ export function isContainerKind(kind) {
  */
 export function canContain(parentKind, childKind) {
   if (!isOrchKind(parentKind) || !isOrchKind(childKind)) return false
+  // 第三层验收：任务完成后引擎在任务下挂 review 验收子节点。计划里的 task 仍是叶子
+  // （domain.validateGraph 要求子节点 acceptanceOf === 父 task.id，计划节点不带该字段）。
+  if (parentKind === 'task' && childKind === 'review') return true
   const children = KIND_CONTRACT[parentKind].children
   return children !== null && children.includes(childKind)
 }

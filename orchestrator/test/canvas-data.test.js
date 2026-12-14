@@ -210,13 +210,54 @@ test('adaptCanvasGraph normalizes the project and tolerates empty input', () => 
   })
   assert.deepEqual(graph.project, { id: 'p1', name: '会员中心 2.0', status: null, statusReason: null })
   assert.equal(graph.nodes.length, 1)
-  assert.deepEqual(graph.summary, { total: 1, leaves: 1, done: 0, running: 0, gates: 0 })
+  assert.deepEqual(graph.summary, { total: 1, leaves: 1, done: 0, running: 0, blocked: 0, gates: 0 })
 
-  assert.deepEqual(adaptCanvasGraph({}), { project: null, nodes: [], summary: { total: 0, leaves: 0, done: 0, running: 0, gates: 0 }, execution: null })
+  assert.deepEqual(adaptCanvasGraph({}), { project: null, nodes: [], summary: { total: 0, leaves: 0, done: 0, running: 0, blocked: 0, gates: 0 }, execution: null })
   assert.deepEqual(adaptCanvasGraph({ project: null, nodes: null, edges: null }).project, null)
   assert.deepEqual(adaptCanvasNodes({}), [])
   // 非对象 / 缺 id 的节点被丢弃，避免画布渲染出无 id 卡片。
   assert.deepEqual(adaptCanvasNodes({ nodes: [null, 42, { name: 'no id' }, hostNode({ id: '' })] }), [])
+})
+
+test('canvasProjectSummary：验收评审受阻的任务算「受阻」，不再冒充「运行中」', () => {
+  // 真机 2026-12-06「测试5：登陆页面」：任务都 done 了，验收评审子节点因越界判 blocked，
+  // 项目卡却还显示「4/6 完成 · 2 运行中」——用户看到的「全受阻」和卡片数据对不上。
+  const nodes = [
+    hostNode({ id: 'root', kind: 'project', status: 'blocked', order: 0 }),
+    // 验收评审 blocked：任务不算完成，也不算运行中，而是受阻。
+    hostNode({
+      id: 't-stuck', parentId: 'root', kind: 'task', status: 'done',
+      acceptanceStatus: 'pending', acceptanceRound: 1, order: 1,
+    }),
+    hostNode({
+      id: 'acc:t-stuck:1', parentId: 't-stuck', kind: 'review', status: 'blocked',
+      acceptanceOf: 't-stuck', acceptanceRound: 1, order: 0,
+    }),
+    // 验收评审还在跑：任务算运行中（有活）。
+    hostNode({
+      id: 't-live', parentId: 'root', kind: 'task', status: 'done',
+      acceptanceStatus: 'pending', acceptanceRound: 1, order: 2,
+    }),
+    hostNode({
+      id: 'acc:t-live:1', parentId: 't-live', kind: 'review', status: 'running',
+      acceptanceOf: 't-live', acceptanceRound: 1, order: 0,
+    }),
+    // 验收已通过：算完成。
+    hostNode({
+      id: 't-ok', parentId: 'root', kind: 'task', status: 'done',
+      acceptanceStatus: 'passed', order: 3,
+    }),
+    // 旧轮次受阻但最新一轮已通过：不能把任务重新算成受阻。
+    hostNode({
+      id: 'acc:t-ok:1', parentId: 't-ok', kind: 'review', status: 'blocked',
+      acceptanceOf: 't-ok', acceptanceRound: 1, order: 0,
+    }),
+  ]
+  const summary = canvasProjectSummary(adaptCanvasNodes({ nodes, edges: [] }))
+  assert.equal(summary.leaves, 3, '验收子节点不是交付叶子')
+  assert.equal(summary.done, 1, '只有验收通过的 t-ok 算完成')
+  assert.equal(summary.blocked, 1, '验收评审受阻的 t-stuck 算受阻')
+  assert.equal(summary.running, 1, '验收评审在跑的 t-live 算运行中')
 })
 
 test('canvasProjectSummary：已取消节点不算未完成叶子、也不算待审批', () => {
@@ -234,6 +275,7 @@ test('canvasProjectSummary：已取消节点不算未完成叶子、也不算待
 
 test('approvingGateIdOf：只有「审批中 + 整数版本」才换算成计划门禁 id', () => {
   assert.equal(approvingGateIdOf({ inFlight: true, planVersion: 3 }), 'sys:plan-approval-v3')
+  assert.equal(approvingGateIdOf({ inFlight: true, planVersion: 3, stage: 'final-review' }), 'sys:plan-final-review')
   assert.equal(approvingGateIdOf({ inFlight: true, planVersion: 0 }), 'sys:plan-approval-v0')
   assert.equal(approvingGateIdOf({ inFlight: false, planVersion: 3 }), null)
   assert.equal(approvingGateIdOf({ inFlight: true, planVersion: null }), null)

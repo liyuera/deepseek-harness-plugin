@@ -25,9 +25,11 @@ import { budgetLimits } from './engine/budget.js'
 
 export const PLAN_GATE_PREFIX = 'sys:plan-approval-v'
 /**
- * 高风险双人复核的「终审」门禁（P6-19）：与计划审批门并列的**兄弟节点**。
- * 第二名独立审批员不是藏在计划门里的匿名会话，而是一个看得见、点得开、有状态的节点。
+ * 终审门禁（P6-19/审批 v2）：与顶层审批节点并列的**兄弟节点**，全局一个、跨版本复用。
+ * 自动路径下审批通过后派发；人工最终裁决是唯一跳过终审的路径。
  */
+export const PLAN_FINAL_REVIEW_ID = 'sys:plan-final-review'
+/** 旧版按版本建的终审门禁前缀，只用于启动清理/兼容读取。 */
 export const PLAN_FINAL_REVIEW_PREFIX = 'sys:plan-final-review-v'
 
 const fail = (code, message, extra) => ({ ok: false, code, message, ...(extra === undefined ? {} : { extra }) })
@@ -123,7 +125,7 @@ export function createPlanService({ store } = {}) {
   }
 
   const planGateId = (version) => `${PLAN_GATE_PREFIX}${String(version)}`
-  const finalReviewGateId = (version) => `${PLAN_FINAL_REVIEW_PREFIX}${String(version)}`
+  const finalReviewGateId = () => PLAN_FINAL_REVIEW_ID
 
   // v2/S1：任务树视图（排除系统门禁）与树版本绑定辅助。
   const taskTree = (projectId) => taskTreeOf(store.listNodes(projectId), store.listEdges(projectId))
@@ -161,7 +163,8 @@ export function createPlanService({ store } = {}) {
     const isLeaf = (node) => !children.has(node.id)
     const leaves = nodes.filter(node => node.system !== true && isLeaf(node))
     const status = project?.status ?? 'planning'
-    const gate = nodes.find(node => typeof node.id === 'string' && node.id.startsWith(PLAN_GATE_PREFIX) && node.status !== 'cancelled') ?? null
+    // 只认顶层审批节点 `sys:plan-approval-v<N>`；子审批节点（-sub-）不是计划门禁本身。
+    const gate = nodes.find(node => typeof node.id === 'string' && /^sys:plan-approval-v\d+$/.test(node.id) && node.status !== 'cancelled') ?? null
     const checks = []
     for (const node of leaves) {
       for (const check of Array.isArray(node.checks) ? node.checks : []) {
@@ -288,42 +291,120 @@ export function createPlanService({ store } = {}) {
     }
   }
 
+  const subApprovalGateId = (version, index) => `${planGateId(version)}-sub-${String(index)}`
+
   /**
-   * 高风险双人复核开始：把第二名独立审批员落成**兄弟门禁节点**（与计划审批门同级）。
-   *
-   * 为什么不是匿名会话：复核要跑 1–3 分钟，用户需要看到「谁在终审、审到哪一步」，
-   * 事后还要能点开看它的推理。节点在终审开始时就写入（status running + 绑定审批员会话），
-   * 结论由 `finishFinalReview` 收尾。
-   *
-   * @param {{projectId: string, sessionId?: string, parentSessionId?: string, sandboxPinned?: boolean|null, reason?: string}} input
+   * 分片审批节点：真实子节点（system gate 挂在顶层审批节点下），一个分片一个会话。
+   * 重试时复用同一 id，重置为 running 并换新会话，避免重复节点。
    */
-  async function beginFinalReview({ projectId, sessionId, parentSessionId, sandboxPinned, reason } = {}) {
+  async function beginSubApproval({ projectId, expectedVersion, index, total, sessionId, parentSessionId, sandboxPinned, nodeIds = [] } = {}) {
     const project = store.getProject(projectId)
     if (project === undefined) return fail('unknown-project', '项目不存在')
     if (project.status !== 'awaiting-approval') return fail('not-awaiting-approval', '项目不在等待审批状态')
-    const version = Number.isInteger(project.planVersion) ? project.planVersion : 1
-    const gate = store.getNode(projectId, planGateId(version))
+    const expected = Number.isInteger(expectedVersion) ? expectedVersion : project.planVersion
+    if (expected !== project.planVersion) return fail('stale-plan', '计划版本已变化，请刷新后重新审批')
+    const gateId = planGateId(project.planVersion)
+    const gate = store.getNode(projectId, gateId)
     if (gate === undefined) return fail('unknown-gate', '审批门禁节点不存在')
-    const id = finalReviewGateId(version)
+    const chunkIndex = Number.isInteger(index) && index > 0 ? index : 1
+    const chunkTotal = Number.isInteger(total) && total > 0 ? total : 1
+    const id = subApprovalGateId(project.planVersion, chunkIndex)
     const existing = store.getNode(projectId, id)
-    const siblings = listPlanNodes(projectId).filter(node => node.parentId === gate.parentId)
-    const riskNote = typeof reason === 'string' && reason.trim() !== '' ? `风险：${reason.trim().slice(0, 160)}。` : ''
     const node = {
       id,
       projectId,
-      parentId: gate.parentId,
+      parentId: gateId,
       kind: 'gate',
       cat: null,
-      name: `计划终审 v${String(version)}`,
+      name: `计划审批 v${String(project.planVersion)} · 分片 ${String(chunkIndex)}/${String(chunkTotal)}`,
       status: 'running',
-      intent: `计划 v${String(version)} 被策略判为高风险，正由第二名独立审批员终审：通过则计划自动生效；驳回/不可用转人工。${riskNote}`,
+      intent: `审批计划 v${String(project.planVersion)} 的第 ${String(chunkIndex)}/${String(chunkTotal)} 片；覆盖节点：${nodeIds.slice(0, 40).map(String).join('、') || '（无）'}`,
       executor: 'agent',
-      acceptance: [`计划 v${String(version)} 通过第二名独立审批员复核`],
+      acceptance: [`分片 ${String(chunkIndex)}/${String(chunkTotal)} 审阅通过`],
       scope: [],
       readOnly: true,
       checks: [],
       targetNodeId: null,
-      waitFor: `终审计划 v${String(version)}（风险是否可接受）`,
+      waitFor: `分片 ${String(chunkIndex)}/${String(chunkTotal)} 审批中`,
+      estimateFiles: null,
+      pinnedVersion: null,
+      attempts: '',
+      stalled: false,
+      lastFail: '',
+      gate: 'none',
+      system: true,
+      collapsed: false,
+      order: chunkIndex,
+      chatSessionId: nonEmpty(sessionId) ? sessionId : null,
+      chatParentSessionId: nonEmpty(parentSessionId) ? parentSessionId : null,
+      chatSandboxPinned: typeof sandboxPinned === 'boolean' ? sandboxPinned : null,
+      createdAt: existing !== undefined && Number.isFinite(existing.createdAt) ? existing.createdAt : Date.now(),
+      updatedAt: Date.now(),
+    }
+    const written = await store.putNode(node)
+    if (written === null || typeof written !== 'object' || written.ok !== true) {
+      return fail('storage-failed', `分片审批节点写入失败：${written?.code ?? ''}`)
+    }
+    return { ok: true, node: written.node ?? node, nodeId: id }
+  }
+
+  /** 分片审批收尾：done 或 blocked + 理由。 */
+  async function finishSubApproval({ projectId, expectedVersion, index, approved, reason } = {}) {
+    const project = store.getProject(projectId)
+    if (project === undefined) return fail('unknown-project', '项目不存在')
+    const expected = Number.isInteger(expectedVersion) ? expectedVersion : project.planVersion
+    if (expected !== project.planVersion) return fail('stale-plan', '计划版本已变化，请刷新后重新审批')
+    const chunkIndex = Number.isInteger(index) && index > 0 ? index : 1
+    const node = store.getNode(projectId, subApprovalGateId(project.planVersion, chunkIndex))
+    if (node === undefined) return fail('unknown-gate', '分片审批节点不存在')
+    const note = typeof reason === 'string' ? reason.trim().slice(0, 400) : ''
+    const next = approved === true
+      ? { status: 'done', waitFor: '', lastFail: '' }
+      : { status: 'blocked', waitFor: '', lastFail: `分片驳回：${note === '' ? '未给出理由' : note}`.slice(0, 500) }
+    const written = await store.putNode({ ...node, ...next, updatedAt: Date.now() })
+    if (!written.ok) return fail('storage-failed', '分片审批收尾失败')
+    return { ok: true, node: written.node ?? { ...node, ...next } }
+  }
+
+  /**
+   * 终审派发：在自动审批通过后落一个**兄弟门禁节点**（全局一个，跨版本复用）。
+   *
+   * 为什么不是匿名会话：终审要跑 1–3 分钟，用户需要看到「谁在终审、审到哪一步」，
+   * 事后还要能点开看它的推理。节点在终审开始时就写入（status running + 绑定终审会话），
+   * 结论由 `finishFinalReview` 收尾。
+   *
+   * @param {{projectId: string, expectedVersion?: number, sessionId?: string, parentSessionId?: string, sandboxPinned?: boolean|null, reason?: string}} input
+   */
+  async function beginFinalReview({ projectId, expectedVersion, sessionId, parentSessionId, sandboxPinned, reason } = {}) {
+    const project = store.getProject(projectId)
+    if (project === undefined) return fail('unknown-project', '项目不存在')
+    if (project.status !== 'awaiting-final-review') return fail('not-awaiting-final-review', '项目不在等待终审状态')
+    const expected = Number.isInteger(expectedVersion) ? expectedVersion : project.planVersion
+    if (expected !== project.planVersion) return fail('stale-plan', '计划版本已变化，请刷新后重新审批')
+    const version = project.planVersion
+    const approvalGate = store.getNode(projectId, planGateId(version))
+    if (approvalGate === undefined) return fail('unknown-gate', '审批门禁节点不存在')
+    if (approvalGate.status !== 'done') return fail('approval-not-passed', '审批阶段尚未通过，不能派终审')
+    const id = finalReviewGateId()
+    const existing = store.getNode(projectId, id)
+    const siblings = listPlanNodes(projectId).filter(node => node.parentId === approvalGate.parentId && node.id !== id)
+    const note = typeof reason === 'string' && reason.trim() !== '' ? `审批意见：${reason.trim().slice(0, 160)}。` : ''
+    const node = {
+      id,
+      projectId,
+      parentId: approvalGate.parentId,
+      kind: 'gate',
+      cat: null,
+      name: '计划终审',
+      status: 'running',
+      intent: `计划 v${String(version)} 已通过审批，正由独立终审审批员复核：通过则计划生效；驳回则回到规划。${note}`,
+      executor: 'agent',
+      acceptance: [`计划 v${String(version)} 通过独立终审`],
+      scope: [],
+      readOnly: true,
+      checks: [],
+      targetNodeId: approvalGate.id,
+      waitFor: `终审计划 v${String(version)}（审批意见是否可执行）`,
       estimateFiles: null,
       pinnedVersion: null,
       attempts: '',
@@ -335,8 +416,8 @@ export function createPlanService({ store } = {}) {
       order: existing !== undefined && Number.isFinite(existing.order)
         ? existing.order
         : (siblings.length === 0 ? 0 : Math.max(...siblings.map(item => Number(item.order) || 0)) + 1),
-      chatSessionId: typeof sessionId === 'string' && sessionId !== '' ? sessionId : null,
-      chatParentSessionId: typeof parentSessionId === 'string' && parentSessionId !== '' ? parentSessionId : null,
+      chatSessionId: nonEmpty(sessionId) ? sessionId : null,
+      chatParentSessionId: nonEmpty(parentSessionId) ? parentSessionId : null,
       chatSandboxPinned: typeof sandboxPinned === 'boolean' ? sandboxPinned : null,
       createdAt: existing !== undefined && Number.isFinite(existing.createdAt) ? existing.createdAt : Date.now(),
       updatedAt: Date.now(),
@@ -348,26 +429,73 @@ export function createPlanService({ store } = {}) {
     return { ok: true, node: written.node ?? node, gateNodeId: id }
   }
 
-  /**
-   * 终审收尾：通过 → `done`；驳回/不可用 → `blocked` + 理由（人工在计划审批门上处理）。
-   *
-   * @param {{projectId: string, approved?: boolean, reason?: string}} input
-   */
-  async function finishFinalReview({ projectId, approved, reason } = {}) {
+  /** 终审收尾：不可用只阻塞；通过按自动/人工落库；驳回打回 planning。 */
+  async function finishFinalReview({ projectId, expectedVersion, approved, reason, sessionId, by = 'agent', unavailable = false } = {}) {
     const project = store.getProject(projectId)
     if (project === undefined) return fail('unknown-project', '项目不存在')
-    const version = Number.isInteger(project.planVersion) ? project.planVersion : 1
-    const existing = store.getNode(projectId, finalReviewGateId(version))
-    if (existing === undefined) return fail('unknown-gate', '终审门禁节点不存在')
+    if (project.status !== 'awaiting-final-review') return fail('not-awaiting-final-review', '项目不在等待终审状态')
+    const expected = Number.isInteger(expectedVersion) ? expectedVersion : project.planVersion
+    if (expected !== project.planVersion) return fail('stale-plan', '计划版本已变化，请刷新后重新审批')
+    const node = store.getNode(projectId, finalReviewGateId())
+    if (node === undefined) return fail('unknown-gate', '终审门禁节点不存在')
     const note = typeof reason === 'string' ? reason.trim().slice(0, 400) : ''
-    const next = approved === true
-      ? { status: 'done', waitFor: '', lastFail: '' }
-      : { status: 'blocked', lastFail: `终审未通过：${note === '' ? '未给出理由' : note}`.slice(0, 500) }
-    const written = await store.putNode({ ...existing, ...next, updatedAt: Date.now() })
-    if (written === null || typeof written !== 'object' || written.ok !== true) {
-      return fail('storage-failed', '终审门禁收尾失败')
+    if (unavailable === true) {
+      const written = await store.putNode({
+        ...node,
+        status: 'blocked',
+        waitFor: '',
+        lastFail: `终审审批不可用：${note === '' ? '未给出原因' : note}`.slice(0, 500),
+        updatedAt: Date.now(),
+      })
+      if (!written.ok) return fail('storage-failed', '终审门禁收尾失败')
+      return { ok: true, unavailable: true, node: written.node ?? node }
     }
-    return { ok: true, node: written.node ?? { ...existing, ...next } }
+    if (approved === true) {
+      const applied = by === 'user'
+        ? await approvePlanFinal({
+            projectId,
+            expectedVersion: project.planVersion,
+            by: 'user',
+            approverSessionId: nonEmpty(sessionId) ? sessionId : 'human',
+            finalReviewSessionId: nonEmpty(sessionId) ? sessionId : undefined,
+            note: note === '' ? '人工终审批准' : note,
+          })
+        : await finalizeApproval({
+            projectId,
+            expectedVersion: project.planVersion,
+            finalReviewSessionId: nonEmpty(sessionId) ? sessionId : undefined,
+            note: note === '' ? '终审通过' : note,
+          })
+      if (applied.ok !== true) {
+        await store.putNode({
+          ...node,
+          status: 'blocked',
+          waitFor: '',
+          lastFail: `终审通行失败：${String(applied.message ?? applied.code ?? '')}`.slice(0, 500),
+          updatedAt: Date.now(),
+        })
+        return applied
+      }
+      const written = await store.putNode({ ...node, status: 'done', waitFor: '', lastFail: '', updatedAt: Date.now() })
+      if (!written.ok) return fail('storage-failed', '终审门禁收尾失败')
+      return { ...applied, ok: true, finalReviewNode: written.node ?? { ...node, status: 'done' } }
+    }
+    const returned = await returnForRevision({
+      projectId,
+      expectedVersion: project.planVersion,
+      reason: note === '' ? '终审驳回（未给出理由）' : note,
+      finalReviewSessionId: nonEmpty(sessionId) ? sessionId : undefined,
+    })
+    if (returned.ok !== true) return returned
+    const written = await store.putNode({
+      ...node,
+      status: 'blocked',
+      waitFor: '',
+      lastFail: `终审驳回：${note === '' ? '未给出理由' : note}`.slice(0, 500),
+      updatedAt: Date.now(),
+    })
+    if (!written.ok) return fail('storage-failed', '终审门禁收尾失败')
+    return { ...returned, ok: true, finalReviewNode: written.node ?? { ...node, status: 'blocked' } }
   }
 
   async function submitPlan({ projectId, input } = {}) {
@@ -429,12 +557,37 @@ export function createPlanService({ store } = {}) {
       author: { kind: 'agent', id: project.plannerSessionId ?? 'planner' },
       now: Date.now(),
     })
-    // 旧审批门禁置 superseded；本次写入节点/边（merge：按 id upsert）。
+    // 上一版仍 pending 的变更集先关闭：新版本提交后它不再可能被审批/应用（S1 已知泄漏）。
+    for (const previous of store.listChangesets(projectId)) {
+      if (previous.status !== 'pending-approval') continue
+      const superseded = await store.putChangeset(markChangesetClosed(previous, {
+        status: 'superseded',
+        reason: `计划 v${String(planVersion)} 重新提交`,
+        now: Date.now(),
+      }))
+      if (superseded.ok !== true) return fail(superseded.code ?? 'storage-failed', '旧变更集关闭失败')
+    }
+    // 旧审批门禁及其子审批节点置 cancelled；本次写入节点/边（merge：按 id upsert）。
     for (const node of existingNodes) {
       if (typeof node.id === 'string' && node.id.startsWith(PLAN_GATE_PREFIX) && node.status !== 'cancelled') {
         const cancelled = await store.putNode({ ...node, status: 'cancelled', waitFor: '' })
         if (!cancelled.ok) return fail('storage-failed', `旧审批门禁取消失败：${cancelled.code ?? ''}`)
       }
+    }
+    // 终审节点跨版本复用：新版本提交后先归位，等审批通过再派。
+    const previousFinalReview = existingNodes.find(node => node.id === finalReviewGateId())
+    if (previousFinalReview !== undefined) {
+      const resetFinal = await store.putNode({
+        ...previousFinalReview,
+        status: 'awaiting-human',
+        waitFor: `等待计划 v${String(planVersion)} 审批通过`,
+        lastFail: '',
+        chatSessionId: null,
+        chatParentSessionId: null,
+        chatSandboxPinned: null,
+        updatedAt: Date.now(),
+      })
+      if (!resetFinal.ok) return fail('storage-failed', '终审门禁重置失败')
     }
     for (const node of normalizedPlanNodes) {
       const written = await store.putNode({ ...node, projectId })
@@ -489,7 +642,7 @@ export function createPlanService({ store } = {}) {
       cat: null,
       name: `计划审批 v${String(planVersion)}`,
       status: 'awaiting-human',
-      intent: `计划 v${String(planVersion)} 已通过校验，交给审批员子代理自动审：通过后 ${String(mergedSummary.firstWave.length)} 个首波节点进入 ready；审批员不可用/超时/判高风险时才转为人工审批。`,
+      intent: `计划 v${String(planVersion)} 已通过校验，交给审批员子代理自动审：通过后进入终审，终审通过才让 ${String(mergedSummary.firstWave.length)} 个首波节点进入 ready；审批员不可用或策略无法自动放行时由人工最终裁决。`,
       executor: 'agent',
       acceptance: [`计划 v${String(planVersion)} 已审阅并通过`],
       scope: [],
@@ -554,7 +707,22 @@ export function createPlanService({ store } = {}) {
     }
   }
 
-  async function approvePlan({ projectId, expectedVersion, note, by, approverSessionId, secondApproverSessionId } = {}) {
+  const approvalEscalationOf = (evaluation) => {
+    const softFailures = Array.isArray(evaluation?.policy?.rules)
+      ? evaluation.policy.rules.filter(item => item.severity === 'soft' && item.ok !== true)
+      : []
+    return {
+      riskClass: evaluation?.risk?.class ?? 'low',
+      riskOnly: softFailures.length === 1 && softFailures[0].id === 'P-08',
+      reasons: Array.isArray(evaluation?.reasons) ? evaluation.reasons : [],
+    }
+  }
+
+  /**
+   * 自动审批通过：只把顶层审批门置 done、项目进入 awaiting-final-review。
+   * 不写决策、不改 changeset/ready/running——那些要等终审通过。
+   */
+  async function passApproval({ projectId, expectedVersion, note, approverSessionId } = {}) {
     const project = store.getProject(projectId)
     if (project === undefined) return fail('unknown-project', '项目不存在')
     if (project.status !== 'awaiting-approval') return fail('not-awaiting-approval', '项目不在等待审批状态')
@@ -563,78 +731,120 @@ export function createPlanService({ store } = {}) {
     const gateId = planGateId(project.planVersion)
     const gate = store.getNode(projectId, gateId)
     if (gate === undefined) return fail('unknown-gate', '审批门禁节点不存在')
-    // v2/S1：审批前复核树版本——审批期间树被改动过（手工编辑/另一路变更集）则要求重新提交。
+    if (gate.status !== 'awaiting-human') return fail('gate-not-open', '审批门禁已结束，请刷新')
     const boundTreeVersion = store.getTreeVersion(projectId, project.planVersion)
     if (boundTreeVersion !== undefined) {
       const liveHash = treeHashOf(taskTree(projectId))
-      if (liveHash !== boundTreeVersion.hash) {
-        return fail('tree-changed', '计划树在审批期间发生变化，请重新提交计划后再审批')
+      if (liveHash !== boundTreeVersion.hash) return fail('tree-changed', '计划树在审批期间发生变化，请重新提交计划后再审批')
+    }
+    const author = { kind: 'agent', id: project.plannerSessionId ?? 'planner' }
+    const approverId = nonEmpty(approverSessionId) ? approverSessionId : 'plan-approver'
+    const evaluation = evaluatePolicy({
+      tree: taskTree(projectId),
+      requirements: typeof store.listRequirements === 'function' ? store.listRequirements(projectId) : [],
+      author,
+      approverId,
+      budget: { maxTokens: budgetLimits(project).tokens },
+    })
+    const escalation = approvalEscalationOf(evaluation)
+    if (evaluation.verdict === 'reject') {
+      return {
+        ok: false,
+        code: 'policy-reject',
+        message: `策略拒绝计划：${evaluation.reasons.join('；') || '硬规则未通过'}`,
+        policy: evaluation,
+        escalation,
       }
     }
+    if (evaluation.verdict === 'escalate' && !(escalation.riskOnly === true && escalation.riskClass === 'high')) {
+      return {
+        ok: false,
+        code: 'needs-human',
+        message: evaluation.reasons.join('；') || `风险 ${evaluation.risk.class}`,
+        policy: evaluation,
+        escalation,
+      }
+    }
+    const gateDone = await store.putNode({ ...gate, status: 'done', waitFor: '', updatedAt: Date.now() })
+    if (gateDone.ok !== true) return fail('storage-failed', '审批门禁落库失败')
+    let updated
+    try {
+      updated = await touchProject(projectId, { status: 'awaiting-final-review' })
+    } catch (error) {
+      return fail('storage-failed', String(error?.message ?? error))
+    }
+    return {
+      ok: true,
+      pendingFinalReview: true,
+      project: updated,
+      planVersion: project.planVersion,
+      gateNodeId: gateId,
+      escalation,
+      ...(typeof note === 'string' && note !== '' ? { note: note.slice(0, 500) } : {}),
+    }
+  }
+
+  /**
+   * 计划生效的唯一落库点：人工最终批准，或自动终审通过。
+   * human=true 时 requiredApprovals=1、approver=human；自动时 requiredApprovals=2，
+   * approvals 必须是审批阶段与终审阶段两个不同会话。
+   */
+  async function applyPlanApproval({ projectId, expectedVersion, note, by, approverSessionId, secondApproverSessionId, finalReview = false } = {}) {
+    const project = store.getProject(projectId)
+    if (project === undefined) return fail('unknown-project', '项目不存在')
+    if (project.status !== 'awaiting-approval' && project.status !== 'awaiting-final-review') {
+      return fail('not-awaiting-approval', `项目状态 ${String(project.status)} 不在审批/终审`)
+    }
+    if (finalReview === true && project.status !== 'awaiting-final-review') {
+      return fail('not-awaiting-final-review', '项目不在等待终审状态')
+    }
+    const expected = Number.isInteger(expectedVersion) ? expectedVersion : project.planVersion
+    if (expected !== project.planVersion) return fail('stale-plan', '计划版本已变化，请刷新后重新审批')
+    const gateId = planGateId(project.planVersion)
+    const gate = store.getNode(projectId, gateId)
+    if (gate === undefined) return fail('unknown-gate', '审批门禁节点不存在')
+    const boundTreeVersion = store.getTreeVersion(projectId, project.planVersion)
+    if (boundTreeVersion !== undefined) {
+      const liveHash = treeHashOf(taskTree(projectId))
+      if (liveHash !== boundTreeVersion.hash) return fail('tree-changed', '计划树在审批期间发生变化，请重新提交计划后再审批')
+    }
     const pendingChangeset = latestPendingChangeset(projectId, project.planVersion)
-    // S3：策略引擎先判；agent 审批员只能批准 approve 的计划，escalate 必须升级人工。
+    const human = by !== 'agent'
     const author = { kind: 'agent', id: project.plannerSessionId ?? 'planner' }
-    const approverId = by === 'agent' ? (approverSessionId ?? 'plan-approver') : (approverSessionId ?? 'human')
-    const approvalTree = taskTree(projectId)
-    const approvalRequirements = typeof store.listRequirements === 'function' ? store.listRequirements(projectId) : []
+    const approverId = human ? (nonEmpty(approverSessionId) ? approverSessionId : 'human') : (nonEmpty(approverSessionId) ? approverSessionId : 'plan-approver')
     const evaluation = evaluatePolicy({
-      tree: approvalTree,
-      requirements: approvalRequirements,
+      tree: taskTree(projectId),
+      requirements: typeof store.listRequirements === 'function' ? store.listRequirements(projectId) : [],
       author,
       approverId,
       budget: { maxTokens: budgetLimits(project).tokens },
     })
     if (evaluation.verdict === 'reject') {
-      return fail('policy-reject', `策略拒绝计划：${evaluation.reasons.join('；') || '硬规则未通过'}`, { policy: evaluation })
-    }
-    // 升级原因细分：只有「唯一软失败是 P-08 高风险」才允许再走一名独立 agent
-    // 审批员复核（双人复核）；critical、其它软失败仍必须人工裁决。
-    const softFailures = evaluation.policy.rules.filter((item) => item.severity === 'soft' && item.ok !== true)
-    const escalation = {
-      riskClass: evaluation.risk?.class ?? 'low',
-      riskOnly: softFailures.length === 1 && softFailures[0].id === 'P-08',
-      reasons: evaluation.reasons,
-    }
-    const secondApprover = typeof secondApproverSessionId === 'string' && secondApproverSessionId !== ''
-      && secondApproverSessionId !== approverId
-      ? secondApproverSessionId
-      : null
-    const twoAgentApproval = by === 'agent' && secondApprover !== null
-      && escalation.riskOnly === true && escalation.riskClass === 'high'
-    if (by === 'agent' && evaluation.verdict === 'escalate' && twoAgentApproval !== true) {
-      // 记录一条 escalate 决策（审计/过期），等人工在 UI/审批通道裁决。
-      let escalationDecision = null
-      if (pendingChangeset !== null) {
-        const issued = issueDecision({
-          projectId,
-          kind: 'plan',
-          subject: subjectOfChangeset(pendingChangeset),
-          verdict: 'escalate',
-          risk: evaluation.risk,
-          policy: evaluation.policy,
-          approver: { kind: 'policy', id: 'orchestrator-policy-engine', label: '策略引擎' },
-          author,
-          reason: evaluation.reasons.join('；') || `风险等级 ${evaluation.risk.class}`,
-          now: Date.now(),
-        })
-        if (issued.ok) {
-          const saved = await store.putDecision(issued.decision)
-          if (saved.ok) escalationDecision = saved.decision
-        }
-      }
       return {
         ok: false,
-        code: 'needs-human',
-        message: `策略判定需人工审批：${evaluation.reasons.join('；') || `风险 ${evaluation.risk.class}`}`,
+        code: 'policy-reject',
+        message: `策略拒绝计划：${evaluation.reasons.join('；') || '硬规则未通过'}`,
         policy: evaluation,
-        escalation,
-        ...(escalationDecision !== null ? { decisionId: escalationDecision.decisionId } : {}),
       }
     }
-    // 审批决策绑定 subjectHash（树版本/变更集/checks），执行前可复核。
+    if (human !== true) {
+      if (!nonEmpty(secondApproverSessionId) || secondApproverSessionId === approverId) {
+        return { ok: false, code: 'approval-session-missing', message: '终审需要审批阶段与终审阶段两个不同会话' }
+      }
+      const escalation = approvalEscalationOf(evaluation)
+      if (evaluation.verdict === 'escalate' && !(escalation.riskOnly === true && escalation.riskClass === 'high')) {
+        return { ok: false, code: 'needs-human', message: `策略要求人工最终裁决：${evaluation.reasons.join('；') || '需人工'}`, policy: evaluation }
+      }
+    }
     let decisionRecord = null
     if (pendingChangeset !== null) {
       const decisionNow = Date.now()
+      const approvals = human
+        ? [{ approverId, kind: 'human', at: decisionNow }]
+        : [
+            { approverId, kind: 'agent', at: decisionNow },
+            { approverId: secondApproverSessionId, kind: 'agent', at: decisionNow },
+          ]
       const issued = issueDecision({
         projectId,
         kind: 'plan',
@@ -642,27 +852,19 @@ export function createPlanService({ store } = {}) {
         verdict: 'approve',
         risk: evaluation.risk,
         policy: evaluation.policy,
-        approver: by === 'agent'
-          ? { kind: 'agent', id: approverId, label: twoAgentApproval ? '计划审批员（双人复核）' : '计划审批员' }
-          : { kind: 'human', id: approverId, label: '人工审批' },
+        approver: human
+          ? { kind: 'human', id: approverId, label: '人工最终批准' }
+          : { kind: 'agent', id: approverId, label: '计划审批员（终审）' },
         author,
         reason: typeof note === 'string' ? note.slice(0, 2000) : '',
         now: decisionNow,
-        ...(twoAgentApproval
-          ? {
-              requiredApprovals: 2,
-              approvals: [
-                { approverId, kind: 'agent', at: decisionNow },
-                { approverId: secondApprover, kind: 'agent', at: decisionNow },
-              ],
-            }
-          : {}),
+        requiredApprovals: human ? 1 : 2,
+        approvals,
       })
       if (!issued.ok) return fail(issued.code ?? 'decision-failed', issued.message ?? '审批决策生成失败')
       const savedDecision = await store.putDecision(issued.decision)
       if (!savedDecision.ok) return fail(savedDecision.code ?? 'storage-failed', '审批决策写入失败')
       decisionRecord = savedDecision.decision
-      // 人工/agent 已给出结论：撤销同一 subject 的旧 escalate 决策。
       for (const old of store.listDecisions(projectId, { status: 'active' })) {
         if (old.kind !== 'plan' || old.verdict !== 'escalate') continue
         if (old.subjectHash !== decisionRecord.subjectHash) continue
@@ -670,8 +872,6 @@ export function createPlanService({ store } = {}) {
       }
     }
     const nodes = listPlanNodes(projectId)
-    // 批准后整张已批准树的 draft 都置 ready：容器也必须是 ready，否则 §8.1 的
-    // 「祖先链没有 draft」会挡住全部叶子（引擎只对叶子派发，容器 ready 不派发）。
     for (const node of nodes) {
       if (node.system === true) continue
       if (node.status !== 'draft') continue
@@ -680,13 +880,12 @@ export function createPlanService({ store } = {}) {
     }
     const gateDone = await store.putNode({ ...gate, status: 'done', waitFor: '', updatedAt: Date.now() })
     if (!gateDone.ok) return fail('storage-failed', '审批门禁落库失败')
-    // 绑定：变更集 applied + 树版本 approval.contentHash（= 被审 subject 哈希）。
     let subjectHash = null
     if (pendingChangeset !== null) {
       subjectHash = subjectHashOf(subjectOfChangeset(pendingChangeset))
       const applied = markChangesetApplied(pendingChangeset, {
         treeVersion: project.planVersion,
-        effect: { treeVersion: project.planVersion, staleNodes: [], deferred: [], evidenceInvalidated: [], source: 'plan-approval' },
+        effect: { treeVersion: project.planVersion, staleNodes: [], deferred: [], evidenceInvalidated: [], source: human ? 'human-final' : 'plan-final-review' },
         now: Date.now(),
       })
       const savedChangeset = await store.putChangeset({ ...applied, decisionId: decisionRecord?.decisionId ?? applied.decisionId })
@@ -699,23 +898,24 @@ export function createPlanService({ store } = {}) {
         if (!bound.ok) return fail(bound.code ?? 'storage-failed', '树版本审批绑定写入失败')
       }
     }
-    const approvals = Array.isArray(project.planApprovals) ? project.planApprovals.slice(-19) : []
-    const approvedBy = by === 'agent' ? 'agent' : 'user'
-    approvals.push({
+    const approvalsLog = Array.isArray(project.planApprovals) ? project.planApprovals.slice(-19) : []
+    approvalsLog.push({
       version: project.planVersion,
       at: Date.now(),
-      by: approvedBy,
+      by: human ? 'user' : 'agent',
       note: typeof note === 'string' ? note.slice(0, 500) : '',
       ...(subjectHash !== null ? { treeVersion: project.planVersion, subjectHash } : {}),
       ...(decisionRecord !== null ? { decisionId: decisionRecord.decisionId } : {}),
-      ...(twoAgentApproval ? { approvers: [approverId, secondApprover], review: 'two-agent' } : {}),
+      approvers: human ? [approverId] : [approverId, secondApproverSessionId],
+      review: human ? 'human-final' : 'final-review',
+      ...(human ? {} : { finalReviewSessionId: secondApproverSessionId }),
     })
     let updated
     try {
       updated = await touchProject(projectId, {
         status: 'running',
         approvedPlanVersion: project.planVersion,
-        planApprovals: approvals,
+        planApprovals: approvalsLog,
       })
     } catch (error) {
       return fail('storage-failed', String(error?.message ?? error))
@@ -731,6 +931,91 @@ export function createPlanService({ store } = {}) {
       nodes: freshNodes,
       edges: listPlanEdges(projectId),
     }
+  }
+
+  /**
+   * 人工最终裁决：审批阶段（critical/不可用）或终审阶段（终审员不可用）都能直接生效。
+   * 不派终审：审批阶段人工批准时把已存在的终审节点置 cancelled；终审阶段人工批准时置 done。
+   */
+  async function approvePlanFinal({ projectId, expectedVersion, note, by = 'user', approverSessionId, finalReviewSessionId } = {}) {
+    const project = store.getProject(projectId)
+    if (project === undefined) return fail('unknown-project', '项目不存在')
+    const finalStage = project.status === 'awaiting-final-review'
+    const applied = await applyPlanApproval({
+      projectId,
+      expectedVersion,
+      note,
+      by: by === 'agent' ? 'agent' : 'user',
+      approverSessionId: nonEmpty(approverSessionId) ? approverSessionId : 'human',
+      secondApproverSessionId: finalStage ? finalReviewSessionId : undefined,
+      finalReview: finalStage,
+    })
+    if (applied.ok !== true) return applied
+    const finalNode = store.getNode(projectId, finalReviewGateId())
+    if (finalNode !== undefined) {
+      if (finalStage) {
+        await store.putNode({ ...finalNode, status: 'done', waitFor: '', lastFail: '', updatedAt: Date.now() })
+      } else if (finalNode.status !== 'done' && finalNode.status !== 'cancelled') {
+        await store.putNode({ ...finalNode, status: 'cancelled', waitFor: '', lastFail: '人工最终批准，未走自动终审', updatedAt: Date.now() })
+      }
+    }
+    return { ...applied, review: 'human-final' }
+  }
+
+  /** 自动终审通过：两票落库（审批阶段审批员 + 终审审批员），要求两个不同会话。 */
+  async function finalizeApproval({ projectId, expectedVersion, approverSessionId, finalReviewSessionId, note } = {}) {
+    const project = store.getProject(projectId)
+    if (project === undefined) return fail('unknown-project', '项目不存在')
+    if (project.status !== 'awaiting-final-review') return fail('not-awaiting-final-review', '项目不在等待终审状态')
+    const gate = store.getNode(projectId, planGateId(project.planVersion))
+    const first = nonEmpty(approverSessionId) ? approverSessionId : (typeof gate?.chatSessionId === 'string' ? gate.chatSessionId : '')
+    if (!nonEmpty(first) || !nonEmpty(finalReviewSessionId) || first === finalReviewSessionId) {
+      return fail('approval-session-missing', '终审需要审批阶段与终审阶段两个不同会话')
+    }
+    return applyPlanApproval({
+      projectId,
+      expectedVersion: Number.isInteger(expectedVersion) ? expectedVersion : project.planVersion,
+      note,
+      by: 'agent',
+      approverSessionId: first,
+      secondApproverSessionId: finalReviewSessionId,
+      finalReview: true,
+    })
+  }
+
+  /** 终审驳回：计划回 planning，保留已 done 的审批节点；审批阶段驳回仍走 rejectPlan。 */
+  async function returnForRevision({ projectId, expectedVersion, reason, finalReviewSessionId } = {}) {
+    const project = store.getProject(projectId)
+    if (project === undefined) return fail('unknown-project', '项目不存在')
+    if (project.status !== 'awaiting-final-review') return fail('not-awaiting-final-review', '项目不在等待终审状态')
+    const expected = Number.isInteger(expectedVersion) ? expectedVersion : project.planVersion
+    if (expected !== project.planVersion) return fail('stale-plan', '计划版本已变化，请刷新后重新审批')
+    const pendingChangeset = latestPendingChangeset(projectId, project.planVersion)
+    if (pendingChangeset !== null) {
+      const saved = await store.putChangeset(markChangesetClosed(pendingChangeset, {
+        status: 'rejected',
+        reason: typeof reason === 'string' && reason !== '' ? reason : '终审驳回',
+        now: Date.now(),
+      }))
+      if (!saved.ok) return fail(saved.code ?? 'storage-failed', '变更集状态写入失败')
+    }
+    let updated
+    try {
+      updated = await touchProject(projectId, { status: 'planning', approvedPlanVersion: null })
+    } catch (error) {
+      return fail('storage-failed', String(error?.message ?? error))
+    }
+    return {
+      ok: true,
+      project: updated,
+      planVersion: project.planVersion,
+      ...(nonEmpty(finalReviewSessionId) ? { finalReviewSessionId } : {}),
+    }
+  }
+
+  /** 兼容旧调用：human 走人工最终裁决，agent 走自动审批通过。 */
+  async function approvePlan(input = {}) {
+    return input.by === 'agent' ? passApproval(input) : approvePlanFinal(input)
   }
 
   async function rejectPlan({ projectId, expectedVersion, reason, by = 'user', approverSessionId } = {}) {
@@ -812,5 +1097,20 @@ export function createPlanService({ store } = {}) {
     return { ok: true, summary: summaryOf(project, listPlanNodes(projectId), listPlanEdges(projectId)) }
   }
 
-  return { scanWorkspace, submitPlan, approvePlan, rejectPlan, planSummary, summaryOf, beginFinalReview, finishFinalReview }
+  return {
+    scanWorkspace,
+    submitPlan,
+    approvePlan,
+    passApproval,
+    approvePlanFinal,
+    finalizeApproval,
+    returnForRevision,
+    rejectPlan,
+    planSummary,
+    summaryOf,
+    beginFinalReview,
+    finishFinalReview,
+    beginSubApproval,
+    finishSubApproval,
+  }
 }

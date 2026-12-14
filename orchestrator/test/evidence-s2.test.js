@@ -48,6 +48,19 @@ test('只读验收守卫：checks.paths 声明的验收文件被改动 → accep
   assert.match(hit.message, /验收文件被修改/)
 })
 
+test('只读验收守卫：glob/file 的 paths 是交付物，不算验收文件（P7 回归）', () => {
+  // plan-prompt 教写盘节点用 {type:'glob', paths:[交付物]} 声明「本次必须命中」；
+  // 旧实现把交付物也当验收夹具保护 → 写盘节点按验收写文件必被判 tampered。
+  const glob = [{ id: 'files', type: 'glob', paths: ['docs/01-requirements.md', 'docs/02-spec.md'] }]
+  const file = [{ id: 'doc', type: 'file', path: 'docs/01-requirements.md', contains: 'R12' }]
+  const evidence = { files: ['docs/01-requirements.md', 'docs/02-spec.md'], outOfScope: [], deleted: [] }
+  assert.equal(acceptanceTamperOf({ checks: glob, evidence }), null)
+  assert.equal(acceptanceTamperOf({ checks: file, evidence }), null)
+  // 命令类 check 的 paths 仍是受保护的验收脚本/夹具。
+  const cmd = [{ id: 'verify', type: 'cmd', cmd: 'node scripts/verify.mjs', paths: ['scripts/verify.mjs'] }]
+  assert.equal(acceptanceTamperOf({ checks: cmd, evidence: { files: ['scripts/verify.mjs'] } }).code, 'acceptance-tampered')
+})
+
 test('证据重放：完整记录 + 命令/验收项一致 → ok；篡改/过期/版本漂移可检出', () => {
   const record = makeEvidence({
     evidenceId: 'ev-1', projectId: 'p1', nodeId: 'task-a', kind: 'test', content: '{"a":1}',

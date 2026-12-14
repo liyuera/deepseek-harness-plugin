@@ -6,6 +6,8 @@
     // 本段之后注入），不要在 client 源码里再手写一份。
     /** 空项目在画布上的合成项目节点 id（真实 plan 到达前用它承载项目主控会话）。 */
     const PROJECT_NODE_ID = '__project__'
+    /** 插件版本（构建时从 package.json 注入；新项目落地页的版本徽标用它）。 */
+    const ORCHESTRATOR_VERSION = '__ORCHESTRATOR_VERSION__'
     /** 只为拿 `SessionProvider` 注入而声明的 session 作用域子槽（不渲染）。 */
     const ANCHOR_SLOT = 'orchestrator.anchor'
 
@@ -39,6 +41,7 @@
       gate: '/api/orchestrator/gate',
       retry: '/api/orchestrator/retry',
       changeset: '/api/orchestrator/changeset',
+      file: '/api/orchestrator/file',
       audit: '/api/orchestrator/audit',
       evidence: '/api/orchestrator/evidence',
       command: '/api/orchestrator/command',
