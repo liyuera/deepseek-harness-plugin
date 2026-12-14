@@ -11,4 +11,3 @@ export interface PromptTransport {
 }
 /** The live transport. */
 export declare const promptTransport: PromptTransport;
-//# sourceMappingURL=transport.d.ts.map

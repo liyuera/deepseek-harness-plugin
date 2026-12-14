@@ -17,7 +17,7 @@ dsh plugin --profile desktop add link:/绝对路径/deepseek-harness-plugin/ui-f
 
 宿主半边 import `@deepseek-ai/dsh-storage-domain`，它声明在 `peerDependencies`：宿主提供自己那份实例，`already-open` 重试里的 `error instanceof DomainError` 依赖这一点。`dependencies` 里的包在 `link:` 安装下解析不到（详见仓库根 README）。
 
-需要 dsh 0.2.x：`@deepseek-ai/dsh-*` 依赖声明在 `peerDependencies`（`^0.2.0-rc.2`），版本不匹配时 `dsh plugin add` 会拒绝安装。
+需要 DSH 0.3.0-rc.2 及以上：包内声明 `engines.dsh: ^0.3.0-rc.2`，依赖与客户端按该版本（React 19）对齐。版本不匹配时插件管理页会显示不兼容并拒绝加载。
 
 插件在 dsh 插件管理页里的**图标、标题和一栏简介**来自插件包自己的 `package.json`：顶层 `icon` 是包内相对路径（DSH 0.2.x 起支持，SVG/PNG/JPEG/WebP，≤ 256 KiB，宿主转成 data URL 渲染），`locale/{en,zh}.json` 的 `meta.title` / `meta.description` 按界面语言显示。本包用 `icon.svg`（深色磁贴 + 渐变书签：DeepSeek Harness 的鲸鱼蜷成 @ 的外圈，@ 的内层 a 落在鲸鱼蜷起的空腔里）和中英文卡片文案；旧版 dsh 会忽略这些字段。
 
@@ -45,17 +45,19 @@ $DSH_HOME/storages/favorite_prompts/prompts/<id>.json
 ## 开发
 
 ```sh
-npm install                                    # 依赖全部来自 npm 的 0.2.0 包
-npx tsc -b && npx tsdown --config-loader tsx   # 构建（bin 解析自 harness 根 node_modules）
-node ../../node_modules/vitest/vitest.mjs run  # 测试
+npm install
+npm run build          # tsc 到 lib/types + 自包含 tsdown 产出 lib/index.js、lib/client.js
+npm test
+npm run typecheck:tests
 ```
 
 构建产物 `lib/`（含浏览器 bundle `lib/client.js`）提交进本仓库，安装即用。
 
-### 两个容易踩的坑
+### 三个容易踩的坑
 
-1. **类型源是 npm 上的 0.2.0 包，不是本地 harness 检出**：`tsconfig.json` 用空 `paths: {}` 覆盖掉从 `tsconfig.base.client.json` 继承的映射（那些映射指向本地 0.1.6 的 `packages/*/src`，会盖住 node_modules 里的 0.2.0 类型）。`node_modules/zod` 仍软链到 harness 根的那一份，与存储域共用同一实例。
-2. **`LocaleNamespaceMap` 模块增强必须写在已 import 该模块的文件里**（本插件的 `src/client/index.ts`）。只有 `declare module` 而没有对应 `import type {}`，`tsc -b` 会报 `TS6305`（项目引用图里建立不了"源 → 输出"映射）。详见 [PLAN.md](PLAN.md) 的实施偏差 D1。
+1. **类型源是 npm 上的 0.3.0-rc.2 包，不是本地 harness 检出**：`tsconfig.json` 是独立仓库自带的最小配置，不继承 harness 的根 tsconfig。`zod` 固定为 `4.6.6`，与 `@deepseek-ai/dsh-storage-domain` 共用同一实例（它把 zod 锁在 4.6.6，根上装 4.6.7 会得到两份互不兼容的类型）。
+2. **构建也自带**：`tsdown.config.ts` 只用本包的 `build/client-bundle.ts`——客户端通过模块表外置 React、`dsh-client-ui-primitives/client`、`dsh-client-store`，其余依赖内联；CSS Modules 同样在构建时内联。
+3. **`LocaleNamespaceMap` 模块增强必须写在已 import 该模块的文件里**（本插件的 `src/client/index.ts`）。只有 `declare module` 而没有对应 `import type {}`，`tsc` 会报 `TS6305`。
 
 ### 收藏条的排序契约
 
@@ -68,8 +70,8 @@ node ../../node_modules/vitest/vitest.mjs run  # 测试
 ```sh
 # 1. 改 ui-favorite-prompts/package.json 的 version，提交并 push main
 # 2. 打 tag 并 push，触发 .github/workflows/publish-ui-favorite-prompts.yml
-git tag ui-favorite-prompts-v0.1.2
-git push origin ui-favorite-prompts-v0.1.2
+git tag ui-favorite-prompts-v<version>
+git push origin ui-favorite-prompts-v<version>
 ```
 
 workflow 在 `ui-favorite-prompts/` 里跑 `npm publish --access public`，tag 与 `package.json` 版本不一致会直接失败；公开仓库 + 公开包会自动生成 provenance 证明。npm 侧的一次性配置在 npmjs.com 上做：包 Settings → Trusted Publisher → GitHub Actions，`liyuera` / `deepseek-harness-plugin` / `publish-ui-favorite-prompts.yml`，并勾上 **Allow npm publish**；创建后 2 天内必须完成一次成功发布来验证配置。若 workflow 报 `ENEEDAUTH`，先核对 workflow 文件名、owner/repo 是否与 npm 配置完全一致，以及是否勾了 Allow npm publish。

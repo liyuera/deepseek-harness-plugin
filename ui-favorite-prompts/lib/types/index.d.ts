@@ -22,4 +22,3 @@ export declare const inject: string[];
  * @param ctx - host context carrying `storageDomain` and `webServer`.
  */
 export declare function apply(ctx: Context): void;
-//# sourceMappingURL=index.d.ts.map

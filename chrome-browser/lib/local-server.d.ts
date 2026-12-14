@@ -17,20 +17,31 @@ export type HttpHandler = (req: IncomingMessage, res: ServerResponse) => void | 
 /** Upgrade handler a carrier invokes after the request switched protocols. */
 export type UpgradeHandler = (req: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>;
 /**
+ * DSH WebServer access policy for one route. The bridge server ignores it:
+ * that carrier only listens on loopback and has no connection identity.
+ */
+export type RouteAuth = 'anonymous' | 'required' | 'deny';
+/** One HTTP route registration. */
+export interface RouteRegistration {
+    kind: 'exact' | 'prefix';
+    path: string;
+    handler: HttpHandler;
+    auth?: RouteAuth;
+}
+/** One WebSocket upgrade route registration. */
+export interface UpgradeRegistration {
+    path: string;
+    handler: UpgradeHandler;
+    auth?: RouteAuth;
+}
+/**
  * What route registration needs from an HTTP carrier. The dsh web server
  * satisfies this face, and so does {@link BridgeServer}; keeping it structural
  * leaves the service type private (the dev-dock pattern).
  */
 export interface RouteCarrier {
-    register(route: {
-        kind: 'exact' | 'prefix';
-        path: string;
-        handler: HttpHandler;
-    }): () => void;
-    registerUpgrade(route: {
-        path: string;
-        handler: UpgradeHandler;
-    }): () => void;
+    register(route: RouteRegistration): () => void;
+    registerUpgrade(route: UpgradeRegistration): () => void;
 }
 /**
  * Loopback-only HTTP server owning the extension-facing routes. Node built-ins
@@ -54,16 +65,9 @@ export declare class BridgeServer implements RouteCarrier {
     /** The port actually bound; `undefined` before `listen` resolves and after `close`. */
     get port(): number | undefined;
     /** Register one exact-path HTTP route; `prefix` is a dsh-carrier feature this server does not have. */
-    register(route: {
-        kind: 'exact' | 'prefix';
-        path: string;
-        handler: HttpHandler;
-    }): () => void;
+    register(route: RouteRegistration): () => void;
     /** Register one exact-path WebSocket upgrade route. */
-    registerUpgrade(route: {
-        path: string;
-        handler: UpgradeHandler;
-    }): () => void;
+    registerUpgrade(route: UpgradeRegistration): () => void;
     /**
      * Bind the loopback port.
      * @param port - fixed port, or 0 to let the OS assign one (tests and diagnostics).
@@ -75,4 +79,3 @@ export declare class BridgeServer implements RouteCarrier {
     private dispatchHttp;
     private dispatchUpgrade;
 }
-//# sourceMappingURL=local-server.d.ts.map

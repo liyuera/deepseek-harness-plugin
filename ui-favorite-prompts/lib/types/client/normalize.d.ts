@@ -29,4 +29,3 @@ export declare function candidateName(text: string, taken: ReadonlySet<string>):
  * @returns the flattened preview.
  */
 export declare function previewText(text: string, limit?: number): string;
-//# sourceMappingURL=normalize.d.ts.map

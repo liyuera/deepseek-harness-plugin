@@ -11,7 +11,7 @@
  */
 import type { ConversationLocation, ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ChatNode } from '@deepseek-ai/dsh-client-ui-chat/client'
-import { isAppendSurfaceEvent } from '@deepseek-ai/dsh-session/surface'
+import { isAppendSurfaceEvent } from '@deepseek-ai/dsh-session'
 
 /** Renderer dispatch key; see the ordering contract above before changing it. */
 export const FAVORITE_STRIP_KIND = 'favorite-strip'

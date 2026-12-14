@@ -80,12 +80,12 @@ describe('agent/pre-step expansion', () => {
     expect(textOf(decision.messages[1] as { content: unknown[] })).toContain('Unresolved')
   })
 
-  it('does not expand plugin-sourced messages', async () => {
+  it('does not expand non-user-sourced messages', async () => {
     const { ctx } = bench()
     await new Promise(resolve => setTimeout(resolve, 0))
     const injected = createUserMessage({
       content: [{ type: 'text', text: '照 @git-commit-msg 办' }],
-      source: { kind: 'plugin', plugin: 'something-else' },
+      source: { kind: 'system-prompt' },
     })
     const decision = await (ctx as unknown as {
       waterfall: (name: string, payload: unknown, fallback: () => Promise<unknown>) => Promise<unknown>

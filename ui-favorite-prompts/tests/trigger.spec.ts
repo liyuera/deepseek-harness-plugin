@@ -4,6 +4,7 @@ import { zh } from '../src/client/locales.ts'
 import type { FavoritesState } from '../src/client/store.ts'
 import type { PromptRecord } from '../src/schema.ts'
 import { normalizeText } from '../src/client/normalize.ts'
+import type { ClientSessionContext } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 
 const AT = 1_700_000_000_000
 
@@ -22,7 +23,7 @@ function request(query: string) {
   return { query, position: 'inline', drilled: false, signal: new AbortController().signal } as const
 }
 
-const session = { sessionId: 's1' } as const
+const session = { sessionId: 's1' } as unknown as ClientSessionContext
 
 describe('createFavoritesSource', () => {
   const items: PromptRecord[] = [

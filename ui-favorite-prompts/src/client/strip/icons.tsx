@@ -1,5 +1,5 @@
 /** Bookmark glyphs for the strip; ui-primitives ships no bookmark shape. */
-import type { IconProps } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { IconProps } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /** Hollow bookmark: this message is not saved. */
 export const IconBookmarkOutline16 = ({ size = 16, className }: IconProps) => (

@@ -25,4 +25,3 @@ export declare const FAVORITES_SOURCE_ORDER = -100;
  * @returns the source registered on `ctx.inputTriggers`.
  */
 export declare function createFavoritesSource(state: () => FavoritesState, t: Translate): InputTriggerSource;
-//# sourceMappingURL=source.d.ts.map

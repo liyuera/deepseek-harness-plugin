@@ -20,4 +20,3 @@ export interface PromptTable {
  * @returns the response body the transport serializes.
  */
 export declare function handlePromptRequest(table: PromptTable, request: PromptRequest, now?: () => number): Promise<PromptResponse>;
-//# sourceMappingURL=route.d.ts.map

@@ -67,4 +67,3 @@ export declare const en: {
 };
 /** Dictionary namespace owned by this plugin. */
 export declare const NS = "favoritePrompts";
-//# sourceMappingURL=locales.d.ts.map

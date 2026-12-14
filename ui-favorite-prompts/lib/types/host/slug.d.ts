@@ -29,4 +29,3 @@ export declare function uniqueName(base: string, taken: ReadonlySet<string>): st
  * @returns true when it survives the mention grammar and the length limit.
  */
 export declare function isValidName(name: string): boolean;
-//# sourceMappingURL=slug.d.ts.map
