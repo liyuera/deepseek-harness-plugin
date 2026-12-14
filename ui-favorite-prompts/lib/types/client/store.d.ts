@@ -41,4 +41,3 @@ export interface FavoritesStore {
  * @returns the shared store handle.
  */
 export declare function createFavoritesStore(transport?: PromptTransport): FavoritesStore;
-//# sourceMappingURL=store.d.ts.map

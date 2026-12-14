@@ -58,4 +58,3 @@ export interface PromptRequest {
     /** Parsed JSON body, or undefined when absent/invalid. */
     body?: unknown;
 }
-//# sourceMappingURL=schema.d.ts.map

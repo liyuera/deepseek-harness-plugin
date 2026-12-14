@@ -25,4 +25,3 @@ export declare function resolveMessageMentions(text: string, records: readonly P
  * @returns the message text, prompt bodies verbatim.
  */
 export declare function renderReferenceContext(resolved: readonly CitedPrompt[], unresolved: readonly string[], omitted?: number): string;
-//# sourceMappingURL=expand.d.ts.map

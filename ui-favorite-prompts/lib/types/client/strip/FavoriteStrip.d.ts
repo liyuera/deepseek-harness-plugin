@@ -24,4 +24,3 @@ export type FavoriteStripProps = PropsRuntime<'conversation.chat.node', 'favorit
  * @returns the strip row.
  */
 export declare function FavoriteStrip({ node, sessionId, useFavorites, actions, t }: FavoriteStripProps): ReactNode;
-//# sourceMappingURL=FavoriteStrip.d.ts.map

@@ -19,4 +19,3 @@ export type FavoritesSettingsProps = PropsRuntime<'settings.section'> & PropsLoc
  * @returns the page body.
  */
 export declare function FavoritesSettingsPage({ useFavorites, actions, t }: FavoritesSettingsProps): ReactNode;
-//# sourceMappingURL=FavoritesSettingsPage.d.ts.map

@@ -70,13 +70,13 @@ describe('favoriteStripDefinition', () => {
     expect(favoriteStripDefinition.match(event as never)).toEqual({ id: 'm7', role: 'start' })
   })
 
-  it('ignores plugin-injected context and empty text', () => {
+  it('ignores non-user-sourced context and empty text', () => {
     const injected = {
       type: 'user/message',
       seq: 8,
       time: 1,
       surfaceOp: 'append',
-      data: { id: 'm8', content: [{ type: 'text', text: 'ctx' }], source: { kind: 'plugin', plugin: 'x' } },
+      data: { id: 'm8', content: [{ type: 'text', text: 'ctx' }], source: { kind: 'system-prompt' } },
     }
     const empty = {
       type: 'user/message',

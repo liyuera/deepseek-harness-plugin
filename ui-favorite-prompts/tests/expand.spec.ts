@@ -3,8 +3,8 @@ import { renderReferenceContext } from '../src/host/expand.ts'
 import type { CitedPrompt } from '../src/mentions.ts'
 
 const cited: CitedPrompt[] = [
-  { id: 'a', name: 'git-commit-msg', text: '根据git diff 的结果，给我生成commit msg' },
-  { id: 'b', name: '运行测试', text: 'Run   the\ntests' },
+  { name: 'git-commit-msg', text: '根据git diff 的结果，给我生成commit msg' },
+  { name: '运行测试', text: 'Run   the\ntests' },
 ]
 
 describe('renderReferenceContext', () => {

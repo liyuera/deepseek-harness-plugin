@@ -1,7 +1,7 @@
 import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";
 /** Settings page managing the saved-prompt list. */
 import { useState } from 'react';
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client';
 import css from './FavoritesSettingsPage.module.css';
 /** No row is open. */
 const IDLE = { editingId: null, draft: '', confirmingId: null, adding: false, draftName: '' };

@@ -12,4 +12,3 @@ export declare const favoritesDomain: {
         prompts: import("@deepseek-ai/dsh-storage-domain").DomainTableSpec<string, PromptRecord>;
     };
 };
-//# sourceMappingURL=domain.d.ts.map

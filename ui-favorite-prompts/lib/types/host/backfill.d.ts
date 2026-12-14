@@ -15,4 +15,3 @@ export interface NameableTable {
  * @returns how many records were named.
  */
 export declare function backfillNames(table: NameableTable): Promise<number>;
-//# sourceMappingURL=backfill.d.ts.map

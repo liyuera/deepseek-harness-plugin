@@ -36,4 +36,3 @@ export declare function scanMentions(text: string): string[];
  * @returns hits, misses, and how many mentions the cap dropped.
  */
 export declare function resolveMentions(names: readonly string[], lookup: (name: string) => CitedPrompt | undefined): MentionResolution;
-//# sourceMappingURL=mentions.d.ts.map

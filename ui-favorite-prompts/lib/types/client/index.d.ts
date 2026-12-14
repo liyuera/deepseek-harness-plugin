@@ -18,4 +18,3 @@ export declare const inject: string[];
  * @param ctx - browser context carrying the slot registry and the two registries.
  */
 export declare function apply(ctx: ClientContext): void;
-//# sourceMappingURL=index.d.ts.map

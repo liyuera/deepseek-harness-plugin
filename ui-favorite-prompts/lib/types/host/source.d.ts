@@ -18,4 +18,3 @@ export interface FavoritePromptsSource {
  * @returns the source field of the message.
  */
 export declare function referenceSource(names: readonly string[]): FavoritePromptsSource;
-//# sourceMappingURL=source.d.ts.map

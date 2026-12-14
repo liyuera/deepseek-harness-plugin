@@ -25,4 +25,3 @@ declare module '@deepseek-ai/dsh-client-ui-chat/client' {
 }
 /** One bookmark strip per user-authored message with visible text. */
 export declare const favoriteStripDefinition: ConversationNodeDefinition<FavoriteStripData>;
-//# sourceMappingURL=definition.d.ts.map
