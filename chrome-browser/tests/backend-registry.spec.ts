@@ -7,7 +7,7 @@ import type { ResolvedChromeConfig } from '../src/chrome.ts'
 function sandboxConfig(over: Partial<ResolvedChromeConfig> = {}): ResolvedChromeConfig {
   return {
     backend: 'sandbox', port: 9222, profileDir: '/tmp/p', mode: 'owned',
-    autoRelaunch: false, attachOnly: false, timeoutMs: 15000, readTextLimit: 30000,
+    chromePath: undefined, autoRelaunch: false, attachOnly: false, timeoutMs: 15000, readTextLimit: 30000,
     waitLoadMs: 8000, screenshotDir: '/tmp/s', consoleIdleMs: 300000,
     bridgePort: 21987, sandboxMaxConcurrent: 2, sandboxIdleMs: 600000, sandboxHeadless: false,
     ...over,

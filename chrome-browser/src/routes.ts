@@ -174,29 +174,37 @@ export function registerExtensionRoutes(
   screenshotDir: string,
   bridge?: BridgeReport,
 ): () => void {
+  // Chrome extensions do not carry the DSH page's authentication cookie, and
+  // the WebServer default became `required` in DSH 0.2.2-rc.2. These routes
+  // were public before that and must keep working for the installed extension.
   const disposers = [
     carrier.register({
       kind: 'exact',
       path: '/chrome-browser/ext/upload',
+      auth: 'anonymous',
       handler: uploadHandler(screenshotDir),
     }),
     carrier.register({
       kind: 'exact',
       path: '/chrome-browser/ext/trace',
+      auth: 'anonymous',
       handler: traceHandler(backend),
     }),
     carrier.register({
       kind: 'exact',
       path: '/chrome-browser/ext/status',
+      auth: 'anonymous',
       handler: statusHandler(backend, bridge),
     }),
     carrier.register({
       kind: 'exact',
       path: '/chrome-browser/extension.zip',
+      auth: 'anonymous',
       handler: extensionDownloadHandler(),
     }),
     carrier.registerUpgrade({
       path: '/chrome-browser/ext/ws',
+      auth: 'anonymous',
       handler: upgradeHandler(backend),
     }),
   ]

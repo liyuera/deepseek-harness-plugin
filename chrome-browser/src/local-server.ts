@@ -22,13 +22,34 @@ export type HttpHandler = (req: IncomingMessage, res: ServerResponse) => void | 
 export type UpgradeHandler = (req: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>
 
 /**
+ * DSH WebServer access policy for one route. The bridge server ignores it:
+ * that carrier only listens on loopback and has no connection identity.
+ */
+export type RouteAuth = 'anonymous' | 'required' | 'deny'
+
+/** One HTTP route registration. */
+export interface RouteRegistration {
+  kind: 'exact' | 'prefix'
+  path: string
+  handler: HttpHandler
+  auth?: RouteAuth
+}
+
+/** One WebSocket upgrade route registration. */
+export interface UpgradeRegistration {
+  path: string
+  handler: UpgradeHandler
+  auth?: RouteAuth
+}
+
+/**
  * What route registration needs from an HTTP carrier. The dsh web server
  * satisfies this face, and so does {@link BridgeServer}; keeping it structural
  * leaves the service type private (the dev-dock pattern).
  */
 export interface RouteCarrier {
-  register(route: { kind: 'exact' | 'prefix'; path: string; handler: HttpHandler }): () => void
-  registerUpgrade(route: { path: string; handler: UpgradeHandler }): () => void
+  register(route: RouteRegistration): () => void
+  registerUpgrade(route: UpgradeRegistration): () => void
 }
 
 /**
@@ -76,7 +97,7 @@ export class BridgeServer implements RouteCarrier {
   }
 
   /** Register one exact-path HTTP route; `prefix` is a dsh-carrier feature this server does not have. */
-  register(route: { kind: 'exact' | 'prefix'; path: string; handler: HttpHandler }): () => void {
+  register(route: RouteRegistration): () => void {
     if (route.kind !== 'exact') throw new Error('the bridge server only serves exact routes')
     this.httpRoutes.set(route.path, route.handler)
     return () => {
@@ -85,7 +106,7 @@ export class BridgeServer implements RouteCarrier {
   }
 
   /** Register one exact-path WebSocket upgrade route. */
-  registerUpgrade(route: { path: string; handler: UpgradeHandler }): () => void {
+  registerUpgrade(route: UpgradeRegistration): () => void {
     this.upgradeRoutes.set(route.path, route.handler)
     return () => {
       if (this.upgradeRoutes.get(route.path) === route.handler) this.upgradeRoutes.delete(route.path)

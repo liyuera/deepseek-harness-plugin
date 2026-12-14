@@ -9,6 +9,7 @@ import type { ChromeTab } from '../src/chrome.ts'
 import { ActivityTracker } from '../src/activity.ts'
 import { registerChromeRoutes, registerExtensionRoutes } from '../src/routes.ts'
 import type { BridgeReport } from '../src/routes.ts'
+import type { RouteAuth } from '../src/local-server.ts'
 
 /** One fake response, plus what the assertions read back off it. */
 interface FakeResponse extends ServerResponse {
@@ -27,22 +28,31 @@ function fakeWebServer(): {
     kind?: 'exact' | 'prefix'
     path: string
     handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+    auth?: RouteAuth
   }): () => void
-  registerUpgrade(route: { path: string; handler: unknown }): () => void
+  registerUpgrade(route: { path: string; handler: unknown; auth?: RouteAuth }): () => void
   routes: Record<string, (req: IncomingMessage, res: ServerResponse) => void | Promise<void>>
   upgrades: Record<string, unknown>
+  routeAuth: Record<string, RouteAuth | undefined>
+  upgradeAuth: Record<string, RouteAuth | undefined>
 } {
   const routes: Record<string, (req: IncomingMessage, res: ServerResponse) => void | Promise<void>> = {}
   const upgrades: Record<string, unknown> = {}
+  const routeAuth: Record<string, RouteAuth | undefined> = {}
+  const upgradeAuth: Record<string, RouteAuth | undefined> = {}
   return {
     routes,
     upgrades,
+    routeAuth,
+    upgradeAuth,
     register(route) {
       routes[route.path] = route.handler
+      routeAuth[route.path] = route.auth
       return () => { delete routes[route.path] }
     },
     registerUpgrade(route) {
       upgrades[route.path] = route.handler
+      upgradeAuth[route.path] = route.auth
       return () => { delete upgrades[route.path] }
     },
   }
@@ -233,6 +243,27 @@ describe('chrome-browser routes', () => {
     expect(carrier.upgrades['/chrome-browser/ext/ws']).toBeTypeOf('function')
     dispose()
     expect(carrier.upgrades).toEqual({})
+  })
+
+  it('declares every extension-facing route anonymous for the WebServer', () => {
+    const carrier = fakeWebServer()
+    registerExtensionRoutes(carrier as never, new CdpBackend(fakeChrome(TABS)), SHOTS)
+    for (const path of [
+      '/chrome-browser/ext/upload',
+      '/chrome-browser/ext/trace',
+      '/chrome-browser/ext/status',
+      '/chrome-browser/extension.zip',
+    ]) {
+      expect(carrier.routeAuth[path], `${path} must be reachable by the Chrome extension`).toBe('anonymous')
+    }
+    expect(carrier.upgradeAuth['/chrome-browser/ext/ws']).toBe('anonymous')
+  })
+
+  it('leaves the browser-half routes on the WebServer authentication default', () => {
+    const server = fakeWebServer()
+    registerChromeRoutes(fakeCtx(server) as never, new CdpBackend(fakeChrome(TABS)), SHOTS, new ActivityTracker())
+    expect(server.routeAuth['/chrome-browser/tabs']).toBeUndefined()
+    expect(server.routeAuth['/chrome-browser/activity']).toBeUndefined()
   })
 
   it('reports the fixed-port bridge in the extension status route', async () => {
